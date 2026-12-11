@@ -122,6 +122,26 @@ def route() -> np.ndarray:
     )
 
 
+def coverage_route() -> np.ndarray:
+    """Serpentine through all five horizontal aisles, back down the east strip."""
+    return np.array(
+        [
+            [4, 2],
+            [36, 2],
+            [36, 6],
+            [4, 6],
+            [4, 10],
+            [36, 10],
+            [36, 14],
+            [4, 14],
+            [4, 18],
+            [38, 18],
+            [38, 2],
+        ],
+        float,
+    )
+
+
 def simulate(duration, dt, stress, seed, speed=1.0, world="warehouse", skew=False):
     rng = np.random.default_rng(seed)
     stress = set(filter(None, stress))
@@ -130,6 +150,9 @@ def simulate(duration, dt, stress, seed, speed=1.0, world="warehouse", skew=Fals
 
         wp = rooms_world.route()
         segs = rooms_world.segments()
+    elif world == "warehouse_full":
+        wp = coverage_route()
+        segs = segments()
     else:
         wp = route()
         segs = segments(include_walls="corridor" not in stress)
@@ -222,6 +245,8 @@ def simulate(duration, dt, stress, seed, speed=1.0, world="warehouse", skew=Fals
 
 
 def rooms_segs(world, corridor=False):
+    if world == "warehouse_full":
+        return segments()
     if world == "rooms":
         import rooms_world
 
@@ -252,7 +277,9 @@ if __name__ == "__main__":
         help="motion skew: each beam is cast from the pose at its own sweep time",
     )
     ap.add_argument("--speed", type=float, default=1.0)
-    ap.add_argument("--world", default="warehouse", choices=["warehouse", "rooms"])
+    ap.add_argument(
+        "--world", default="warehouse", choices=["warehouse", "warehouse_full", "rooms"]
+    )
     a = ap.parse_args()
     out = Path(a.out)
     out.mkdir(parents=True, exist_ok=True)
