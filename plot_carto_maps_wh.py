@@ -12,8 +12,8 @@ import numpy as np
 
 S = Path("/tmp/claude-0/s/840028564401/scratchpad/dx")
 RUNS = [
-    ("No odometry", "w_none", "w_full"),
-    ("IMU+encoder odometry", "w_imu_enc", "w_full"),
+    ("No odometry, no loop closure", "wn_none", "w_full"),
+    ("IMU+encoder odometry, no loop closure", "wn_imu_enc", "w_full"),
 ]
 
 

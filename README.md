@@ -428,3 +428,22 @@ the default in `run_offline.sh`) gives every scan its own matched pose:
 | skewed, no odometry, raw / deskewed | 1.4 cm | 6.0 % / 0.5 % | 2.2 / 1.4 cm | 0.124 / 0.063 |
 
 Ground-truth poses give 0 % and 1 cm. Figure: `figures/cartographer_corrected.png`.
+
+## Full warehouse coverage (`--world warehouse_full`)
+
+The robot serpentines through all five aisles (242 m, 250 s) and every rack and wall is
+seen. 1440 beams, 20 Hz, official-default Cartographer, pose per scan, seed 100:
+
+| run | ATE rms | thickness med | ghost |
+|---|---|---|---|
+| no odometry, loop closure on | 1.17 m | 0.336 | 36 % |
+| IMU+encoder, loop closure on | 1.00 m | 0.283 | 33 % |
+| no odometry, loop closure off | 0.27 m | 0.212 | 17 % |
+| IMU+encoder, loop closure off | 0.17 m | 0.165 | 15 % |
+
+Loop closure is the main cause of the large error: the racks and aisles are nearly
+identical, and false constraints pulled the path up to 4 m sideways into the wrong aisle.
+Without it the shape is right but 15-17 % of hits are still ghosts, because the long
+parallel aisles do not constrain motion along the aisle (visible as smeared rack faces).
+Figures: `figures/warehouse_full_maps.png` (loop closure on) and
+`figures/warehouse_full_maps_noloop.png`.
