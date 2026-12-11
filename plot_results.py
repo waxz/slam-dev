@@ -23,8 +23,11 @@ CFG = [
 
 
 def aligned(est, gt):
+    """Align on the FIRST pose only (the start is known), not a best fit."""
     e, r = associate(est, gt, 0.06)
-    R, t, _ = umeyama(e[:, 1:4], r[:, 1:4])
+    d = yaw_from_quat(r[:1, 4:])[0] - yaw_from_quat(e[:1, 4:])[0]
+    R = np.array([[np.cos(d), -np.sin(d), 0], [np.sin(d), np.cos(d), 0], [0, 0, 1]])
+    t = r[0, 1:4] - R @ e[0, 1:4]
     return e, r, e[:, 1:4] @ R.T + t, R, t
 
 
@@ -74,10 +77,13 @@ for r_i, st in enumerate(("clean", "slip")):
         est, gt = data[(st, key)]
         e, r, pe, *_ = aligned(est, gt)
         ax.plot(r[:, 1], r[:, 2], "k", lw=2, label="ground truth")
-        ax.plot(pe[:, 0], pe[:, 1], "r", lw=1.3, label="estimate (SE3-aligned)")
+        ax.plot(pe[:, 0], pe[:, 1], "r", lw=1.3, label="estimate (first-pose aligned)")
+        ax.plot(*r[0, 1:3], "go", ms=8, label="start")
+        ax.plot(*pe[-1, :2], "rx", ms=8, label="estimate end")
         err = np.linalg.norm(pe[:, :2] - r[:, 1:3], axis=1)
         ax.set_title(
-            f"{st}: {label}\nATE {np.sqrt((err**2).mean()):.2f} m", fontsize=10
+            f"{st}: {label}\nATE(first-pose) {np.sqrt((err**2).mean()):.2f} m",
+            fontsize=10,
         )
         ax.set_aspect("equal")
         if r_i == 0 and c_i == 0:
@@ -93,7 +99,6 @@ def occ_map(st, key):
     est, gt = data[(st, key)]
     e, r, pe, R, t = aligned(est, gt)
     idx = np.clip(np.searchsorted(d["t"], e[:, 0] - 1.0 * 0), 0, len(d["t"]) - 1)
-    from evaluate import yaw_from_quat
 
     yaw = yaw_from_quat(e[:, 4:])
     dyaw = np.arctan2(R[1, 0], R[0, 0])
