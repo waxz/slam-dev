@@ -33,10 +33,17 @@ from irsim_devices.estimation import (
 )
 from warehouse import WORLD_H, WORLD_W, rack_specs
 
-TRACK, REST_S = 0.5, 3.0  # wheel track (m); initial rest for gyro-bias calibration
+TRACK, REST_S = (
+    0.5,
+    float(os.environ.get("SIM_REST", 3.0)),
+)  # wheel track (m); initial rest for gyro-bias calibration
 GYRO_BIAS = 0.01  # rad/s, constant bias on the simulated gyro
-LIDAR_N, LIDAR_FOV, LIDAR_RANGE, LIDAR_SIGMA = 360, 2 * np.pi, 20.0, 0.02
+# 1440 beams = 0.25 deg, like the Cartographer demo lidar (1079 beams, 0.25 deg)
+LIDAR_N, LIDAR_FOV, LIDAR_RANGE, LIDAR_SIGMA = 1440, 2 * np.pi, 20.0, 0.02
 # diagnostics: override lidar resolution / noise (e.g. SIM_LIDAR_N=1440 SIM_LIDAR_SIGMA=0)
+ACC_V = float(os.environ.get("SIM_ACC_V", 0.0))  # m/s^2, 0 = unlimited
+ACC_W = float(os.environ.get("SIM_ACC_W", 1.5))  # rad/s^2
+LIDAR_RANGE = float(os.environ.get("SIM_LIDAR_RANGE", LIDAR_RANGE))
 LIDAR_N = int(os.environ.get("SIM_LIDAR_N", LIDAR_N))
 LIDAR_SIGMA = float(os.environ.get("SIM_LIDAR_SIGMA", LIDAR_SIGMA))
 
@@ -139,6 +146,7 @@ def simulate(duration, dt, stress, seed, speed=1.0, world="warehouse", skew=Fals
         else []
     )
     slip_until = -1.0
+    prev_v = prev_w = 0.0
     for i in range(n):
         t = i * dt
         # pure pursuit toward waypoint k (differential drive kinematics)
@@ -152,6 +160,10 @@ def simulate(duration, dt, stress, seed, speed=1.0, world="warehouse", skew=Fals
         v = speed * max(0.2, np.cos(err))
         if t < REST_S:
             v = w = 0.0
+        if ACC_V > 0:  # realistic actuators: slew-limit speed and yaw rate
+            v = prev_v + np.clip(v - prev_v, -ACC_V * dt, ACC_V * dt)
+            w = prev_w + np.clip(w - prev_w, -ACC_W * dt, ACC_W * dt)
+        prev_v, prev_w = v, w
         pose = pose + dt * np.array([v * np.cos(pose[2]), v * np.sin(pose[2]), w])
         # wheel encoders: per-wheel travel with calibration error, noise and, under
         # the 'slip' stress, bursts where the left wheel slips (travels too far)
@@ -229,7 +241,7 @@ if __name__ == "__main__":
     )
     ap.add_argument("--out", required=True)
     ap.add_argument("--duration", type=float, default=300.0)
-    ap.add_argument("--dt", type=float, default=0.1)
+    ap.add_argument("--dt", type=float, default=0.05, help="scan period (s)")
     ap.add_argument(
         "--stress", default="", help="comma list: slip,dropout,corridor,dynamic"
     )
@@ -239,12 +251,19 @@ if __name__ == "__main__":
         action="store_true",
         help="motion skew: each beam is cast from the pose at its own sweep time",
     )
+    ap.add_argument("--speed", type=float, default=1.0)
     ap.add_argument("--world", default="warehouse", choices=["warehouse", "rooms"])
     a = ap.parse_args()
     out = Path(a.out)
     out.mkdir(parents=True, exist_ok=True)
     ts, gt, od, imu, scans, ang, od2 = simulate(
-        a.duration, a.dt, a.stress.split(","), a.seed, world=a.world, skew=a.skew
+        a.duration,
+        a.dt,
+        a.stress.split(","),
+        a.seed,
+        speed=a.speed,
+        world=a.world,
+        skew=a.skew,
     )
     write_tum(out / "gt.tum", ts, gt)
     write_tum(out / "odom.tum", ts, od)

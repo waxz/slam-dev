@@ -365,3 +365,50 @@ world (flat 100 Hz IMU: yaw error 24 deg rms; 1440 noise-free beams: ATE 2.8 m; 
 11.7 m). That is a separate problem (local scan matching without a motion prior), not
 yet diagnosed. Odometry-aided results from the older tables should be re-run with the
 setup above before being compared with other methods.
+
+## Simulator vs the official bag: why our odometry-free map was messy
+
+The official Deutsches Museum bag gives a clean map with Cartographer's stock
+`backpack_2d.lua`. Our simulator did not, without odometry. Measured properties
+(bag read from the ROS 2 conversion):
+
+| property | official bag | our sim (old) | our sim (now) |
+|---|---|---|---|
+| lidar beams / angular step | 1079 / 0.25 deg (270 deg FoV) | 360 / 1 deg | 1440 / 0.25 deg |
+| scan rate | ~38 Hz messages (10 subdivisions) | 10 Hz | 20 Hz (`--dt 0.05`) |
+| IMU rate | ~169 Hz | 10 Hz (one per scan) | ~100 Hz (repeated per step) |
+| motion per scan at 1 m/s | ~3 cm | 10 cm | 5 cm |
+
+Ablation, rooms world, seed 100, Cartographer official defaults, no odometry,
+node poses (`run_offline.sh`). "x at 8 s" is the estimated x travel while the true
+robot moved 5.0 m along the first straight:
+
+| change | result |
+|---|---|
+| old sim (360 beams, 10 Hz) | stuck at the start (x 0.0 at 8 s), ATE 9-14 m |
+| lower speed (0.3 m/s) or 40 Hz scans, 360 beams | still stuck at start; ATE 1.4 / 0.4 m |
+| noise-free or range 60 m, 360 beams, 100 Hz | stuck at start |
+| 1440 beams, 100 Hz | start works (x 5.14 at 8 s) |
+| 1440 beams, 10 Hz | start works in a 12 s test but later diverges (ATE 3.6 m); online correlative matching 1.1 m |
+| **1440 beams, 20 Hz** | **ATE 0.018 m, thickness 0.063 m, ghost 0.7 %** |
+| 1440 beams, 40 Hz | ATE 0.007 m, thickness 0.059 m, ghost 0.7 % |
+
+So two simulator settings broke Cartographer's local scan matcher: an angular
+resolution four times coarser than a real lidar (hits on distant walls are spaced
+0.17 m apart, which the 0.05 m probability grid cannot interpolate, so sliding along
+a wall is invisible), and 10 cm of motion per scan, beyond the Ceres matcher's
+capture range when there is no odometry prior (the official demo moves ~3 cm per
+scan). Neither is a Cartographer parameter. `sim_generate.py` now defaults to 1440
+beams and 20 Hz and `export_bag.py` to a ~100 Hz IMU.
+
+Defaults with the new sim (140 s rooms lap, seed 100, no tuning):
+
+| data | odometry | ATE (m) | thickness raw / deskewed (m) | ghost raw / deskewed |
+|---|---|---|---|---|
+| flat | none | 0.018 | 0.063 | 0.7 % |
+| flat | IMU+encoder | 0.008 | 0.059 | 0.6 % |
+| skew | none | 0.027 | 0.136 / 0.068 | 4.6 % / 1.5 % |
+| skew | IMU+encoder | 0.009 | 0.118 / 0.060 | 3.7 % / 0.7 % |
+
+Skew now shows as a clean, removable effect: deskewing with Cartographer's own poses
+brings the map back to the noise floor (0.054 m). One seed, one run each.

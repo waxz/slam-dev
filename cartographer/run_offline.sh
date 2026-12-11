@@ -5,7 +5,7 @@
 set -eo pipefail
 here=$(cd "$(dirname "$0")" && pwd)
 sim=$(realpath "$1"); out=$(realpath -m "$2"); export CARTO_ODOM=${3:-0}; key=${4:-odom}
-export IMU_UP=${IMU_UP:-10}  # IMU upsampled to 10x the scan rate (Cartographer expects >=100 Hz)
+# IMU_UP defaults in export_bag.py to ~100 Hz
 mkdir -p "$out"; rm -rf "$out/bag" "$out/bag.pbstream"
 set +u; source /opt/ros/jazzy/setup.bash
 /usr/bin/python3.12 "$here/export_bag.py" "$sim/data.npz" "$out/bag" --odom-key "$key"

@@ -44,7 +44,9 @@ def main() -> None:
     for i, ti in enumerate(t):
         ns = round(ti * 1e9) + 1_000_000_000  # avoid stamp 0
         st = stamp(ti + 1.0)
-        up = int(os.environ.get("IMU_UP", "1"))  # >1: upsample the 1-per-step IMU
+        dt0 = (t[1] - t[0]) if len(t) > 1 else 0.1
+        # Cartographer expects a >=100 Hz IMU: repeat each step's gyro sample
+        up = int(os.environ.get("IMU_UP", max(1, round(dt0 * 100))))  # steps -> ~100 Hz
         for k in range(up):
             # sample k covers (t_i - dt + k*dt/up, t_i - dt + (k+1)*dt/up]
             tk = ti - ((t[1] - t[0]) if len(t) > 1 else 0.0) * (1 - (k + 1) / up)
@@ -75,7 +77,7 @@ def main() -> None:
         s.angle_min = float(ang[0])
         s.angle_increment = float(ang[1] - ang[0])
         s.angle_max = float(ang[-1])
-        s.range_min, s.range_max = 0.1, 20.0
+        s.range_min, s.range_max = 0.1, float(os.environ.get("SIM_LIDAR_RANGE", 20.0))
         s.scan_time = float(t[1] - t[0])
         if "skew" in d.files and bool(d["skew"]):
             s.time_increment = s.scan_time / len(ang)  # beams swept over the period
