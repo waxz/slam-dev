@@ -88,11 +88,17 @@ def route() -> np.ndarray:
     )
 
 
-def simulate(duration, dt, stress, seed, speed=1.0):
+def simulate(duration, dt, stress, seed, speed=1.0, world="warehouse"):
     rng = np.random.default_rng(seed)
     stress = set(filter(None, stress))
-    wp = route()
-    segs = segments(include_walls="corridor" not in stress)
+    if world == "rooms":
+        import rooms_world
+
+        wp = rooms_world.route()
+        segs = rooms_world.segments()
+    else:
+        wp = route()
+        segs = segments(include_walls="corridor" not in stress)
     angles = np.linspace(-LIDAR_FOV / 2, LIDAR_FOV / 2, LIDAR_N, endpoint=False)
     n = int(duration / dt)
     pose = np.r_[wp[0], np.arctan2(*(wp[1] - wp[0])[::-1])]
@@ -190,11 +196,12 @@ if __name__ == "__main__":
         "--stress", default="", help="comma list: slip,dropout,corridor,dynamic"
     )
     ap.add_argument("--seed", type=int, default=0)
+    ap.add_argument("--world", default="warehouse", choices=["warehouse", "rooms"])
     a = ap.parse_args()
     out = Path(a.out)
     out.mkdir(parents=True, exist_ok=True)
     ts, gt, od, imu, scans, ang, od2 = simulate(
-        a.duration, a.dt, a.stress.split(","), a.seed
+        a.duration, a.dt, a.stress.split(","), a.seed, world=a.world
     )
     write_tum(out / "gt.tum", ts, gt)
     write_tum(out / "odom.tum", ts, od)
