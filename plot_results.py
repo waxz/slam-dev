@@ -8,7 +8,7 @@ import matplotlib
 matplotlib.use("Agg")
 import matplotlib.pyplot as plt
 import numpy as np
-from evaluate import associate, ate, evaluate, load_tum, umeyama
+from evaluate import associate, ate, evaluate, load_tum, yaw_from_quat
 from sim_generate import segments, write_tum
 
 S = Path(sys.argv[1])
@@ -68,7 +68,7 @@ md = hdr + "\n".join(
 print(md)
 
 racks = segments(True)
-fig, axs = plt.subplots(2, 5, figsize=(26, 9), sharex=True, sharey=True)
+fig, axs = plt.subplots(2, 5, figsize=(26, 6.4), sharex=True, sharey=True)
 for r_i, st in enumerate(("clean", "slip")):
     for c_i, (label, key) in enumerate(CFG):
         ax = axs[r_i, c_i]
@@ -85,7 +85,19 @@ for r_i, st in enumerate(("clean", "slip")):
             f"{st}: {label}\nATE(first-pose) {np.sqrt((err**2).mean()):.2f} m",
             fontsize=10,
         )
+        ax.set_xlim(-2, 42)
+        ax.set_ylim(-2, 22)
         ax.set_aspect("equal")
+        if np.abs(pe[:, :2] - [20, 10]).max() > 25:
+            ax.text(
+                0.5,
+                0.04,
+                "estimate leaves view",
+                transform=ax.transAxes,
+                ha="center",
+                color="r",
+                fontsize=9,
+            )
         if r_i == 0 and c_i == 0:
             ax.legend(loc="lower right", fontsize=8)
 fig.suptitle("Localisation trajectories (warehouse, 120 s, one seed)")

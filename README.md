@@ -122,3 +122,68 @@ Observations:
   slip. Cartographer rescues it partly when clean (1.27 m) but not under slip (5.56 m).
 - Dropout, dynamic and corridor stresses were not rerun with the new odometry.
   One seed: no error bars.
+
+
+## Cartographer tuning (rerun with tuned parameters)
+
+**Why:** the first runs used near-default parameters and gave poor results. Tuning
+used `tune_cartographer.py` on seeds 100–101 (clean + slip, 120 s), and the choice
+was checked on seeds 200–202 that were not used for tuning. Caveat: all seeds
+share the same warehouse and route and differ only in sensor noise, so this
+checks noise-robustness, not generalisation to other maps.
+
+One-at-a-time screening on the tuning seeds (mean ATE m, no odometry / IMU+encoder
+odometry; baseline 10.2 / 0.43):
+
+| change | no odom | IMU+enc odom |
+|---|---|---|
+| `POSE_GRAPH.optimize_every_n_nodes=0` (no loop closure) | 10.8 | **0.13** |
+| online correlative matching off | 17.6 | 0.64 |
+| ceres translation/rotation weight x5 / x10 | 10.8 | 0.85 |
+| ceres weights /10 | 7.0 | 6.1 |
+| occupied_space_weight=10 | 6.9 | 6.0 |
+| `max_range=12` | 4.9 | 0.83 |
+| wider correlative window | 10.3 | 0.32 |
+| fewer range data per submap (40) | 10.4 | 1.71 |
+| finer motion filter | 8.7 | 1.68 |
+
+Combinations: no loop closure + `max_range=12` gives 4.2 m without odometry
+(8 m: 7.7, 10 m: 7.5, +wide window: 8.8; one seed varies 3.0 to 9.4, so this is
+unstable). With odometry, no loop closure alone (0.13) beat adding the window (0.21)
+or the window and 15 m range (0.17).
+
+Chosen settings: odometry-aided modes use `POSE_GRAPH.optimize_every_n_nodes=0`;
+the odometry-free mode adds `TRAJECTORY_BUILDER_2D.max_range=12`
+(`CARTO_OVERRIDES` env var, see `backpack_2d.lua`).
+
+Held-out seeds 200–202, clean+slip, mean ATE (m) over 6 runs per cell:
+
+| odometry given | baseline | tuned |
+|---|---|---|
+| none | 11.4 | 5.3 |
+| wheel | 4.6 | 0.12 |
+| IMU+encoder | 0.40 | 0.12 |
+
+**Cause found:** with identical racks, loop closure inserted false constraints.
+Without odometry Cartographer still fails to track in the open start hall
+(the estimate stays near the origin for the first seconds); a shorter range
+helps but does not fix it, and I have not identified why. Treat the
+odometry-free numbers as unresolved, not as a verdict on Cartographer.
+
+Seed 0 with tuned parameters (first-pose alignment, same 120 s sequences):
+
+| condition | method | ATE se3 (m) | ATE 1st-pose (m) | max err (m) | final err (m) | RPE %/5m | yaw °/5m | completeness |
+|---|---|---|---|---|---|---|---|---|
+| clean | odometry: wheel | 12.20 | 26.06 | 29.22 | 25.72 | 7.14 | 8.64 | 1.00 |
+| clean | odometry: IMU+encoder | 0.26 | 0.46 | 0.62 | 0.59 | 0.58 | 0.23 | 1.00 |
+| clean | Cartographer, no odom | 3.36 | 3.59 | 11.16 | 11.16 | 16.47 | 0.32 | 0.99 |
+| clean | Cartographer + wheel | 0.02 | 0.41 | 0.09 | 0.03 | 0.47 | 0.30 | 0.99 |
+| clean | Cartographer + IMU+enc | 0.02 | 0.44 | 0.08 | 0.04 | 0.43 | 0.28 | 1.00 |
+| slip | odometry: wheel | 13.58 | 43.51 | 29.81 | 29.81 | 26.55 | 35.18 | 1.00 |
+| slip | odometry: IMU+encoder | 0.48 | 1.03 | 1.03 | 0.69 | 2.71 | 0.23 | 1.00 |
+| slip | Cartographer, no odom | 3.18 | 3.39 | 10.37 | 10.37 | 16.38 | 0.31 | 0.99 |
+| slip | Cartographer + wheel | 0.23 | 0.80 | 0.73 | 0.13 | 1.38 | 0.29 | 0.99 |
+| slip | Cartographer + IMU+enc | 0.24 | 0.89 | 0.77 | 0.11 | 1.41 | 0.28 | 0.99 |
+
+Figures: `figures/trajectories.png`, `figures/maps.png` (first-pose aligned,
+start marked in green).
