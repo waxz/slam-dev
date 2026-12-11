@@ -84,7 +84,8 @@ def walk(b, out, depth=0):
 
 
 def main(pb, out_tum, offset=1.0):
-    raw = open(pb, "rb").read()
+    with open(pb, "rb") as fh:
+        raw = fh.read()
     i, out = 8, []  # skip the 8-byte magic number
     while i + 8 <= len(raw):
         n = struct.unpack("<Q", raw[i : i + 8])[0]

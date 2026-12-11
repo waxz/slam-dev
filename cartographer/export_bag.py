@@ -47,7 +47,7 @@ def main() -> None:
         up = int(os.environ.get("IMU_UP", "1"))  # >1: upsample the 1-per-step IMU
         for k in range(up):
             # sample k covers (t_i - dt + k*dt/up, t_i - dt + (k+1)*dt/up]
-            tk = ti - (len(t) > 1 and (t[1] - t[0]) or 0.0) * (1 - (k + 1) / up)
+            tk = ti - ((t[1] - t[0]) if len(t) > 1 else 0.0) * (1 - (k + 1) / up)
             m = Imu()
             m.header.stamp, m.header.frame_id = stamp(tk + 1.0), "base_link"
             m.orientation_covariance[0] = -1.0
