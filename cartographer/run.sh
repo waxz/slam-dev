@@ -9,7 +9,7 @@ set +u; source /opt/ros/jazzy/setup.bash
 # ROS jazzy bindings are built for Python 3.12 but ros2's shebang is /usr/bin/python3
 /usr/bin/python3.12 "$here/export_bag.py" "$sim/data.npz" "$out/bag" --odom-key "$key"
 /opt/ros/jazzy/lib/cartographer_ros/cartographer_node \
-  -configuration_directory "$here" -configuration_basename backpack_2d.lua \
+  -configuration_directory "$here" -configuration_basename "${CARTO_CONFIG:-backpack_2d.lua}" \
   --ros-args -p use_sim_time:=true -r scan:=/scan -r imu:=/imu -r odom:=/odom \
   > "$out/carto.log" 2>&1 &
 cpid=$!
