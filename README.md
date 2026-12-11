@@ -187,3 +187,53 @@ Seed 0 with tuned parameters (first-pose alignment, same 120 s sequences):
 
 Figures: `figures/trajectories.png`, `figures/maps.png` (first-pose aligned,
 start marked in green).
+
+## Official Cartographer reproduction (Deutsches Museum 2-D backpack)
+
+Data: `cartographer_paper_deutsches_museum.bag` from Google's public Cartographer bucket
+(493 MB, ROS 1; 1913 s, horizontal and vertical laser, IMU). Converted to ROS 2 with
+`rosbags-convert`. Ran the unmodified `backpack_2d.lua` + `backpack_2d.urdf` through
+`cartographer_offline_node` (the node `offline_backpack_2d.launch.py` starts; `ros2
+launch` is not installed here), then Cartographer's own tools:
+
+| step | result |
+|---|---|
+| offline run | completed, 98 MB `.pbstream`, coherent map with closed loops (`figures/official_deutsches_museum_map.png`) |
+| `cartographer_autogenerate_ground_truth` | 7571 relations, 42 outliers ignored |
+| `cartographer_compute_relations_metrics` | abs. translational error 0.0199 ± 0.0157 m; abs. rotational error 0.121 ± 0.126 deg |
+
+Caveats: the relations are generated from the pose graph itself (Cartographer's
+self-consistency check), not from an independent ground truth; the official
+relations file is not publicly downloadable, so I could not compare with
+published numbers. This validates the install and the pipeline, not the
+accuracy claims.
+
+**Differences between the official setup and my simulated benchmark**
+
+| | official demo | my simulator |
+|---|---|---|
+| laser | ~36 Hz scan matching (10 subdivisions of 40 Hz scans) | 10 Hz |
+| IMU | 250 Hz | 10 Hz |
+| config | Cartographer defaults + `num_accumulated_range_data=10`; correlative matching off | I turned correlative matching on and optimised every 30 nodes |
+| environment | real museum, rich geometry | repeated identical racks, long straight aisles |
+
+**Test of the rate hypothesis:** I regenerated the simulation at 40 Hz (`--dt 0.025`,
+seed 100, 120 s) and ran an official-defaults config (`official_like.lua`) and my
+tuned configs (ATE m, SE(3)-aligned / first-pose aligned):
+
+| config | odometry | ATE | first-pose ATE |
+|---|---|---|---|
+| official defaults | none | 8.15 | 27.0 |
+| my tuned (no loop closure, 12 m) | none | 8.54 | 22.0 |
+| my first baseline | none | 8.09 | 28.0 |
+| official defaults | IMU+encoder | 0.84 | 7.0 |
+| tuned (no loop closure) | IMU+encoder | **0.03** | 0.42 |
+
+Higher rate did **not** fix the odometry-free failure; the official defaults still
+leave the estimate at the start for >20 s while the robot drives about 18 m. What
+that suggests, untested: the long aisle (wall on one side, rack faces on the other
+with only 2 m gaps) leaves translation along the aisle unobservable to lidar, i.e.
+degeneracy in the simulated route, not a bug in the setup. A test with a route
+through feature-rich space (or a museum-like map) would confirm. With odometry,
+the tuned no-loop-closure config again beats the official defaults (0.03 vs 0.84 m),
+consistent with false loop closures between identical racks.
