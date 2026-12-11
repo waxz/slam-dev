@@ -313,17 +313,17 @@ defaults with IMU+encoder odometry, one run each, raw projection):
 |---|---|---|---|---|---|---|
 | no skew | odometry IMU+enc | 0.36 | 0.296 | 0.147 | 0.416 | 0.616 |
 | no skew | Cartographer | 0.25 | 0.372 | 0.155 | 0.398 | 0.743 |
-| skew | odometry IMU+enc | 0.20 | 0.229 | 0.145 | 0.315 | 0.559 |
-| skew | Cartographer | 0.26 | 0.611 | 0.223 | 0.859 | 1.005 |
-| skew | Cartographer, pose-deskewed | 0.26 | 0.590 | 0.218 | 0.852 | 1.002 |
+| skew | odometry IMU+enc | 0.20 | 0.236 | 0.146 | 0.32 | - |
+| skew | Cartographer | - | 0.493 | 0.178 | 0.53 | - |
+| skew | Cartographer, pose-deskewed | - | 0.461 | 0.166 | 0.48 | - |
 
 Reading: (1) the thickness metric is very sensitive to small drift: even 0.2-0.4 m
 ATE gives 30-40 % ghost hits, so it measures local consistency much more strictly than
 ATE; (2) on skewed data Cartographer's map is much worse than the odometry it
-was given (ghost 0.86 vs 0.32) although its ATE is similar, i.e. skew hurts its
+was given (ghost 0.53 vs 0.32) although its ATE is similar, i.e. skew hurts its
 scan matching, even though Cartographer unwarps with its own extrapolator;
 (3) deskewing Cartographer's output with its own trajectory barely helps
-(0.611 to 0.590): its pose error, not the skew in the projection, dominates.
-One seed and one run each, the flat and skew odometry rows come from different
+(0.493 to 0.461): its pose error, not the skew in the projection, dominates.
+The skew Cartographer rows were corrected after fixing a first-pose alignment bug (late-starting estimates were pinned to the wrong reference pose); figures in `figures/report/`. One seed and one run each, the flat and skew odometry rows come from different
 noise draws: no error bars. The noise-free reference for these conditions is
 the ground-truth rows above.
