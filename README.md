@@ -273,3 +273,57 @@ What this does and does not show:
   false loop closures (disabling loop closure there gave 0.03 m).
 - Two seeds and one route: no error bars; the claim is a consistent direction,
   not a measured effect size.
+
+## Motion skew and wall-thickness metrics
+
+**Skew:** `sim_generate.py --skew` casts beam j of each scan from the true pose at
+`t + (j/N) * scan_period` (sweep = one scan period), so a moving robot produces
+the skewed, thickened walls of a real spinning/sweeping lidar. The bag exporter
+then sets `time_increment` so Cartographer can unwarp points itself.
+Default (no flag) keeps the old instantaneous scans.
+
+**Metrics** (`map_metrics.py`): scan hits are projected through a trajectory
+(ground truth or an estimate), rigidly aligned to the known walls by trimmed
+2-D ICP so a global offset does not count, then scored against the true wall
+segments: `thickness_med/p90` (p95-p5 of perpendicular offsets per wall),
+`rmse`, `ghost_frac` (>0.15 m from every wall) and `double_frac` (hits 0.08-0.40 m
+off their wall). `--deskew` re-projects each beam with the trajectory pose at its
+own sweep time (classical pose-based motion compensation).
+Noise floor at 2 cm range noise: thickness about 0.05 m, ghost 0.
+
+Validation with ground-truth poses (60 s, tests in `test_map_metrics.py`):
+
+| world | scans | thickness med / p90 | ghost | double |
+|---|---|---|---|---|
+| warehouse | no skew | 0.050 / 0.057 | 0.000 | 0.000 |
+| warehouse | skew, raw | 0.156 / 0.290 | 0.028 | 0.105 |
+| warehouse | skew, deskewed with true poses | 0.050 / 0.058 | 0.000 | 0.000 |
+| rooms | no skew | 0.056 / 0.060 | 0.000 | 0.000 |
+| rooms | skew, raw | 0.211 / 0.287 | 0.070 | 0.149 |
+| rooms | skew, deskewed with true poses | 0.056 / 0.060 | 0.000 | 0.000 |
+
+Skew triples wall thickness and makes ghost walls; deskewing with the true
+trajectory restores the noise floor. In straight motion skew shifts hits
+*along* walls (not visible to thickness); the effect comes mostly from turns.
+
+First estimates (rooms world, seed 100, 10 Hz scans, 140 s, Cartographer official
+defaults with IMU+encoder odometry, one run each, raw projection):
+
+| data | trajectory | ATE (m) | thickness med | rmse | ghost | double |
+|---|---|---|---|---|---|---|
+| no skew | odometry IMU+enc | 0.36 | 0.296 | 0.147 | 0.416 | 0.616 |
+| no skew | Cartographer | 0.25 | 0.372 | 0.155 | 0.398 | 0.743 |
+| skew | odometry IMU+enc | 0.20 | 0.229 | 0.145 | 0.315 | 0.559 |
+| skew | Cartographer | 0.26 | 0.611 | 0.223 | 0.859 | 1.005 |
+| skew | Cartographer, pose-deskewed | 0.26 | 0.590 | 0.218 | 0.852 | 1.002 |
+
+Reading: (1) the thickness metric is very sensitive to small drift: even 0.2-0.4 m
+ATE gives 30-40 % ghost hits, so it measures local consistency much more strictly than
+ATE; (2) on skewed data Cartographer's map is much worse than the odometry it
+was given (ghost 0.86 vs 0.32) although its ATE is similar, i.e. skew hurts its
+scan matching, even though Cartographer unwarps with its own extrapolator;
+(3) deskewing Cartographer's output with its own trajectory barely helps
+(0.611 to 0.590): its pose error, not the skew in the projection, dominates.
+One seed and one run each, the flat and skew odometry rows come from different
+noise draws: no error bars. The noise-free reference for these conditions is
+the ground-truth rows above.
