@@ -87,17 +87,38 @@ RPE = % per 5 m. **One seed, one sequence: a smoke test, no error bars.**
 | clean | 10.66 / 58.3 | 1.27 / 5.15 | 0.46 / 2.77 |
 | slip | 12.15 / 60.3 | 5.56 / 40.1 | 0.54 / 3.39 |
 
+Full table on the **same 120 s sequences** (`plot_results.py`; ATE 1st-pose = aligned
+on the first pose only, i.e. includes initial-frame error):
+
+| condition | method | ATE se3 (m) | ATE 1st-pose (m) | max err (m) | final err (m) | RPE %/5m | yaw °/5m | completeness |
+|---|---|---|---|---|---|---|---|---|
+| clean | odometry: wheel | 12.20 | 26.06 | 29.22 | 25.72 | 7.14 | 8.64 | 1.00 |
+| clean | odometry: IMU+encoder | 0.26 | 0.46 | 0.62 | 0.59 | 0.58 | 0.23 | 1.00 |
+| clean | Cartographer, no odom | 10.66 | 33.77 | 25.65 | 12.01 | 58.28 | 0.81 | 0.98 |
+| clean | Cartographer + wheel | 1.27 | 2.58 | 3.11 | 2.49 | 5.15 | 1.69 | 0.99 |
+| clean | Cartographer + IMU+enc | 0.46 | 0.81 | 1.03 | 0.37 | 2.77 | 0.69 | 0.99 |
+| slip | odometry: wheel | 13.58 | 43.51 | 29.81 | 29.81 | 26.55 | 35.18 | 1.00 |
+| slip | odometry: IMU+encoder | 0.48 | 1.03 | 1.03 | 0.69 | 2.71 | 0.23 | 1.00 |
+| slip | Cartographer, no odom | 12.15 | 36.23 | 26.08 | 14.28 | 60.32 | 0.83 | 0.99 |
+| slip | Cartographer + wheel | 5.56 | 10.12 | 11.55 | 9.03 | 40.11 | 10.10 | 0.99 |
+| slip | Cartographer + IMU+enc | 0.54 | 1.04 | 1.13 | 0.46 | 3.39 | 0.71 | 0.99 |
+
+Figures (`figures/`): `trajectories.png` (estimate vs ground truth per method),
+`maps.png` (scans re-projected through each estimated trajectory, an accumulated
+point map, not Cartographer's own occupancy grid; estimates are SE(3)-aligned to
+ground truth for display).
+
 Observations:
-- Cartographer given only lidar+IMU drifts badly in both cases. Toggling the IMU made
-  no difference in an earlier run. Likely cause is weak constraint along the long
-  straight aisles, but this is untested; untuned parameters or a bug in the bag
-  export are not ruled out.
-- With IMU+encoder odometry it is the best (0.46 / 0.54 m). Under slip the
-  wheel-only odometry degrades Cartographer to 5.56 m; the fused source keeps it
-  at 0.54 m.
-- In the clean case Cartographer + IMU/encoder (0.46 m) is no better than that
-  odometry alone (0.46 m, 240 s run; a 120 s odometry-only score was not taken),
-  so these runs do not show the lidar improving on good odometry.
-- Under slip, lidar-corrected output (0.54 m) beats the odometry alone (0.92 m,
-  240 s) but the durations differ, so treat it as indicative only.
+- Cartographer given only lidar+IMU drifts badly in both cases; the rebuilt map is
+  smeared and rotated. An IMU on/off test in an earlier run made no difference.
+  Weak constraint along the long straight aisles is a hypothesis, untested;
+  untuned parameters or a bug in the bag export are not ruled out.
+- Fused IMU+encoder odometry alone is the most accurate trajectory in every row
+  (0.26 m clean, 0.48 m slip). Cartographer seeded with it is *worse* than the
+  odometry it is given (0.46 / 0.54 m): in this simulator the lidar does not improve
+  on good odometry. (My earlier README text suggesting otherwise compared
+  different durations and was wrong.)
+- Wheel-only odometry fails here (12 m): 1 % wheel-calibration error plus
+  slip. Cartographer rescues it partly when clean (1.27 m) but not under slip (5.56 m).
 - Dropout, dynamic and corridor stresses were not rerun with the new odometry.
+  One seed: no error bars.
