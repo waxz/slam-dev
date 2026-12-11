@@ -237,3 +237,39 @@ degeneracy in the simulated route, not a bug in the setup. A test with a route
 through feature-rich space (or a museum-like map) would confirm. With odometry,
 the tuned no-loop-closure config again beats the official defaults (0.03 vs 0.84 m),
 consistent with false loop closures between identical racks.
+
+## Feature-rich "rooms" world, official defaults
+
+`sim_generate.py --world rooms`: three rooms joined by doorways (`rooms_world.py`),
+boxes, columns, slanted obstacles and a triangle; one closed lap of 118 m through
+both doors (route clearance >= 0.58 m). 40 Hz, 140 s. Cartographer ran with its
+unmodified defaults (`official_like.lua`; no tuning, correlative matching off).
+Same noise model as the warehouse; seeds differ only in sensor noise.
+ATE m (SE(3)-aligned / first-pose aligned) and completeness:
+
+| world | odometry | seed | ATE | first-pose ATE | completeness |
+|---|---|---|---|---|---|
+| warehouse (aisles) | none | 100 | 8.15 | 27.0 | 0.99 |
+| rooms | none | 100 | 1.88 | 9.54 (max 13.1) | 0.99 |
+| rooms | none | 101 | 0.22 | 1.01 (max 1.8) | 0.92 |
+| warehouse | IMU+encoder | 100 | 0.84 | 7.0 | 0.99 |
+| rooms | IMU+encoder | 100 | 0.35 | 0.48 | 0.99 |
+| rooms | IMU+encoder | 101 | 0.35 | 0.47 | 0.99 |
+
+(`figures/rooms_trajectories.png`.)
+
+What this does and does not show:
+- Without odometry, defaults work far better in the feature-rich world than in
+  the warehouse (first-pose ATE 1.0-9.5 m against 22-28 m), which supports the
+  explanation that the warehouse aisles, not the simulator or Cartographer
+  setup, cause most of the failure.
+- It is not reliable: seed 100 still loses track and jumps (max error 13 m),
+  seed 101 tracks but only starts publishing after about 7 m of motion
+  (completeness 0.92, so its first-pose alignment is at a later pose). Two
+  seeds that differ only in noise give very different outcomes, so lidar-only
+  tracking is fragile even here.
+- With IMU+encoder odometry the defaults give 0.35 m in the rooms world and
+  0.84 m in the warehouse, consistent with the warehouse's identical racks causing
+  false loop closures (disabling loop closure there gave 0.03 m).
+- Two seeds and one route: no error bars; the claim is a consistent direction,
+  not a measured effect size.
