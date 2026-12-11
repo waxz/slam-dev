@@ -1,0 +1,76 @@
+"""Write a ROS 2 bag (/scan, /imu, /odom) from a sim_generate.py data.npz.
+
+Run with the ROS environment sourced (``source /opt/ros/jazzy/setup.bash``).
+"""
+
+import argparse
+
+import numpy as np
+import rosbag2_py
+from builtin_interfaces.msg import Time
+from nav_msgs.msg import Odometry
+from rclpy.serialization import serialize_message
+from sensor_msgs.msg import Imu, LaserScan
+
+
+def stamp(t: float) -> Time:
+    return Time(sec=int(t), nanosec=round((t - int(t)) * 1e9))
+
+
+def main() -> None:
+    ap = argparse.ArgumentParser()
+    ap.add_argument("npz")
+    ap.add_argument("bag")
+    a = ap.parse_args()
+    d = np.load(a.npz)
+    t, odom, imu, scans, ang = d["t"], d["odom"], d["imu"], d["scans"], d["angles"]
+    w = rosbag2_py.SequentialWriter()
+    w.open(
+        rosbag2_py.StorageOptions(uri=a.bag, storage_id="sqlite3"),
+        rosbag2_py.ConverterOptions("", ""),
+    )
+    for name, typ in (
+        ("/scan", "sensor_msgs/msg/LaserScan"),
+        ("/imu", "sensor_msgs/msg/Imu"),
+        ("/odom", "nav_msgs/msg/Odometry"),
+    ):
+        w.create_topic(
+            rosbag2_py.TopicMetadata(
+                id=0, name=name, type=typ, serialization_format="cdr"
+            )
+        )
+    for i, ti in enumerate(t):
+        ns = round(ti * 1e9) + 1_000_000_000  # avoid stamp 0
+        st = stamp(ti + 1.0)
+        m = Imu()
+        m.header.stamp, m.header.frame_id = st, "base_link"
+        m.orientation_covariance[0] = -1.0
+        m.angular_velocity.z = float(imu[i, 0])
+        m.linear_acceleration.x, m.linear_acceleration.y = (
+            float(imu[i, 1]),
+            float(imu[i, 2]),
+        )
+        m.linear_acceleration.z = 9.81
+        w.write("/imu", serialize_message(m), ns)
+        o = Odometry()
+        o.header.stamp, o.header.frame_id, o.child_frame_id = st, "odom", "base_link"
+        o.pose.pose.position.x, o.pose.pose.position.y = (
+            float(odom[i, 0]),
+            float(odom[i, 1]),
+        )
+        o.pose.pose.orientation.z = float(np.sin(odom[i, 2] / 2))
+        o.pose.pose.orientation.w = float(np.cos(odom[i, 2] / 2))
+        w.write("/odom", serialize_message(o), ns)
+        s = LaserScan()
+        s.header.stamp, s.header.frame_id = st, "base_link"
+        s.angle_min = float(ang[0])
+        s.angle_increment = float(ang[1] - ang[0])
+        s.angle_max = float(ang[-1])
+        s.range_min, s.range_max = 0.1, 20.0
+        s.scan_time = float(t[1] - t[0])
+        s.ranges = [float(r) if np.isfinite(r) else float("inf") for r in scans[i]]
+        w.write("/scan", serialize_message(s), ns)
+
+
+if __name__ == "__main__":
+    main()
