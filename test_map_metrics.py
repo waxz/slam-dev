@@ -62,3 +62,16 @@ def test_first_pose_align_moves_start():
     ref[:, 2] += 2
     out = first_pose_align(est, ref)
     assert np.allclose(out[0, 1:3], [4, 2])
+
+
+def test_first_pose_align_pins_late_start_to_reference_at_that_time():
+    ref = np.zeros((11, 8))
+    ref[:, 0] = np.arange(11)
+    ref[:, 1] = np.arange(11)  # moves +1 m/s along x
+    ref[:, 7] = 1
+    est = np.zeros((4, 8))
+    est[:, 0] = [5, 6, 7, 8]  # estimate starts at t=5
+    est[:, 7] = 1
+    est[:, 1] = [0, 1, 2, 3]
+    out = first_pose_align(est, ref)
+    assert np.allclose(out[:, 1], [5, 6, 7, 8])

@@ -40,13 +40,14 @@ def interp_traj(tum: np.ndarray, t: np.ndarray) -> np.ndarray:
 
 
 def first_pose_align(est: np.ndarray, ref: np.ndarray) -> np.ndarray:
-    """Return est (TUM rows) with x, y, yaw moved so its first pose equals ref's first."""
-    e0, r0 = est[0], ref[0]
-    d = yaw_from_quat(r0[None, 4:])[0] - yaw_from_quat(e0[None, 4:])[0]
+    """Return est (TUM rows) moved so its first pose equals the reference pose at the
+    same time (an estimate that starts late is pinned to where the robot really was)."""
+    e0 = est[0]
+    r0 = interp_traj(ref, e0[None, 0])[0]
+    d = r0[2] - yaw_from_quat(e0[None, 4:])[0]
     c, s = np.cos(d), np.sin(d)
     out = est.copy()
-    xy = (est[:, 1:3] - e0[1:3]) @ np.array([[c, -s], [s, c]]).T + r0[1:3]
-    out[:, 1:3] = xy
+    out[:, 1:3] = (est[:, 1:3] - e0[1:3]) @ np.array([[c, -s], [s, c]]).T + r0[:2]
     yaw = yaw_from_quat(est[:, 4:]) + d
     out[:, 6], out[:, 7] = np.sin(yaw / 2), np.cos(yaw / 2)
     out[:, 4:6] = 0
