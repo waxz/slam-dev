@@ -50,9 +50,14 @@ def segments(include_walls: bool = True) -> np.ndarray:
 
 
 def raycast(pose, segs, angles, rng, sigma=LIDAR_SIGMA, max_r=LIDAR_RANGE):
-    """Ranges for rays from ``pose`` (x,y,yaw) against segments; max_r+ = no hit."""
-    ox, oy = pose[:2]
-    th = pose[2] + angles
+    """Ranges for rays against segments; ``max_r``+ means no hit.
+
+    ``pose`` is one (x, y, yaw) for an instantaneous scan, or an (N, 3) array with
+    one pose per beam (a scan swept while the robot moves, i.e. motion skew).
+    """
+    p = np.atleast_2d(np.asarray(pose, float))
+    ox, oy = p[:, 0:1], p[:, 1:2]
+    th = p[:, 2] + angles
     dx, dy = np.cos(th)[:, None], np.sin(th)[:, None]
     x3, y3, x4, y4 = (segs[:, k][None] for k in range(4))
     ex, ey = x4 - x3, y4 - y3
@@ -63,6 +68,24 @@ def raycast(pose, segs, angles, rng, sigma=LIDAR_SIGMA, max_r=LIDAR_RANGE):
     ok = (np.abs(den) > 1e-9) & (t > 0) & (u >= 0) & (u <= 1)
     t = np.where(ok, t, np.inf).min(1)
     return np.where(t > max_r, np.inf, t + rng.normal(0, sigma, len(t)))
+
+
+def scene_segments(segs, stress, t):
+    """Static segments plus the moving discs of the 'dynamic' stress at time t."""
+    if "dynamic" not in stress:
+        return segs
+    th = 0.4 * t
+    ang = np.linspace(0, 2 * np.pi, 9)
+    extra = [
+        np.c_[
+            cx + 0.4 * np.cos(ang[:-1]),
+            cy + 0.4 * np.sin(ang[:-1]),
+            cx + 0.4 * np.cos(ang[1:]),
+            cy + 0.4 * np.sin(ang[1:]),
+        ]
+        for cx, cy in ((24 + 6 * np.cos(th), 6), (20, 10 + 4 * np.sin(th)))
+    ]
+    return np.vstack([segs, *extra])
 
 
 def route() -> np.ndarray:
@@ -88,7 +111,7 @@ def route() -> np.ndarray:
     )
 
 
-def simulate(duration, dt, stress, seed, speed=1.0, world="warehouse"):
+def simulate(duration, dt, stress, seed, speed=1.0, world="warehouse", skew=False):
     rng = np.random.default_rng(seed)
     stress = set(filter(None, stress))
     if world == "rooms":
@@ -142,32 +165,35 @@ def simulate(duration, dt, stress, seed, speed=1.0, world="warehouse"):
             0, 0.05, 2
         )
         odom_v.append(v)
-        if any(a <= t < b for a, b in drop):
+        if skew:
+            r = None  # cast after the loop, once the next pose is known
+        elif any(a <= t < b for a, b in drop):
             r = np.full(LIDAR_N, np.inf)
         else:
-            s = segs
-            if "dynamic" in stress:
-                th = 0.4 * t
-                ang = np.linspace(0, 2 * np.pi, 9)
-                for cx, cy in ((24 + 6 * np.cos(th), 6), (20, 10 + 4 * np.sin(th))):
-                    s = np.vstack(
-                        [
-                            s,
-                            np.c_[
-                                cx + 0.4 * np.cos(ang[:-1]),
-                                cy + 0.4 * np.sin(ang[:-1]),
-                                cx + 0.4 * np.cos(ang[1:]),
-                                cy + 0.4 * np.sin(ang[1:]),
-                            ],
-                        ]
-                    )
-            r = raycast(pose, s, angles, rng)
+            r = raycast(pose, scene_segments(segs, stress, t), angles, rng)
         ts.append(t)
         gt.append(pose.copy())
         od.append(odom.copy())
         od2.append(odom2.copy())
         imu.append([gyro, *acc])
-        scans.append(r.astype(np.float32))
+        scans.append(None if r is None else r.astype(np.float32))
+    if skew:
+        # Beam j of scan i is measured at t_i + (j / N) * dt, i.e. the sweep spans one
+        # scan period; the pose is interpolated between consecutive true poses.
+        g = np.array(gt)
+        frac = (np.arange(LIDAR_N) / LIDAR_N)[:, None]
+        for i in range(n):
+            nxt = g[i + 1] if i + 1 < n else g[i] + (g[i] - g[max(i - 1, 0)])
+            if any(a <= ts[i] < b for a, b in drop):
+                r = np.full(LIDAR_N, np.inf)
+            else:
+                r = raycast(
+                    g[i] + frac * (nxt - g[i]),
+                    scene_segments(segs, stress, ts[i]),
+                    angles,
+                    rng,
+                )
+            scans[i] = r.astype(np.float32)
     return (
         np.array(ts),
         np.array(gt),
@@ -177,6 +203,14 @@ def simulate(duration, dt, stress, seed, speed=1.0, world="warehouse"):
         angles,
         np.array(od2),
     )
+
+
+def rooms_segs(world, corridor=False):
+    if world == "rooms":
+        import rooms_world
+
+        return rooms_world.segments()
+    return segments(include_walls=not corridor)
 
 
 def write_tum(path, ts, poses):
@@ -196,12 +230,17 @@ if __name__ == "__main__":
         "--stress", default="", help="comma list: slip,dropout,corridor,dynamic"
     )
     ap.add_argument("--seed", type=int, default=0)
+    ap.add_argument(
+        "--skew",
+        action="store_true",
+        help="motion skew: each beam is cast from the pose at its own sweep time",
+    )
     ap.add_argument("--world", default="warehouse", choices=["warehouse", "rooms"])
     a = ap.parse_args()
     out = Path(a.out)
     out.mkdir(parents=True, exist_ok=True)
     ts, gt, od, imu, scans, ang, od2 = simulate(
-        a.duration, a.dt, a.stress.split(","), a.seed, world=a.world
+        a.duration, a.dt, a.stress.split(","), a.seed, world=a.world, skew=a.skew
     )
     write_tum(out / "gt.tum", ts, gt)
     write_tum(out / "odom.tum", ts, od)
@@ -215,6 +254,9 @@ if __name__ == "__main__":
         imu=imu,
         scans=scans,
         angles=ang,
+        skew=a.skew,
+        scan_period=a.dt,
+        segs=rooms_segs(a.world, "corridor" in a.stress),
     )
     print(
         f"{out}: {len(ts)} frames, path {np.linalg.norm(np.diff(gt[:, :2], axis=0), axis=1).sum():.0f} m"

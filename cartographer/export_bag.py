@@ -69,6 +69,8 @@ def main() -> None:
         s.angle_max = float(ang[-1])
         s.range_min, s.range_max = 0.1, 20.0
         s.scan_time = float(t[1] - t[0])
+        if "skew" in d.files and bool(d["skew"]):
+            s.time_increment = s.scan_time / len(ang)  # beams swept over the period
         s.ranges = [float(r) if np.isfinite(r) else float("inf") for r in scans[i]]
         w.write("/scan", serialize_message(s), ns)
 
