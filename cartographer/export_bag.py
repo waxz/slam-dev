@@ -21,9 +21,10 @@ def main() -> None:
     ap = argparse.ArgumentParser()
     ap.add_argument("npz")
     ap.add_argument("bag")
+    ap.add_argument("--odom-key", default="odom", help="odom or odom_imu")
     a = ap.parse_args()
     d = np.load(a.npz)
-    t, odom, imu, scans, ang = d["t"], d["odom"], d["imu"], d["scans"], d["angles"]
+    t, odom, imu, scans, ang = d["t"], d[a.odom_key], d["imu"], d["scans"], d["angles"]
     w = rosbag2_py.SequentialWriter()
     w.open(
         rosbag2_py.StorageOptions(uri=a.bag, storage_id="sqlite3"),

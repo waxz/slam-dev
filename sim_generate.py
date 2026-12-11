@@ -1,6 +1,6 @@
 """Generate a synthetic warehouse sequence with ground truth and stress conditions.
 
-Outputs (in --out): ``gt.tum`` ground truth, ``odom.tum`` noisy wheel dead-reckoning,
+Outputs (in --out): ``gt.tum`` ground truth, ``odom.tum`` wheel dead-reckoning (``odom.tum``) and IMU+encoder odometry (``odom_imu.tum``),
 ``data.npz`` (imu, odom, 2-D lidar scans). This is a 2-D kinematic world (the
 ir-sim warehouse layout): enough to drive Cartographer (2-D lidar+IMU+odom), NOT
 enough for FAST-LIO2 / LIO-SAM / Swarm-LIO2, which need 3-D point clouds and
@@ -25,8 +25,15 @@ import numpy as np
 sys.path.insert(
     0, str(Path(__file__).resolve().parents[1] / "26active_localization_poc")
 )
+sys.path.insert(0, str(Path(__file__).resolve().parents[2] / "irsim_devices" / "src"))
+from irsim_devices.estimation import (
+    DiffEncoderOdometry,
+    ImuEncoderOdometry,
+)
 from warehouse import WORLD_H, WORLD_W, rack_specs
 
+TRACK, REST_S = 0.5, 3.0  # wheel track (m); initial rest for gyro-bias calibration
+GYRO_BIAS = 0.01  # rad/s, constant bias on the simulated gyro
 LIDAR_N, LIDAR_FOV, LIDAR_RANGE, LIDAR_SIGMA = 360, 2 * np.pi, 20.0, 0.02
 
 
@@ -89,15 +96,15 @@ def simulate(duration, dt, stress, seed, speed=1.0):
     angles = np.linspace(-LIDAR_FOV / 2, LIDAR_FOV / 2, LIDAR_N, endpoint=False)
     n = int(duration / dt)
     pose = np.r_[wp[0], np.arctan2(*(wp[1] - wp[0])[::-1])]
-    odom = pose.copy()
+    wheel_odo = DiffEncoderOdometry(TRACK, pose)
+    fused_odo = ImuEncoderOdometry(TRACK, pose=pose)
     k = 1
-    gt, od, imu, scans, ts, odom_v = [], [], [], [], [], []
+    gt, od, od2, imu, scans, ts, odom_v = [], [], [], [], [], [], []
     drop = (
         [(duration * f, duration * f + 8.0) for f in (0.3, 0.6)]
         if "dropout" in stress
         else []
     )
-    slip_scale = 1.04 if "slip" in stress else 1.0
     slip_until = -1.0
     for i in range(n):
         t = i * dt
@@ -110,15 +117,21 @@ def simulate(duration, dt, stress, seed, speed=1.0):
         err = np.arctan2(np.sin(err), np.cos(err))
         w = np.clip(2.0 * err, -1.5, 1.5)
         v = speed * max(0.2, np.cos(err))
+        if t < REST_S:
+            v = w = 0.0
         pose = pose + dt * np.array([v * np.cos(pose[2]), v * np.sin(pose[2]), w])
-        # wheel odometry: noise + scale error + slip bursts (yaw drifts, not translation)
-        if "slip" in stress and t > slip_until and rng.random() < 0.01 * dt * 10:
+        # wheel encoders: per-wheel travel with calibration error, noise and, under
+        # the 'slip' stress, bursts where the left wheel slips (travels too far)
+        if "slip" in stress and t > slip_until and rng.random() < 0.1 * dt:
             slip_until = t + 1.5
         slipping = t < slip_until
-        v_m = v * slip_scale * (1 + rng.normal(0, 0.01)) * (1.4 if slipping else 1.0)
-        w_m = w + rng.normal(0, 0.01) + (rng.normal(0, 0.15) if slipping else 0.0)
-        odom = odom + dt * np.array([v_m * np.cos(odom[2]), v_m * np.sin(odom[2]), w_m])
-        gyro = w + rng.normal(0, 0.005) + 0.002
+        d_l = (v - w * TRACK / 2) * dt * 1.01 + rng.normal(0, 2e-4) * (v != 0)
+        d_r = (v + w * TRACK / 2) * dt * 0.995 + rng.normal(0, 2e-4) * (v != 0)
+        if slipping:
+            d_l *= 1.4
+        gyro = w + GYRO_BIAS + rng.normal(0, 0.005)
+        odom = wheel_odo.update(dt, d_l, d_r)
+        odom2 = fused_odo.update(dt, d_l, d_r, gyro_z=gyro)
         acc = np.array([(v - (odom_v[-1] if odom_v else v)) / dt, v * w]) + rng.normal(
             0, 0.05, 2
         )
@@ -146,6 +159,7 @@ def simulate(duration, dt, stress, seed, speed=1.0):
         ts.append(t)
         gt.append(pose.copy())
         od.append(odom.copy())
+        od2.append(odom2.copy())
         imu.append([gyro, *acc])
         scans.append(r.astype(np.float32))
     return (
@@ -155,6 +169,7 @@ def simulate(duration, dt, stress, seed, speed=1.0):
         np.array(imu),
         np.array(scans),
         angles,
+        np.array(od2),
     )
 
 
@@ -178,13 +193,21 @@ if __name__ == "__main__":
     a = ap.parse_args()
     out = Path(a.out)
     out.mkdir(parents=True, exist_ok=True)
-    ts, gt, od, imu, scans, ang = simulate(
+    ts, gt, od, imu, scans, ang, od2 = simulate(
         a.duration, a.dt, a.stress.split(","), a.seed
     )
     write_tum(out / "gt.tum", ts, gt)
     write_tum(out / "odom.tum", ts, od)
+    write_tum(out / "odom_imu.tum", ts, od2)
     np.savez_compressed(
-        out / "data.npz", t=ts, gt=gt, odom=od, imu=imu, scans=scans, angles=ang
+        out / "data.npz",
+        t=ts,
+        gt=gt,
+        odom=od,
+        odom_imu=od2,
+        imu=imu,
+        scans=scans,
+        angles=ang,
     )
     print(
         f"{out}: {len(ts)} frames, path {np.linalg.norm(np.diff(gt[:, :2], axis=0), axis=1).sum():.0f} m"

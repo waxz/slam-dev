@@ -1,12 +1,12 @@
 #!/usr/bin/env bash
-# usage: run.sh <sim_dir with data.npz+gt.tum> <out_dir> [odom=0|1] [rate]
+# usage: run.sh <sim_dir with data.npz+gt.tum> <out_dir> [odom=0|1] [rate] [odom_key=odom|odom_imu]
 set -eo pipefail
 here=$(cd "$(dirname "$0")" && pwd)
-sim=$(realpath "$1"); out=$(realpath -m "$2"); export CARTO_ODOM=${3:-0}; rate=${4:-2}
+sim=$(realpath "$1"); out=$(realpath -m "$2"); export CARTO_ODOM=${3:-0}; rate=${4:-2}; key=${5:-odom}
 mkdir -p "$out"; rm -rf "$out/bag"
 set +u; source /opt/ros/jazzy/setup.bash
 # ROS jazzy bindings are built for Python 3.12 but ros2's shebang is /usr/bin/python3
-/usr/bin/python3.12 "$here/export_bag.py" "$sim/data.npz" "$out/bag"
+/usr/bin/python3.12 "$here/export_bag.py" "$sim/data.npz" "$out/bag" --odom-key "$key"
 /opt/ros/jazzy/lib/cartographer_ros/cartographer_node \
   -configuration_directory "$here" -configuration_basename backpack_2d.lua \
   --ros-args -p use_sim_time:=true -r scan:=/scan -r imu:=/imu -r odom:=/odom \
