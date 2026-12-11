@@ -412,3 +412,19 @@ Defaults with the new sim (140 s rooms lap, seed 100, no tuning):
 
 Skew now shows as a clean, removable effect: deskewing with Cartographer's own poses
 brings the map back to the noise floor (0.054 m). One seed, one run each.
+
+### Ghost points near walls were a motion-filter artifact, not scan matching
+
+Cartographer's motion filter (default: new node every 0.2 m, 1 deg or 5 s) gives no pose to
+the scans it drops, so a map built by interpolating between nodes smears: 14.8 % of hits
+more than 10 cm from a wall, median 5.5 cm. Disabling the filter (`CARTO_NOFILTER=1`, now
+the default in `run_offline.sh`) gives every scan its own matched pose:
+
+| run (flat, rooms, seed 100) | ATE rms | hits >10 cm from wall | median | thickness |
+|---|---|---|---|---|
+| no odometry, filter on, interpolated | 9.2 cm | 14.8 % | 5.5 cm | 0.063 |
+| no odometry, pose per scan | 1.0 cm | 0.5 % | 1.2 cm | 0.059 |
+| IMU+encoder, pose per scan | 0.5 cm | 0.4 % | 1.1 cm | 0.056 |
+| skewed, no odometry, raw / deskewed | 1.4 cm | 6.0 % / 0.5 % | 2.2 / 1.4 cm | 0.124 / 0.063 |
+
+Ground-truth poses give 0 % and 1 cm. Figure: `figures/cartographer_corrected.png`.

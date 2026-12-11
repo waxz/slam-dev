@@ -9,6 +9,7 @@ from pathlib import Path
 import matplotlib
 
 matplotlib.use("Agg")
+import map_metrics as mm
 import matplotlib.pyplot as plt
 import numpy as np
 from evaluate import load_tum
@@ -16,10 +17,16 @@ from map_metrics import first_pose_align, project
 
 S = Path("/tmp/claude-0/s/840028564401/scratchpad/dx")
 CASES = [
-    ("Flat scans, no odometry", "z_flat", "d_flat_none", False),
-    ("Flat scans, IMU+encoder odometry", "z_flat", "d_flat_imu_enc", False),
-    ("Skewed scans, no odometry, deskewed", "z_def", "d_skew_none", True),
-    ("Skewed scans, no odometry, raw", "z_def", "d_skew_none", False),
+    (
+        "No odometry, motion filter on\n(scans between nodes interpolated)",
+        "z_flat",
+        "d_flat_none",
+        False,
+    ),
+    ("No odometry, pose for every scan", "z_flat", "d_flat_none_nf", False),
+    ("IMU+encoder odometry, pose for every scan", "z_flat", "n_flat_imu_enc", False),
+    ("Skewed scans, no odometry, raw", "z_def", "n_skew_none", False),
+    ("Skewed scans, no odometry, deskewed", "z_def", "n_skew_none", True),
 ]
 
 
@@ -61,7 +68,12 @@ def main(out):
         for s in d["segs"]:
             b.plot([s[0], s[2]], [s[1], s[3]], color="tab:red", lw=0.5, alpha=0.8)
         b.set_aspect("equal")
-        b.set_title("map from estimated poses (black) vs true walls (red)", fontsize=9)
+        dist = np.abs(mm._nearest(pts, d["segs"])[1])
+        b.set_title(
+            f"hits >10 cm from a wall: {np.mean(dist > 0.1) * 100:.1f} %"
+            f"  (median {np.median(dist) * 100:.1f} cm)",
+            fontsize=9,
+        )
     fig.colorbar(sc, ax=ax[0, :], shrink=0.7, label="position error (m)")
     fig.savefig(out, dpi=110, bbox_inches="tight")
 
