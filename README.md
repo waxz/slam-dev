@@ -60,28 +60,44 @@ ir-sim cannot provide that.
 Simulated lidar is noise-free in geometry apart from Gaussian range noise (no
 multipath, no intensity); IMU is 2-D-derived; wheel slip is a simple model.
 
+## Odometry sources (`irsim_devices.estimation`)
+
+`DiffEncoderOdometry` (wheel only) and `ImuEncoderOdometry` (gyro heading, gyro bias
+learned during zero-velocity periods, encoders flag slip and supply distance).
+The simulator gives the wheels a 1 % calibration error, noise, and a constant
+0.01 rad/s gyro bias; `slip` adds bursts where the left wheel over-travels.
+The sequence starts with 3 s at rest for the bias calibration.
+
+Odometry alone, 240 s, seed 0 (ATE m / RPE % per 5 m):
+
+| condition | wheel only | IMU + encoder |
+|---|---|---|
+| clean | 24.7 / 7.1 | 0.46 / 0.60 |
+| slip | 22.5 / 27.2 | 0.92 / 2.7 |
+
 ## Cartographer on the simulated warehouse (single seed, 120 s)
 
-Run: `cartographer/run.sh <sim_dir> <out_dir> <odom 0|1> <rate>` (ROS 2 Jazzy
-`ros-jazzy-cartographer-ros`, installed from the unsigned ROS apt repository;
-2-D lidar + IMU, optional wheel odometry). ATE is SE(3)-aligned RMSE (m); RPE is
-% error per 5 m. One seed, one sequence each — **no error bars, treat as a smoke test.**
+Run: `cartographer/run.sh <sim_dir> <out_dir> <odom 0|1> <rate> <odom|odom_imu>`
+(ROS 2 Jazzy `ros-jazzy-cartographer-ros`, installed from the unsigned ROS apt
+repository). 2-D lidar + IMU, with optional odometry. ATE = SE(3)-aligned RMSE (m),
+RPE = % per 5 m. **One seed, one sequence: a smoke test, no error bars.**
 
-| condition | wheel odom only | Cartographer, no odom | Cartographer + odom |
+| condition | no odometry | wheel odometry | IMU + encoder odometry |
 |---|---|---|---|
-| clean | 0.13 m / 0.40 % | 10.9 m (lidar only), 8.2 m (+IMU) / 44 % | 0.34 m / 2.4 % |
-| slip | 1.31 m / 7.63 % | 10.8 m / 60 % | 0.65 m / 6.7 % |
-| corridor (outer walls removed) | 0.13 m / 0.40 % (not affected) | 8.1 m / 70 % | 1.41 m / 6.5 % |
+| clean | 10.66 / 58.3 | 1.27 / 5.15 | 0.46 / 2.77 |
+| slip | 12.15 / 60.3 | 5.56 / 40.1 | 0.54 / 3.39 |
 
-Observations (not diagnosed to root cause):
-- Without odometry Cartographer drifts badly in every case. IMU on/off makes no
-  difference, so it is not an IMU issue. A likely cause is lack of observability
-  along the long straight aisles, but I have not tested that, and untuned
-  Cartographer parameters or a bug in my bag export cannot be ruled out.
-- With odometry on a clean sequence it is *worse* than the odometry it is given
-  (0.34 vs 0.13 m), so on this easy sequence the lidar adds noise, not accuracy.
-- Under wheel slip, odometry+lidar halves the error (1.31 → 0.65 m).
-- The `corridor` condition is not yet a fair test of wheel-odometry degeneracy:
-  odometry is unaffected by it, and only Cartographer degrades.
-- Dropout and dynamic stresses were not run. Parameters are Cartographer
-  defaults plus the settings in `backpack_2d.lua`, untuned.
+Observations:
+- Cartographer given only lidar+IMU drifts badly in both cases. Toggling the IMU made
+  no difference in an earlier run. Likely cause is weak constraint along the long
+  straight aisles, but this is untested; untuned parameters or a bug in the bag
+  export are not ruled out.
+- With IMU+encoder odometry it is the best (0.46 / 0.54 m). Under slip the
+  wheel-only odometry degrades Cartographer to 5.56 m; the fused source keeps it
+  at 0.54 m.
+- In the clean case Cartographer + IMU/encoder (0.46 m) is no better than that
+  odometry alone (0.46 m, 240 s run; a 120 s odometry-only score was not taken),
+  so these runs do not show the lidar improving on good odometry.
+- Under slip, lidar-corrected output (0.54 m) beats the odometry alone (0.92 m,
+  240 s) but the durations differ, so treat it as indicative only.
+- Dropout, dynamic and corridor stresses were not rerun with the new odometry.
