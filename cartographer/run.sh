@@ -1,6 +1,7 @@
 #!/usr/bin/env bash
 # usage: run.sh <sim_dir with data.npz+gt.tum> <out_dir> [odom=0|1] [rate] [odom_key=odom|odom_imu]
 set -eo pipefail
+[ -n "$ROS_DOMAIN_ID" ] || export ROS_DOMAIN_ID=0
 here=$(cd "$(dirname "$0")" && pwd)
 sim=$(realpath "$1"); out=$(realpath -m "$2"); export CARTO_ODOM=${3:-0}; rate=${4:-2}; key=${5:-odom}
 mkdir -p "$out"; rm -rf "$out/bag"

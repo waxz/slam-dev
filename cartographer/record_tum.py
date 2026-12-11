@@ -45,7 +45,7 @@ class Rec(Node):
 def main():
     rclpy.init()
     n = Rec(sys.argv[1])
-    while rclpy.ok() and time.time() - n.last_wall < 20:
+    while rclpy.ok() and time.time() - n.last_wall < 8:
         rclpy.spin_once(n, timeout_sec=0.1)
 
 

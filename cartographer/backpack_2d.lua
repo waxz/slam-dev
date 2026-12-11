@@ -39,4 +39,13 @@ TRAJECTORY_BUILDER_2D.use_online_correlative_scan_matching = true
 TRAJECTORY_BUILDER_2D.motion_filter.max_angle_radians = math.rad(0.1)
 POSE_GRAPH.optimize_every_n_nodes = 30
 POSE_GRAPH.constraint_builder.min_score = 0.55
+-- Parameter overrides for tuning: CARTO_OVERRIDES="A.b=1;C.d=false"
+local ov = os.getenv("CARTO_OVERRIDES")
+if ov then
+  for stmt in string.gmatch(ov, "[^;]+") do
+    local f, err = load(stmt)
+    if not f then error("bad override: " .. stmt .. " " .. err) end
+    f()
+  end
+end
 return options
