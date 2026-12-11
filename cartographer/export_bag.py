@@ -4,6 +4,7 @@ Run with the ROS environment sourced (``source /opt/ros/jazzy/setup.bash``).
 """
 
 import argparse
+import os
 
 import numpy as np
 import rosbag2_py
@@ -43,16 +44,20 @@ def main() -> None:
     for i, ti in enumerate(t):
         ns = round(ti * 1e9) + 1_000_000_000  # avoid stamp 0
         st = stamp(ti + 1.0)
-        m = Imu()
-        m.header.stamp, m.header.frame_id = st, "base_link"
-        m.orientation_covariance[0] = -1.0
-        m.angular_velocity.z = float(imu[i, 0])
-        m.linear_acceleration.x, m.linear_acceleration.y = (
-            float(imu[i, 1]),
-            float(imu[i, 2]),
-        )
-        m.linear_acceleration.z = 9.81
-        w.write("/imu", serialize_message(m), ns)
+        up = int(os.environ.get("IMU_UP", "1"))  # >1: upsample the 1-per-step IMU
+        for k in range(up):
+            # sample k covers (t_i - dt + k*dt/up, t_i - dt + (k+1)*dt/up]
+            tk = ti - (len(t) > 1 and (t[1] - t[0]) or 0.0) * (1 - (k + 1) / up)
+            m = Imu()
+            m.header.stamp, m.header.frame_id = stamp(tk + 1.0), "base_link"
+            m.orientation_covariance[0] = -1.0
+            m.angular_velocity.z = float(imu[i, 0])
+            m.linear_acceleration.x, m.linear_acceleration.y = (
+                float(imu[i, 1]),
+                float(imu[i, 2]),
+            )
+            m.linear_acceleration.z = 9.81
+            w.write("/imu", serialize_message(m), round((tk + 1.0) * 1e9))
         o = Odometry()
         o.header.stamp, o.header.frame_id, o.child_frame_id = st, "odom", "base_link"
         o.pose.pose.position.x, o.pose.pose.position.y = (
@@ -63,7 +68,10 @@ def main() -> None:
         o.pose.pose.orientation.w = float(np.cos(odom[i, 2] / 2))
         w.write("/odom", serialize_message(o), ns)
         s = LaserScan()
-        s.header.stamp, s.header.frame_id = st, "base_link"
+        s.header.stamp, s.header.frame_id = (
+            stamp(ti + 1.0 + float(os.environ.get("SCAN_SHIFT", "0"))),
+            "base_link",
+        )
         s.angle_min = float(ang[0])
         s.angle_increment = float(ang[1] - ang[0])
         s.angle_max = float(ang[-1])

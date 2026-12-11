@@ -17,6 +17,7 @@ Stress conditions (--stress, comma separated):
 from __future__ import annotations
 
 import argparse
+import os
 import sys
 from pathlib import Path
 
@@ -35,6 +36,9 @@ from warehouse import WORLD_H, WORLD_W, rack_specs
 TRACK, REST_S = 0.5, 3.0  # wheel track (m); initial rest for gyro-bias calibration
 GYRO_BIAS = 0.01  # rad/s, constant bias on the simulated gyro
 LIDAR_N, LIDAR_FOV, LIDAR_RANGE, LIDAR_SIGMA = 360, 2 * np.pi, 20.0, 0.02
+# diagnostics: override lidar resolution / noise (e.g. SIM_LIDAR_N=1440 SIM_LIDAR_SIGMA=0)
+LIDAR_N = int(os.environ.get("SIM_LIDAR_N", LIDAR_N))
+LIDAR_SIGMA = float(os.environ.get("SIM_LIDAR_SIGMA", LIDAR_SIGMA))
 
 
 def segments(include_walls: bool = True) -> np.ndarray:

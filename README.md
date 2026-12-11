@@ -327,3 +327,41 @@ scan matching, even though Cartographer unwarps with its own extrapolator;
 The skew Cartographer rows were corrected after fixing a first-pose alignment bug (late-starting estimates were pinned to the wrong reference pose); figures in `figures/report/`. One seed and one run each, the flat and skew odometry rows come from different
 noise draws: no error bars. The noise-free reference for these conditions is
 the ground-truth rows above.
+
+## Why the Cartographer map was messy (diagnosis)
+
+The Cartographer maps and tables above (TF-recorded trajectories, 10 Hz IMU) were
+degraded by the benchmark setup, not by Cartographer. Controlled runs on the rooms
+world, seed 100, flat scans, 140 s, official-default parameters
+(`cartographer/diag.lua`, node poses read from the pbstream, `run_offline.sh`):
+
+| variant | ATE (m) | thickness med (m) | ghost |
+|---|---|---|---|
+| ground-truth poses (noise floor) | 0 | 0.054 | 0 % |
+| old: TF `map->base_link`, IMU off, GT as odometry | 0.23 | 0.399 | 36 % |
+| node poses, 10 Hz IMU, GT as odometry | 0.017 | 0.145 | 6 % |
+| node poses, 100 Hz IMU, GT as odometry | 0.003 | 0.056 | 0.4 % |
+| node poses, 100 Hz IMU, IMU+encoder odometry | 0.009 | 0.060 | 0.4 % |
+| node poses, 100 Hz IMU, wheel odometry | 0.009 | 0.060 | 0.4 % |
+| skewed scans, IMU+encoder odometry: raw / deskewed with its poses | 0.012 | 0.188 / 0.061 | 7 % / 0.4 % |
+
+Causes, in order of effect:
+
+1. **IMU rate (simulator setting).** The sim emitted one IMU sample per 10 Hz scan.
+   Cartographer's `ImuTracker` holds each angular velocity until the next sample, so
+   yaw lags by half a sample (0.05 s): 4 deg at 75 deg/s turns. Fix: `IMU_UP=10`
+   in `export_bag.py` (100 Hz; the gyro is constant within a sim step, so this adds no
+   information).
+2. **Evaluation (harness).** `record_tum.py` polled the extrapolated TF at arbitrary
+   times; at turns that adds lag and jitter of the same size. The trajectory should be
+   the optimised node poses stamped at scan time (`pbstream_nodes.py`). The official
+   offline demos do the same.
+3. Not causes: TF tree (everything is `base_link`, identity), topic names and frames,
+   lidar beam count (1440 beams, no noise: no change), scan stamps, and the Cartographer
+   parameters (defaults suffice, no loop-closure tuning needed).
+
+Still failing: with **no odometry** Cartographer diverges from the first metres in this
+world (flat 100 Hz IMU: yaw error 24 deg rms; 1440 noise-free beams: ATE 2.8 m; IMU off:
+11.7 m). That is a separate problem (local scan matching without a motion prior), not
+yet diagnosed. Odometry-aided results from the older tables should be re-run with the
+setup above before being compared with other methods.
