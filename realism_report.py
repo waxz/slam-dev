@@ -58,7 +58,7 @@ def geom_features(r, ang, rcap=15.0):
             continue
         q = p[idx]
         c = q.mean(0)
-        u, s, vt = np.linalg.svd(q - c, full_matrices=False)
+        _, s, vt = np.linalg.svd(q - c, full_matrices=False)
         if s[1] > 0.03 * np.sqrt(len(q)) or s[0] < 0.1:  # not locally straight
             continue
         nrm = vt[1]
