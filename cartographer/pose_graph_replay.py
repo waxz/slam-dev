@@ -105,9 +105,12 @@ def run(dflt, noloop, est_noloop, gt_tum, est_default):
         nd = x[3 * ns :].reshape(-1, 3)
         return np.sqrt(np.mean(np.sum((nd[:, :2] - gtn[:, :2]) ** 2, 1)))
 
+    sols = {}
+
     def go(name, keep, loss="huber", fs=10.0):
         cs = [c for c, k in zip(cons, keep, strict=True) if k]
         x, _ = solve(x0, ns, cs, loss, fs)
+        sols[name[0] + str(keep.sum())] = x[3 * ns :].reshape(-1, 3)
         print(
             f"{name:52s} kept LC {int((keep & isl).sum()):5d} (false {int((keep & false).sum()):4d})  ATE {ate(x):.3f} m",
             flush=True,
@@ -120,7 +123,9 @@ def run(dflt, noloop, est_noloop, gt_tum, est_default):
     for g in (0.5, 1.0, 2.0, 3.0):
         go(f"C  gate: |measured - loop-free prediction| < {g} m", ~isl | (dev < g))
     go("D  all constraints, Cauchy scale 3", allk, "cauchy", 3.0)
-    return cons, isl, false, dev
+    sols["off"] = x0[3 * ns :].reshape(-1, 3)
+    sols["gtn"] = gtn
+    return sols
 
 
 if __name__ == "__main__":
