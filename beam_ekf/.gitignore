@@ -1,2 +1,3 @@
 beam_ekf/beam_ekf.c
 beam_ekf/beam_slam.c
+beam_ekf/scanmatch.c

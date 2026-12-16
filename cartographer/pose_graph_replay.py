@@ -39,7 +39,7 @@ def residuals(x, ns, S, N, z, wt, wr):
     return np.c_[et * np.sqrt(wt)[:, None], (er * np.sqrt(wr))[:, None]].ravel()
 
 
-def solve(x0, ns, cons, loss="huber", fs=10.0):
+def solve(x0, ns, cons, loss="huber", fs=10.0, nfev=60):
     S = np.array([c[0] for c in cons])
     N = np.array([c[1] for c in cons])
     z = np.array([c[3] for c in cons])
@@ -64,7 +64,7 @@ def solve(x0, ns, cons, loss="huber", fs=10.0):
         jac_sparsity=sp2.tocsr(),
         loss=loss,
         f_scale=fs,
-        max_nfev=60,
+        max_nfev=nfev,
         x_scale="jac",
         method="trf",
         tr_solver="lsmr",
