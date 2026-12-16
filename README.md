@@ -474,3 +474,28 @@ In the rooms world the same settings give ATE 1.4-1.5 cm, thickness 0.058-0.061,
 0.3-0.4 %, i.e. no regression. Figure: `figures/warehouse_full_maps_tuned.png`.
 Command: `IMU_BIAS=0.01 CARTO_NOLOOP=1 CARTO_SET="TRAJECTORY_BUILDER_2D.submaps.num_range_data=800" CARTO_CONFIG=diag.lua cartographer/run_offline.sh ...`
 (one seed, one run each).
+
+## Cartographer without IMU or odometry, under skew and heavy lidar noise
+
+Rooms world, seed 100, 140 s, 1440 beams, 20 Hz. Noise levels (`sim_generate.py`:
+`SIM_LIDAR_SIGMA`, `SIM_OUTLIER` = random-range returns, `SIM_DROPOUT` = lost beams,
+`--skew`). Cartographer: IMU off (`CARTO_IMU=0`), no odometry, loop closure off,
+**online correlative scan matching on** (`CARTO_CSM=1`). Thickness is after deskewing with
+Cartographer's own poses (L1-L3); "floor" is the same metric with ground-truth poses.
+
+| level | noise, skew | ATE | thickness (floor) | ghost (floor) |
+|---|---|---|---|---|
+| L0 | 0.02 m, no skew | 0.9 cm | 0.058 (0.055) | 0.3 % (0) |
+| L1 | 0.02 m, skew | 1.8 cm | 0.066 (0.055) | 0.6 % (0) |
+| L2 | 0.05 m, skew, 2 % outliers, 5 % dropout | 4.6 cm | 0.172 (0.139) | 3.8 % (2 %) |
+| L3 | 0.10 m, skew, 5 % outliers, 10 % dropout | 1.34 m (fails) | 0.661 (0.283) | 87 % (12 %) |
+| L3, map grid 0.1 m | same | **0.117 m** | 0.374 (0.283) | 22 % (12 %) |
+
+- Without the IMU the default Ceres-only matcher diverges on every level, even clean
+  (L0: ATE 37 m): it cannot follow the fast turns without a gyro prior. The correlative
+  matcher fixes that (L0 37 m -> 0.9 cm).
+- Submaps of 400 scans are no better here (L0-L2 similar, L3 24 m).
+- At L3 range noise (10 cm) exceeds the 5 cm grid cell; a 0.1 m grid
+  (`TRAJECTORY_BUILDER_2D.submaps.grid_options_2d.resolution=0.1`) restores tracking.
+  Voxel filter 0.1 m and the adaptive voxel filter did not (18-26 m).
+One seed, one run each.
