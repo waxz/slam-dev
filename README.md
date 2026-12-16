@@ -499,3 +499,74 @@ Cartographer's own poses (L1-L3); "floor" is the same metric with ground-truth p
   (`TRAJECTORY_BUILDER_2D.submaps.grid_options_2d.resolution=0.1`) restores tracking.
   Voxel filter 0.1 m and the adaptive voxel filter did not (18-26 m).
 One seed, one run each.
+
+## Learned scan matcher: realism, real-time transfer and physics (evaluation)
+
+Three questions: can the simulator generate training data of realistic diversity, can a
+model trained offline on it run in real time on real data, and can the physics sit inside
+the model instead of being regressed. Scripts: `realism_report.py`, `learned_matcher.py`
+(`run --real`), `cov_calibration.py`, `extract_real_scans.py`. Real data is the first 180 s
+of the official Deutsches Museum bag (1079 beams, 270° FoV, ~38 Hz).
+
+**1. Data realism and diversity.** Range noise by distance (σ, cm, from the second
+difference of adjacent beams) is not what our simulator produces:
+
+| range [m]  | 0.3–2 | 2–5 | 5–10 | 10–20 | 20–60 |
+|------------|-------|-----|------|-------|-------|
+| real lidar | 0.5   | 0.6 | 0.8  | 1.0   | 1.5   |
+| sim L0     | 2.0   | 2.0 | 2.0  | 2.0   | –     |
+| sim L2/L3  | 5 / 10 | 5 / 10 | 5 / 10 | 5 / 10 | – |
+
+The real sensor is 4× quieter up close, and its noise grows with range; we use a constant,
+larger σ. Real scans have 0 % invalid beams and ~1 isolated spike per 1000 beams; our L2/L3
+levels have 6–11 % invalid and 20–60 spikes per 1000. So L2–L4 are stress tests, not a
+description of this lidar; a realistic generator needs range-dependent σ, incidence-angle
+and mixed-pixel effects, calibrated per sensor. Scene geometry is a better match: using
+Fisher-information features (translation-information condition number, normal-direction
+entropy, number of line points), 96.7 % of real museum frames fall inside the
+training-world distribution (rooms 100 %, warehouse 97 %). The training worlds are slightly
+more degenerate than the real museum (median log10 condition 0.40 vs 0.18), which is the
+safe direction. Limits: this is one real environment, and the check is on summary features,
+not on appearance.
+
+**2. Offline training, real-time on real data.** Inference on one CPU thread: 1.6 ms raster
++ 4.9 ms network per iteration, 13 ms per scan with two iterations (2 M parameters), so
+roughly 75 scans/s, above the 38 Hz scan rate of the real lidar. The model never saw this
+sensor: beams are converted to points (range, angle), so any beam layout works. Run as a
+front end only (constant-velocity prior, last 15 scans as submap, no loop closure, 19 Hz) on
+the real bag against the official Cartographer node poses as pseudo ground truth:
+
+| front end (180 s, real data) | 10 s-window relative translation error median / p90 | ATE |
+|---|---|---|
+| constant-velocity prior only | 7.63 / 11.49 m | 24.9 m |
+| learned matcher | **0.66 / 1.50 m** | 5.5 m |
+
+It is a large improvement over the prior, but nowhere near Cartographer itself: the front end
+drifts (there is no global constraint, and a scan-to-recent-scans matcher accumulates
+error), the reference is itself an estimate, and this is one sequence. In simulation
+the same front end reaches 0.83 m ATE on 140 s of the rooms world at L0 and 0.82–0.86 m at L2/L3: it is
+insensitive to noise level, but drifts at a similar rate. The 1 cm ATE of Cartographer with
+correlative matching on the same data is out of reach for this model as a replacement; the
+intended role is a robust odometry/prior and a covariance for the pose graph (not yet
+integrated into Cartographer).
+
+**3. Physics inside the model.** Calibration of the learned uncertainty against the analytic
+point-to-line Gauss–Newton covariance σ²(ΣJJᵀ)⁻¹ (J = [nₓ, n_y, p×n], same scan), 400 held-out
+synthetic samples:
+
+| axis | z-std learned | z-std analytic | rank corr. of log σ |
+|---|---|---|---|
+| x | 1.95 | 4.40 | 0.29 |
+| y | 1.98 | 4.19 | 0.30 |
+| yaw | 1.22 | 4.75 | 0.08 |
+
+(z-std of 1 is calibrated.) Both are over-confident. The analytic covariance is much more so
+because it ignores skew, outliers and prior error, while the learned σ absorbs them. But the
+learned σ barely follows the geometry (rank correlation 0.08–0.30 with the analytic value),
+so the network has not learned degeneracy from physics, which is why it should not be left to
+regression. Design that follows: compute the information matrix analytically and give it
+to the network as an input and as the covariance's structure (learned scale
+factor times analytic shape); keep a differentiable Gauss–Newton layer for the solve and let
+the network supply only per-beam weights and noise scale; add SE(2) rotation augmentation or
+an equivariant backbone; put the velocity in the optimisation for deskew. None of these is
+implemented here.

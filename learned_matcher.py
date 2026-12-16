@@ -110,9 +110,10 @@ def to_frame(pts, pose):
     return np.c_[c * d[:, 0] + s * d[:, 1], -s * d[:, 0] + c * d[:, 1]]
 
 
-def scan_points(r, pose, max_r=15.0):
+def scan_points(r, pose, max_r=15.0, ang=None):
+    ang = ANG if ang is None else ang
     ok = np.isfinite(r) & (r > 0.15) & (r < max_r)
-    th = pose[2] + ANG[ok]
+    th = pose[2] + ang[ok]
     return np.c_[pose[0] + r[ok] * np.cos(th), pose[1] + r[ok] * np.sin(th)]
 
 
@@ -265,12 +266,19 @@ def train(data, path, epochs=25):
 
 
 # ---------------------------------------------------------------- closed loop
-def run(model, sim, out, use_net=True, iters=2):
+def run(model, sim, out, use_net=True, iters=2, real=None, stride=1):
+    """Closed-loop front end. ``real``: npz of real scans (t, scans, angles),
+    started at the origin; any beam layout works because only (range, angle) is used."""
     from evaluate import load_tum
 
-    d = np.load(Path(sim) / "data.npz")
-    gt = load_tum(Path(sim) / "gt.tum")
-    t, scans = d["t"], d["scans"]
+    if real is not None:
+        d = np.load(real)
+        t, scans, ang = d["t"][::stride], d["scans"][::stride], d["angles"]
+        gt = np.array([[0, 0, 0, 0, 0, 0, 0, 1.0]])
+    else:
+        d = np.load(Path(sim) / "data.npz")
+        gt = load_tum(Path(sim) / "gt.tum")
+        t, scans, ang = d["t"], d["scans"], None
     net = None
     if use_net:
         net = Net()
@@ -280,7 +288,7 @@ def run(model, sim, out, use_net=True, iters=2):
     hist = []  # world points of the last K scans
     for i in range(len(t)):
         if i == 0:
-            hist.append(scan_points(scans[i].astype(float), est[0]))
+            hist.append(scan_points(scans[i].astype(float), est[0], ang=ang))
             continue
         prior = (
             compose(est[-1], inv_compose(est[-2], est[-1])) if len(est) > 1 else est[-1]
@@ -290,12 +298,12 @@ def run(model, sim, out, use_net=True, iters=2):
             scan_r = scans[i].astype(float)
             sub = np.vstack(hist[-K:])
             for _ in range(iters):
-                x = make_input(sub, scan_points(scan_r, pose), pose)
+                x = make_input(sub, scan_points(scan_r, pose, ang=ang), pose)
                 with torch.no_grad():
                     mu, _ = net(torch.tensor(x[None]).float())
                 pose = compose(pose, mu[0].numpy() * SCALE)
         est.append(pose)
-        hist.append(scan_points(scans[i].astype(float), pose))
+        hist.append(scan_points(scans[i].astype(float), pose, ang=ang))
     with open(out, "w") as f:
         for ti, p in zip(t, est, strict=True):
             f.write(
@@ -312,10 +320,12 @@ if __name__ == "__main__":
     ap.add_argument("--n", type=int, default=12000)
     ap.add_argument("--epochs", type=int, default=25)
     ap.add_argument("--no-net", action="store_true")
+    ap.add_argument("--real", default=None)
+    ap.add_argument("--stride", type=int, default=1)
     a = ap.parse_args()
     if a.cmd == "data":
         make_data(a.a, a.n)
     elif a.cmd == "train":
         train(a.a, a.b, a.epochs)
     else:
-        run(a.a, a.b, a.c, not a.no_net)
+        run(a.a, a.b, a.c, not a.no_net, real=a.real, stride=a.stride)
