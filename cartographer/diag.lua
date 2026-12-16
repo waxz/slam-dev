@@ -37,4 +37,7 @@ if os.getenv("CARTO_NOLOOP") == "1" then POSE_GRAPH.optimize_every_n_nodes = 0 e
 if os.getenv("CARTO_NOMATCH") == "1" then TRAJECTORY_BUILDER_2D.ceres_scan_matcher.translation_weight = 1e6; TRAJECTORY_BUILDER_2D.ceres_scan_matcher.rotation_weight = 1e6 end
 if os.getenv("CARTO_NOFILTER") == "1" then TRAJECTORY_BUILDER_2D.motion_filter.max_distance_meters = 0.; TRAJECTORY_BUILDER_2D.motion_filter.max_angle_radians = 0.; TRAJECTORY_BUILDER_2D.motion_filter.max_time_seconds = 0. end
 if os.getenv("CARTO_CSM") == "1" then TRAJECTORY_BUILDER_2D.use_online_correlative_scan_matching = true end
+for stmt in string.gmatch(os.getenv("CARTO_SET") or "", "[^;]+") do
+  assert(load(stmt))()
+end
 return options
