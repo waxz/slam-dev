@@ -33,7 +33,7 @@ the main cause; the rotation builds up elsewhere (suspects: gyro bias in `odom_i
 motion prior, a small yaw bias in ICP, no loop closure to re-anchor). Next: subtract the 0.01 rad/s bias, plot yaw error against
 time to see where the 0.2 deg appears.
 
-## What was built (all committed except the last small edit, see "Uncommitted")
+## What was built (all committed and pushed)
 
 - `beam_ekf/` Cython: `beam_ekf.pyx` (per-beam EKF vs distance field, odometry motion input, static skip), `beam_slam.pyx`
   (online EKF + map; `insert()` writes endpoints/rays at per-beam poses into a grid), `scanmatch.pyx` (compiled correlative
