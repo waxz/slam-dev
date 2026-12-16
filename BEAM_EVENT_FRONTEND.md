@@ -220,3 +220,63 @@ Reading:
 - **Conclusion:** the idea gives the best map of the per-beam variants, at Cartographer's level on wall
   thickness and ghost points, but still not better than Cartographer; the missing piece for trajectory accuracy is
   the submap optimisation, not the per-beam model.
+
+## Framework: local pose update, submaps and pose graph (`beam_pg_slam.py`)
+
+**Local pose update (per scan, ~3 ms).**
+1. *Predict.* The previous scan pose plus the odometry motion over one scan period (v, ω from consecutive odometry
+   poses) gives the scan-start pose. A scan whose odometry speed is below 2 cm/s and 0.02 rad/s is static: its
+   beams share one pose, no deskew.
+2. *Beam timing.* Beam `j` of `N` fired at `t + j/N·dt`; during matching its pose is `p + (j/N)·Δ`, with Δ the
+   odometry motion over the sweep.
+3. *Match.* Gauss–Newton on the scan pose only, against the older of the two active submaps (Cartographer's
+   scheme: every scan is written into two overlapping submaps, each submap takes 100 scans, a new one starts every
+   50). The map is a field of distance to cells that are mostly hits (3 cm grid, ±14 m, beams up to 14 m), residual = the
+   distance of each beam endpoint, Huber weights, a gate at 15 cm, and a prior on the odometry prediction
+   (2 cm, 0.01 rad) that holds the pose in directions the geometry does not constrain.
+4. *Write.* When the next scan pose is known, the pose of each beam is interpolated between the two scan poses
+   and the beams are written into both active submaps in the submap frame: the endpoint (hit), the free-space
+   ray (miss), and a segment joining neighbouring endpoints so walls are continuous.
+
+**Pose graph (every 50 scans, and at the end).**
+- Variables: submap poses and scan (node) poses. Intra constraints: each node in a submap, frozen at insertion,
+  weights 1e5 / 1e5 (Cartographer's values). Inter constraints: every 10th node against each finished submap within 10 m
+  that does not contain it: ±0.5 m, ±6° correlative search (240 beams), Gauss–Newton refinement, accepted at a
+  fit score ≥ 0.35, weights 1e4 / 1e5.
+- Solve: sparse Huber least squares (the solver of `pose_graph_replay.py`), warm start from the current estimate.
+  The map and the trajectory in the table are the optimised ones, and beams are re-projected with the optimised
+  scan poses interpolated.
+
+**Results** (rooms world, 140 s, same scoring as before).
+
+| level | local matching only | + submaps and pose graph | per-beam EKF, global map | interpolated, global map | Cartographer |
+|---|---|---|---|---|---|
+| L1 ATE | 106 cm | **4.2 cm** | 3.5 cm | 15.6 cm | 0.9 cm |
+| L1 thickness / ghost | 0.180 / 46 % | 0.059 / 0.1 % | 0.066 / 0.0 % | 0.058 / 0.1 % | 0.056 / 0.3 % |
+| L2 ATE | – | 12.9 cm | 16.8 cm | 20.4 cm | 3.5 cm |
+| L2 thickness / ghost | – | 0.149 / 2.4 % | 0.152 / 2.3 % | 0.143 / 2.1 % | 0.141 / 2.4 % |
+| L3 ATE | – | 39.3 cm | 41.0 cm | 32.1 cm | 2.3 cm |
+| L3 thickness / ghost | – | 0.302 / 16.9 % | 0.308 / 18.3 % | 0.291 / 13.3 % | 0.286 / 12.8 % |
+
+**Does it catch up with Cartographer? Not yet.** The pose graph removes most of the drift at low noise (106 → 4.2 cm
+at L1, 2 153 inter constraints, 56 optimisations) and gives a map at Cartographer's level (0.059 vs 0.056).
+At L2 it is better than the other beam variants (12.9 cm) and at L3 no better than they are (39 cm, thickness
+0.302 vs 0.286). Cartographer remains 5–17× better in ATE.
+
+What the experiments showed:
+- The submap code is right: with ground-truth poses written into the submaps, the same matcher gives 1.15 cm.
+- The drift of the local front end depends on the submap size (no optimisation; S = 100 / 200 / 400 / 800 scans: 86 / 24 / 15 / 9 cm;
+  one global map: 7 cm). The matcher is too weak when it sees only a few seconds of data, and its small per-scan
+  error accumulates. Cartographer has the same structure but a much stronger matcher.
+- Changes that did not help: a blurred hit-probability grid instead of the distance field (worse, 99–190 cm), a
+  tighter distance gate (38 cm at 0.1 m), a stronger prior (43 cm).
+- Time: the constraint search is the cost: 290–350 ms/scan in Python (700 s of correlative search per run). It is
+  an offline prototype, not real time; the per-scan local update itself is 3 ms.
+
+**Likely causes at L3, not yet tested:** the map's occupancy test (≥2 hits, ratio >0.3) and the 5 cm match
+sigma are tuned to light noise; at 10 cm noise the walls are 30 cm thick and the matcher cannot place a
+scan to better than a few centimetres, so the intra-submap constraints (weight 1e5, σ 3 mm) are far too
+confident. Cartographer's comparable constraints carry the same weights, but its local solution is better.
+Next steps in order of expected value: (1) compile the correlative search and the field rebuild, (2) match
+against both active submaps and use the scan-to-submap score as a covariance for the intra constraints, (3)
+retune the occupancy test and the match sigma per noise level, (4) use IMU yaw in the prior.
