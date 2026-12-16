@@ -76,12 +76,17 @@ class Sub:
         self.score = np.exp(-0.5 * (d / 0.05) ** 2).astype(np.float32)
 
 
-def icp(sm, r, ang, frac, q, dl, sig=0.03, iters=8, kn=6, maxd=0.3):
+def icp(sm, r, ang, frac, q, dl, sig=0.03, iters=8, kn=6, maxd=0.3, est_dl=False):
     """Point-to-line GN on the scan pose in the submap frame; returns pose, inlier fraction, rmse."""
     ok = np.isfinite(r) & (r > 0.15) & (r < RANGE)
     r, a, f = r[ok], ang[ok], frac[ok][:, None]
     q0, q = q.copy(), q.copy()
+    dl0, dl = np.array(dl, float), np.array(dl, float)
     pri = np.diag([1 / PRI_T**2, 1 / PRI_T**2, 1 / PRI_R**2])
+    sdl = np.r_[
+        0.003 + 0.02 * np.abs(dl0[:2]), 0.002 + 0.02 * abs(dl0[2])
+    ]  # sigma of the sweep motion around odometry
+    pri_dl = np.diag(1 / sdl**2)
     inl, rmse = 0.0, 1.0
     for _ in range(iters):
         ps = q + f * dl
@@ -111,14 +116,30 @@ def icp(sm, r, ang, frac, q, dl, sig=0.03, iters=8, kn=6, maxd=0.3):
         )
         pv = pt - ps[:, :2]
         J = np.c_[nrm[:, 0], nrm[:, 1], -nrm[:, 0] * pv[:, 1] + nrm[:, 1] * pv[:, 0]]
-        A = (J * w[:, None]).T @ J / sig**2 + pri
-        b = (J * w[:, None]).T @ res / sig**2 + pri @ (q - q0)
-        step = -np.linalg.solve(A, b)
-        q = q + step
+        if est_dl:
+            J6 = np.c_[J, f * J]
+            Jw = J6 * w[:, None]
+            A = Jw.T @ J6 / sig**2
+            A[:3, :3] += pri
+            A[3:, 3:] += pri_dl
+            b = Jw.T @ res / sig**2
+            b[:3] += pri @ (q - q0)
+            b[3:] += pri_dl @ (dl - dl0)
+            st6 = -np.linalg.solve(A, b)
+            step = st6[:3]
+            q = q + step
+            dl = dl + st6[3:]
+        else:
+            A = (J * w[:, None]).T @ J / sig**2 + pri
+            b = (J * w[:, None]).T @ res / sig**2 + pri @ (q - q0)
+            step = -np.linalg.solve(A, b)
+            q = q + step
         inl = float(np.mean(np.abs(res[good]) < 0.05))
         rmse = float(np.sqrt(np.mean(res[good] ** 2)))
         if np.abs(step).max() < 1e-5:
             break
+    if est_dl:
+        return q, dl, inl, rmse, int(good.sum())
     return q, inl, rmse, int(good.sum())
 
 
@@ -134,6 +155,7 @@ def run(
     loop=True,
     sig=0.03,
     ndiv=2,
+    mode="odom",
 ):
     d = dict(np.load(Path(sim) / "data.npz"))
     n = len(d["t"])
@@ -205,7 +227,19 @@ def run(
             a0 = time.perf_counter()
             q = comp(inv(m.T), pred)
             dl = np.zeros(3) if static else delta(i, q[2])
-            q, _, _, _ = icp(m, scans[i].astype(float), ang, frac, q, dl, sig)
+            r_i = scans[i].astype(float)
+            if mode == "odom":
+                q, _, _, _ = icp(m, r_i, ang, frac, q, dl, sig)
+            else:
+                # pass 1: rigid scan against the local map -> pose
+                q, _, _, _ = icp(m, r_i, ang, frac, q, np.zeros(3), sig, iters=5)
+                if not static:
+                    # pass 2: per-beam model corrects the scan: sweep motion estimated from the beams (odometry prior)
+                    q, dl, _, _, _ = icp(
+                        m, r_i, ang, frac, q, dl, sig, iters=6, est_dl=True
+                    )
+                # pass 3: match the corrected (deskewed) scan again
+                q, _, _, _ = icp(m, r_i, ang, frac, q, dl, sig, iters=6)
             p = comp(m.T, q)
             tmatch += time.perf_counter() - a0
         pose[i] = p
