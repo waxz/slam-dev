@@ -570,3 +570,51 @@ factor times analytic shape); keep a differentiable Gauss–Newton layer for the
 the network supply only per-beam weights and noise scale; add SE(2) rotation augmentation or
 an equivariant backbone; put the velocity in the optimisation for deskew. None of these is
 implemented here.
+
+## Where the bottleneck is: global map refinement (loop-closure constraints)
+
+Learned odometry is not needed here (Cartographer already has IMU and wheel odometry). Tools:
+`cartographer/constraint_audit.py` (every constraint in a `.pbstream` scored against ground truth),
+`cartographer/pose_graph_replay.py` (re-solve the same graph with different constraint sets),
+`plot_global_refinement.py` (`figures/global_refinement.png`). Setup: full warehouse, default
+Cartographer loop closure, IMU + odometry, gyro bias removed.
+
+**The local part is accurate; the global part is not.** The 9 868 intra-submap constraints
+have a median error of 1.4 cm (p99 4.2 cm). Of the 19 321 inter-submap (loop-closure) constraints,
+**4 377 (22.7 %) are false** (>0.3 m or >5° off the true relative pose). The correct ones
+are very good (median error 2.6 cm); the optimiser keeps them (residual 1.7 cm). The false ones
+have almost no rotation error and sit at translation errors of **4 m and 8 m**, the rack pitch:
+the scan matches the submap perfectly, one aisle over (perceptual aliasing in a repetitive
+scene). Final node error is then up to 3.7 m on the stretches of the route that lead into
+aliased aisles, while loop closure off gives 0.13 m.
+
+**Why the optimiser cannot reject them.** Loop-closure constraints carry a fixed weight
+(translation 1.1e4, rotation 1e5) and a Huber loss with scale 10. Beyond about 10 cm of
+residual Huber is linear, so every false constraint keeps a constant pull however wrong it is, and
+there are thousands of them, all mutually consistent (they are the same shift repeated).
+23 false constraints are kept by the final graph (residual <0.5 m) and 2 282 have a final
+residual <3 m, i.e. they are partly absorbed. The score threshold at constraint creation does not
+separate them from true ones.
+
+**What fixes it.** Re-solving the same graph (my own solver, so the Cartographer-like case is 1.65 m
+rather than the 1.02 m Cartographer itself got):
+
+| constraint set | loop closures kept (false) | ATE |
+|---|---|---|
+| loop closure off | 0 | 0.149 m |
+| all constraints, Huber 10 (Cartographer-like) | 19 321 (4 377) | 1.646 m |
+| all constraints, Cauchy loss | 19 321 (4 377) | 2.887 m |
+| oracle: false removed | 14 944 (0) | **0.042 m** |
+| gate: measured vs loop-closure-free prediction < 1 m | 14 970 (26) | **0.042 m** |
+| gate < 2 m / < 3 m | 15 042 (98) / 15 051 (107) | 0.114 / 0.076 m |
+
+A robust loss alone does not help, since the false constraints agree with each other; verifying
+loop closures against the loop-free graph does: true loop closures deviate from its prediction by
+0.01 m (median, p99 0.32 m), false ones by 3.9 m (median). With correct loop closures the
+result (0.042 m) is 3.5 times better than loop closure off, so loop closure is worth having
+when it is verified. Limits: one world and one drift level; the gate works because the
+loop-free drift here (0.15 m) is much smaller than the 4 m aliasing period. With drift near the
+period, a fixed gate fails, and verification needs the geometry itself (e.g. rejecting matches
+that are also good at other offsets, consistency between multiple loop closures, or
+a verification step that sees more than one local submap). That is the direction a learned or
+geometric verifier should take.
