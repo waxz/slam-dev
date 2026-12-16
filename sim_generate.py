@@ -44,6 +44,8 @@ LIDAR_N, LIDAR_FOV, LIDAR_RANGE, LIDAR_SIGMA = 1440, 2 * np.pi, 20.0, 0.02
 ACC_V = float(os.environ.get("SIM_ACC_V", 0.0))  # m/s^2, 0 = unlimited
 ACC_W = float(os.environ.get("SIM_ACC_W", 1.5))  # rad/s^2
 LIDAR_RANGE = float(os.environ.get("SIM_LIDAR_RANGE", LIDAR_RANGE))
+OUTLIER = float(os.environ.get("SIM_OUTLIER", 0.0))  # fraction of random-range beams
+DROPOUT = float(os.environ.get("SIM_DROPOUT", 0.0))  # fraction of lost beams
 LIDAR_N = int(os.environ.get("SIM_LIDAR_N", LIDAR_N))
 LIDAR_SIGMA = float(os.environ.get("SIM_LIDAR_SIGMA", LIDAR_SIGMA))
 
@@ -78,7 +80,14 @@ def raycast(pose, segs, angles, rng, sigma=LIDAR_SIGMA, max_r=LIDAR_RANGE):
         u = ((x3 - ox) * dy - (y3 - oy) * dx) / den
     ok = (np.abs(den) > 1e-9) & (t > 0) & (u >= 0) & (u <= 1)
     t = np.where(ok, t, np.inf).min(1)
-    return np.where(t > max_r, np.inf, t + rng.normal(0, sigma, len(t)))
+    r = np.where(t > max_r, np.inf, t + rng.normal(0, sigma, len(t)))
+    n = len(r)
+    if OUTLIER > 0:  # spurious returns at a random range (dust, glass, crosstalk)
+        bad = rng.random(n) < OUTLIER
+        r = np.where(bad, rng.uniform(0.3, max_r, n), r)
+    if DROPOUT > 0:  # beams that return nothing
+        r = np.where(rng.random(n) < DROPOUT, np.inf, r)
+    return r
 
 
 def scene_segments(segs, stress, t):
