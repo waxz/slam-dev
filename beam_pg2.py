@@ -31,6 +31,7 @@ RANGE = 14.0
 PRI_T, PRI_R = 0.02, 0.01
 W_INTRA = (1e5, 1e5)
 W_INTER = (1e4, 1e5)
+MINCOUNT = 3
 
 
 def wrap(a):
@@ -223,7 +224,7 @@ def run(
         pred = pose[i - 1] + delta(i - 1, pose[i - 1][2])
         static = abs(v[i]) < 0.02 and abs(w[i]) < 0.02
         p = pred
-        if m.tree is not None and m.count >= 15:
+        if m.tree is not None and m.count >= MINCOUNT:
             a0 = time.perf_counter()
             q = comp(inv(m.T), pred)
             dl = np.zeros(3) if static else delta(i, q[2])
@@ -248,7 +249,7 @@ def run(
             subs.append(Sub(len(subs), pose[i], G))
             if loop:
                 optimise(8)
-        if i % chunk == 0:
+        if i % chunk == 0 or i < 30:
             for sm in active():
                 sm.build_tree()
         if loop and i % search_every == 0:
