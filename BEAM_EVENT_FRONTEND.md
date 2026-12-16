@@ -132,3 +132,48 @@ rooms, start at the true pose), parameters qv = qw = 0.1, σ = 0.1, gate 6:
   1.0 or more, or a gate that is too loose, makes the filter lose lock for good (errors of 20–40 m): it
   has no recovery step, so a real system needs a relocalisation or a fallback to batch matching.
 - **Still not tested:** an online map, loop closure, speeds above 1 m/s, real data, timestamp errors.
+
+## Result: online map built by the beam filter versus Cartographer
+
+`beam_ekf/beam_slam.pyx` (filter + online map), `beam_slam_run.py`, `plot_beam_vs_carto.py`,
+`figures/beam_filter_vs_cartographer.png`. Rooms world, 140 s, same data for both; both trajectories are scored
+with the same deskewed scan projection (`map_metrics.evaluate_map`). Cartographer: ROS 2 Jazzy, IMU + wheel
+odometry (gyro bias removed), default settings, loop closure on. Beam filter: wheel+gyro odometry as the
+motion input, no IMU, no loop closure, 3 cm map, no map given (it builds it from the first scans).
+
+The online map stores endpoint hits (with neighbouring endpoints joined into continuous wall curves) and
+free-space ray misses, written after each 5-scan chunk at the per-beam poses; the matching field is the
+distance to cells that are mostly hits, rebuilt after each chunk.
+
+| level | beam filter ATE | wall thickness | ghost | ms/scan | Cartographer ATE | thickness | ghost | floor with true poses |
+|---|---|---|---|---|---|---|---|---|
+| L1 | 3.5 cm | 0.066 | 0.0 % | 18.3 | 0.9 cm | 0.056 | 0.3 % | 0.055 / 0.0 % |
+| L2 | 16.8 cm | 0.152 | 2.3 % | 18.8 | 3.5 cm | 0.141 | 2.4 % | 0.137 / 2.0 % |
+| L3 | 41.0 cm | 0.308 | 18.3 % | 19.0 | 2.3 cm | 0.286 | 12.8 % | 0.283 / 12.3 % |
+
+**Verdict: no gain over Cartographer here.** Cartographer is 4–18× better in ATE at every level and
+slightly better in map thickness and ghost points; at L3 the beam filter's ghost fraction is 18 % against a
+floor of 12 %. The beam filter's trajectory is smooth and its map is usable at L1/L2 (thickness within
+1–2 cm of the floor), but it drifts: it matches each beam once against a map made of its own past estimates,
+with a single linearisation and no local optimisation or loop closure, and every pose error is written back
+into the map. The stop criterion set above (beat Cartographer's front end on thickness and ghosts under
+skew and heavy noise) is **not met**.
+
+What worked and what did not:
+- A 0.5-cell offset between the occupancy grid and the distance-field sampling made the first version
+  worse than odometry (94 cm ATE at L1); fixing it brought L1 to 7.4 cm. With a 3 cm grid: 3.5 cm.
+- Writing the map delayed (after each chunk) was needed in principle (a beam otherwise matches its own earlier
+  beams) but did not change the numbers here.
+- With the map written from true poses the same filter holds 3.75 cm, so most of the drift comes from the
+  self-referential map, not from the filter or the grid.
+- Cost: 18 ms/scan, almost all of it rebuilding the distance field (a full 40×20 m exact transform every
+  5 scans); the filter plus the map writes take about 1–2 ms. A windowed or incremental field would remove
+  most of that. Cartographer runs offline here, so its time is not comparable.
+- Not done: no loop closure or submaps for the beam filter, so no test of the free-space verification idea
+  in a full pipeline; Cartographer was not tuned beyond defaults.
+
+Conclusion: per-beam events do not by themselves beat a mature scan-matching front end with local submap
+optimisation. The estimator part is cheap and accurate with a given map (experiment above), but an online
+map needs the submap/optimisation structure that Cartographer already has. The remaining value is in the
+interface to the back end (per-submap covariance from the filter, ray evidence for loop-closure checks), not
+in replacing the front end.
