@@ -447,3 +447,30 @@ Without it the shape is right but 15-17 % of hits are still ghosts, because the 
 parallel aisles do not constrain motion along the aisle (visible as smeared rack faces).
 Figures: `figures/warehouse_full_maps.png` (loop closure on) and
 `figures/warehouse_full_maps_noloop.png`.
+
+### Improving Cartographer on the full warehouse
+
+Screening on `warehouse_full` (seed 100, loop closure off, pose per scan, `CARTO_SET`
+overrides in `cartographer/diag.lua`):
+
+| change | ATE | thickness med | ghost |
+|---|---|---|---|
+| baseline (IMU+encoder odometry, defaults) | 0.170 m | 0.165 | 15.1 % |
+| loop closure on, stricter thresholds | 2.01 m | 0.394 | 42 % (false matches) |
+| max_range 12 m | 1.04 m | 0.373 | 60 % |
+| ceres translation 50 / rotation 100; occupied_space_weight 5 | 0.19 / 0.18 m | 0.18 / 0.16 | 20 % / 16 % |
+| gyro bias removed from the bag (`IMU_BIAS=0.01`) | 0.135 m | 0.125 | 12 % |
+| + submaps of 45 / 200 range data (default 90) | 0.53 / 0.069 m | 0.19 / 0.077 | 25 % / 1.4 % |
+| + submaps of 400 / 800 range data | 0.034 / **0.022 m** | 0.060 / **0.053** | 0.1 % / **0 %** |
+| no odometry, bias removed, submaps 200 / 400 | 0.074 / **0.046 m** | 0.085 / 0.067 | 1.4 % / 0.2 % |
+
+Two findings. (1) Cartographer does not estimate gyro bias, so a 0.01 rad/s bias is a
+rotation prior error on every scan; correcting it in the data helps modestly. (2) The
+default 90-scan (4.5 s) submaps let yaw error from each end-of-aisle U-turn lock into a
+submap; long submaps (up to a whole aisle pair) match each scan against a much larger,
+consistent map and remove nearly all of it. The cost is that, with loop closure off, the
+run is effectively one large scan-to-map match; memory and compute grow with submap size.
+In the rooms world the same settings give ATE 1.4-1.5 cm, thickness 0.058-0.061, ghost
+0.3-0.4 %, i.e. no regression. Figure: `figures/warehouse_full_maps_tuned.png`.
+Command: `IMU_BIAS=0.01 CARTO_NOLOOP=1 CARTO_SET="TRAJECTORY_BUILDER_2D.submaps.num_range_data=800" CARTO_CONFIG=diag.lua cartographer/run_offline.sh ...`
+(one seed, one run each).
