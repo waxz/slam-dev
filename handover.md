@@ -26,11 +26,12 @@ Scoring: `ate_compare.py` (first-pose-aligned ATE and best-rigid ATE), `map_metr
 
 Key finding of the last turns: **much of our ATE is a rigid rotation of the whole frame** (0.2 deg at L1, 0.4-0.6 deg at
 L2/L3) and the shape error after rigid alignment is already close to Cartographer's. The likely cause is the start: the
-first 15 scans are odometry-only (gyro bias 0.01 rad/s gives ~0.4 deg), and no loop closure re-anchors the frame. The test
-that fixes this (`MINCOUNT = 3`, start matching after 3 scans, tree rebuilt every scan for the first 30 scans) was
-running when this note was written: the baseline line in its output (`mincount 15`) is first-pose 9.85 cm, rigid 1.89 cm,
-rotation 0.215 deg (local-only, no pose graph); the `mincount 3` line was still pending (output file
-`/tmp/claude-0/-home-user-ir-sim/4820ebe8-87d0-5559-a0ca-3213d6852bca/tasks/bq08wbw03.output`, may be gone). Re-run it.
+first 15 scans are odometry-only (gyro bias 0.01 rad/s gives ~0.4 deg), and no loop closure re-anchors the frame. I tested this
+(`MINCOUNT = 3`: start matching after 3 scans instead of 15, tree rebuilt every scan for the first 30 scans), local-only, 3pass:
+first-pose ATE 9.85 -> 8.45 cm, best-rigid 1.89 -> 1.71 cm, frame rotation 0.215 -> 0.196 deg. So the late start is **not**
+the main cause; the rotation builds up elsewhere (suspects: gyro bias in `odom_imu` used in the prediction and in the sweep
+motion prior, a small yaw bias in ICP, no loop closure to re-anchor). Next: subtract the 0.01 rad/s bias, plot yaw error against
+time to see where the 0.2 deg appears.
 
 ## What was built (all committed except the last small edit, see "Uncommitted")
 
@@ -68,8 +69,8 @@ correlative search costs 33-77 s per run (was 640-730 s in Python).
 
 ## Next steps (in order)
 
-1. Check the `MINCOUNT = 3` result (frame rotation, first-pose ATE). If the rotation shrinks, rerun L1 with the pose graph,
-   then run **L2 and L3** with `mode="3pass"` (not done yet for the ICP pipeline).
+1. Find the source of the 0.2 deg frame rotation (see above; `MINCOUNT = 3` is already the default and helped little), then rerun L1 with
+   the pose graph and run **L2 and L3** with `mode="3pass"` (not done yet for the ICP pipeline).
 2. Compare with Cartographer with the same function (`ate_compare.py`); report both first-pose and best-rigid ATE, and note that
    Cartographer defaults were not tuned.
 3. Pose graph: intra constraints are very confident (sigma 3 mm). Try weighting them by the ICP residual/inlier fraction, and
@@ -112,5 +113,4 @@ literature search, Cartographer global-refinement audit, published report artifa
 
 ## Uncommitted
 
-`beam_pg2.py` (MINCOUNT = 3, tree rebuilt every scan for the first 30 scans) and `ate_compare.py`, `handover.md` were not yet
-committed when this was written; run `git status` and commit/push to the branch.
+Nothing: everything is committed and pushed (`git status` was clean).
