@@ -102,3 +102,33 @@ filter itself:
 
 Stop criterion: if step 2 does not beat Cartographer's front end on wall thickness and ghost fraction
 under skew and heavy noise, the front end gains nothing and only step 3 is worth keeping.
+
+## Update: Cython implementation with odometry as the motion input
+
+`beam_ekf/beam_ekf.pyx` (build: `cd beam_ekf && python3 setup.py build_ext --inplace`), test
+`beam_ekf_test.py`. The state is now (x, y, θ) only; between beams the pose is propagated with the
+causal odometry velocity (from consecutive odometry poses), then each beam is one gated scalar update
+against the distance field. A scan whose odometry speed is below 2 cm/s and 0.02 rad/s skips the
+per-beam propagation (static scan, no deskew). Same data as before (known map, 2 800 scans = 140 s,
+rooms, start at the true pose), parameters qv = qw = 0.1, σ = 0.1, gate 6:
+
+| level | dead-reckoning odometry error | per-beam EKF RMSE (max) | time |
+|---|---|---|---|
+| L1 skew, σ 2 cm | 27.6 m wheel / 1.7 m wheel+gyro | 0.24 cm (4.2) | 0.12 ms/scan |
+| L2 σ 5 cm + outliers | same | 0.50 cm (4.3) | 0.12 ms/scan |
+| L3 σ 10 cm + outliers | same | 0.98 cm (4.3) | 0.14 ms/scan |
+
+- **Speed:** 0.12–0.15 ms per scan of 1 440 beams (about 90 ns per beam), versus 25–35 ms for the Python
+  version: roughly 200× faster, and 350–400× below the 50 ms scan period. Taking every 2nd or 4th beam
+  halves/quarters the time (L3: 3.16 / 3.41 cm vs 3.30 cm with the first, untuned parameters).
+- **Odometry quality hardly matters** here: wheel-only and wheel+gyro inputs give the same result
+  (their dead-reckoning errors differ by 16×), because the map updates absorb the bias. This is with
+  a known map, which is the easy case.
+- **Static skip:** for a parked robot (400 identical scans) the skip gives 1.0 cm drift versus 3.1 cm
+  when per-beam propagation stays on, since process noise is injected on every beam otherwise. The
+  speed difference is small (0.10 vs 0.11 ms/scan); the gain is stability, not time.
+- **Tuning caveat:** the first parameters (qv = qw = 0.3, σ = 0.05) gave 0.52 / 1.47 / 3.3 cm (max 43 cm at
+  L3); the table uses parameters chosen on this same data, so treat it as an upper bound. A process noise of
+  1.0 or more, or a gate that is too loose, makes the filter lose lock for good (errors of 20–40 m): it
+  has no recovery step, so a real system needs a relocalisation or a fallback to batch matching.
+- **Still not tested:** an online map, loop closure, speeds above 1 m/s, real data, timestamp errors.
