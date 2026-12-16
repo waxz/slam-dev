@@ -38,8 +38,8 @@ def random_world(rng):
 
 
 def corrupt(clean, rng):
-    sigma = rng.uniform(0.01, 0.12)
-    out_f, drop_f = rng.uniform(0, 0.06), rng.uniform(0, 0.12)
+    sigma = rng.uniform(0.01, 0.2)
+    out_f, drop_f = rng.uniform(0, 0.15), rng.uniform(0, 0.3)
     n = len(clean)
     r = np.where(np.isfinite(clean), clean + rng.normal(0, sigma, n), np.inf)
     bad = rng.random(n) < out_f
