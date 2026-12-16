@@ -53,7 +53,9 @@ def main() -> None:
             m = Imu()
             m.header.stamp, m.header.frame_id = stamp(tk + 1.0), "base_link"
             m.orientation_covariance[0] = -1.0
-            m.angular_velocity.z = float(imu[i, 0])
+            m.angular_velocity.z = float(imu[i, 0]) - float(
+                os.environ.get("IMU_BIAS", 0.0)
+            )
             m.linear_acceleration.x, m.linear_acceleration.y = (
                 float(imu[i, 1]),
                 float(imu[i, 2]),
