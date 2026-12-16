@@ -177,3 +177,46 @@ optimisation. The estimator part is cheap and accurate with a given map (experim
 map needs the submap/optimisation structure that Cartographer already has. The remaining value is in the
 interface to the back end (per-submap covariance from the filter, ray evidence for loop-closure checks), not
 in replacing the front end.
+
+## Variant: scan-level matching first, per-beam poses by interpolation
+
+Suggested alternative (`beam_interp_run.py`): estimate only one pose per scan, then, once the next scan's pose is
+known, interpolate the pose at which each beam fired between the two scan poses and write the beams into the map
+at those poses (a smoothed pose, not a filtered one). During matching, beam `j` is cast from `p_i + (j/N)·Δ_i`,
+with Δ_i the odometry motion over the sweep (zero for a static scan, so no deskew there). Gauss–Newton on the
+scan pose with a distance-field map, 3 cm grid, same data and scoring as above. Ablations change only how the
+beams are written to the map: `interp` (between the two estimated scan poses), `odom` (spread with the odometry
+motion only), `rigid` (all beams at the scan pose).
+
+| level | variant | ATE | wall thickness | ghost |
+|---|---|---|---|---|
+| L1 | interpolated | 15.6 cm | **0.058** | 0.1 % |
+| L1 | odometry spread | 15.3 cm | 0.058 | 0.1 % |
+| L1 | rigid | 12.0 cm | 0.075 | 0.1 % |
+| L2 | interpolated | 20.4 cm | **0.143** | 2.1 % |
+| L2 | odometry spread | 20.5 cm | 0.142 | 2.1 % |
+| L2 | rigid | 13.1 cm | 0.149 | 2.4 % |
+| L3 | interpolated | 32.1 cm | **0.291** | 13.3 % |
+| L3 | odometry spread | 32.1 cm | 0.290 | 13.3 % |
+| L3 | rigid | 20.7 cm | 0.294 | 13.5 % |
+| reference | per-beam EKF (L1 / L2 / L3) | 3.5 / 16.8 / 41.0 cm | 0.066 / 0.152 / 0.308 | 0.0 / 2.3 / 18.3 % |
+| reference | Cartographer, IMU + odometry | 0.9 / 3.5 / 2.3 cm | 0.056 / 0.141 / 0.286 | 0.3 / 2.4 / 12.8 % |
+| reference | floor with true poses | – | 0.055 / 0.137 / 0.283 | 0.0 / 2.0 / 12.3 % |
+
+Reading:
+- **Maps:** writing beams at their own (interpolated) poses gives crisper maps than the per-beam EKF and than
+  rigid scans: thickness 0.058 / 0.143 / 0.291 against 0.056 / 0.141 / 0.286 for Cartographer, and at L3 the
+  ghost fraction is 13.3 % against 12.8 %. Map quality is at the floor of what the sensor noise allows, so the
+  skew correction works and the smoothing is not the weak part.
+- **Interpolation versus odometry spread: no difference** (≤0.001 m). The estimated motion over a scan is close to
+  the odometry motion, so the interpolation reproduces it; its benefit would show up with poor odometry or
+  slip, which this data does not contain.
+- **Rigid scans are worse for the map at L1** (0.075 vs 0.058) but have lower ATE than the deskewed runs
+  (12 vs 15.6 cm). The deskewed runs' ATE is dominated by a global drift that the map cannot see; I did not
+  find the cause.
+- **Trajectory:** ATE is 12–32 cm against 0.9–3.5 cm for Cartographer: the local result is as good, but the
+  pose drifts because every scan is matched to a map made of its own earlier poses (no submap
+  optimisation, no loop closure). Time is 21 ms/scan, mostly the distance-field rebuild in Python.
+- **Conclusion:** the idea gives the best map of the per-beam variants, at Cartographer's level on wall
+  thickness and ghost points, but still not better than Cartographer; the missing piece for trajectory accuracy is
+  the submap optimisation, not the per-beam model.
