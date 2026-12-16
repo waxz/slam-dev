@@ -14,6 +14,19 @@ from rclpy.serialization import serialize_message
 from sensor_msgs.msg import Imu, LaserScan
 
 
+def filter_scan(r, win=5, gate=0.4):
+    """Beam-neighbourhood median: drops isolated spurious returns, smooths range noise."""
+    n = len(r)
+    h = win // 2
+    idx = (np.arange(n)[:, None] + np.arange(-h, h + 1)[None]) % n
+    nb = r[idx]
+    nb = np.where(np.isfinite(nb), nb, np.nan)
+    with np.errstate(all="ignore"):
+        med = np.nanmedian(nb, axis=1)
+    keep = np.isfinite(r) & np.isfinite(med) & (np.abs(r - med) < gate)
+    return np.where(keep, med, np.inf)
+
+
 def stamp(t: float) -> Time:
     return Time(sec=int(t), nanosec=round((t - int(t)) * 1e9))
 
@@ -83,7 +96,11 @@ def main() -> None:
         s.scan_time = float(t[1] - t[0])
         if "skew" in d.files and bool(d["skew"]):
             s.time_increment = s.scan_time / len(ang)  # beams swept over the period
-        s.ranges = [float(r) if np.isfinite(r) else float("inf") for r in scans[i]]
+        if os.environ.get("SCAN_FILTER") == "1":
+            scans_i = filter_scan(scans[i].astype(float))
+        else:
+            scans_i = scans[i]
+        s.ranges = [float(r) if np.isfinite(r) else float("inf") for r in scans_i]
         w.write("/scan", serialize_message(s), ns)
 
 
