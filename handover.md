@@ -1,5 +1,9 @@
 # Handover: Swarm-LIO for ground robots, SLAM comparison thread
 
+> **Superseded (2026-12-17):** see `FRONTEND_REVIEW.md`. The beam scripts named below were removed (git history,
+> commit `a25cb97`); the C++ front end and the ROS-free Cartographer driver in `cpp_frontend/` replace them.
+
+
 Branch: `claude/swarm-lio-ground-robots-osegc3` (push only here; do not open a PR unless asked). Work folder:
 `usage/27_slam_comparison/`. Repo rules (CLAUDE.md): run `ruff check` before commit, do not mention Claude in commit
 messages, commit trailers per the session reminder, update docs when code changes (en and zh_CN if docs change).

@@ -1,0 +1,758 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>SLAM live viewer</title>
+<style>
+  :root { --ink: #191919; --muted: #666; --line: #e3e3e3; --bg: #fbfbfc; --accent: #257de0; }
+  * { box-sizing: border-box; }
+  body { margin: 0; font: 13px/1.4 system-ui, sans-serif; color: var(--ink); display: flex; height: 100vh; overflow: hidden; }
+  #mapwrap { flex: 1; position: relative; background: var(--bg); }
+  canvas { display: block; width: 100%; height: 100%; cursor: grab; touch-action: none; }
+  #hud { position: absolute; left: 10px; top: 8px; background: rgba(255,255,255,.9); padding: 4px 8px; border-radius: 6px;
+         font: 12px ui-monospace, monospace; color: var(--muted); pointer-events: none; }
+  #views { position: absolute; right: 10px; top: 8px; display: flex; gap: 4px; }
+  #views button.on { background: #eaf2fd; border-color: var(--accent); color: #1d4ed8; }
+  #viewhint { position: absolute; right: 10px; bottom: 8px; font-size: 11.5px; color: var(--muted); background: rgba(255,255,255,.85);
+              padding: 2px 6px; border-radius: 5px; pointer-events: none; }
+  aside { width: 380px; border-left: 1px solid var(--line); overflow-y: auto; padding: 10px 12px; background: #fff; }
+  h2 { font-size: 13px; margin: 14px 0 6px; color: var(--muted); text-transform: uppercase; letter-spacing: .04em; }
+  h2:first-child { margin-top: 0; }
+  select, input, button { font: inherit; }
+  button { border: 1px solid var(--line); background: #fff; border-radius: 6px; padding: 3px 9px; cursor: pointer; }
+  button.primary { background: var(--accent); border-color: var(--accent); color: #fff; }
+  button:disabled { opacity: .5; cursor: default; }
+  .row { display: flex; gap: 6px; align-items: center; flex-wrap: wrap; margin: 4px 0; }
+  .bar { height: 8px; background: #eee; border-radius: 4px; overflow: hidden; }
+  .bar > div { height: 100%; background: var(--accent); width: 0; }
+  table { border-collapse: collapse; width: 100%; font: 12px ui-monospace, monospace; }
+  td { padding: 1px 4px; border-bottom: 1px solid #f1f1f1; }
+  td:last-child { text-align: right; }
+  .params td input { width: 84px; text-align: right; font: 12px ui-monospace, monospace; }
+  .params td { font-size: 11.5px; }
+  .changed input { border-color: #f47230; }
+  .hint { color: var(--muted); font-size: 12px; }
+  .runs { max-height: 160px; overflow-y: auto; border: 1px solid var(--line); border-radius: 6px; }
+  .runs div { padding: 3px 6px; cursor: pointer; font-size: 12px; border-bottom: 1px solid #f3f3f3; }
+  .runs div.sel { background: #eaf2fd; }
+  .ctl button { font-weight: 600; } #stopbtn:not(:disabled) { border-color: #dc2626; color: #b91c1c; }
+  .st.fw { background: #fef3c7; color: #92400e; }
+  .st { font: 11px ui-monospace, monospace; padding: 0 5px; border-radius: 8px; background: #eee; }
+  .st.running { background: #dbeafe; color: #1d4ed8; } .st.finished { background: #dcfce7; color: #15803d; }
+  .st.failed, .st.stopped { background: #fee2e2; color: #b91c1c; }
+  .legend span { display: inline-flex; align-items: center; gap: 4px; margin-right: 10px; font-size: 12px; }
+  .sw { width: 14px; height: 3px; display: inline-block; }
+  #loopwrap { max-height: 230px; overflow-y: auto; border: 1px solid var(--line); border-radius: 6px; }
+  #looptab td, #looptab th { padding: 1px 4px; font: 11.5px ui-monospace, monospace; border-bottom: 1px solid #f3f3f3; white-space: nowrap; }
+  #looptab th { position: sticky; top: 0; background: #fafafa; font-weight: 600; text-align: right; color: var(--muted); }
+  #looptab th:nth-child(-n+2), #looptab td:nth-child(-n+2) { text-align: left; }
+  #looptab td { text-align: right; } #looptab tr { cursor: pointer; } #looptab tbody tr:hover { background: #f5f8fd; }
+  #looptab tr.sel { background: #eaf2fd; outline: 1px solid var(--accent); }
+  .dot { width: 9px; height: 9px; border-radius: 50%; display: inline-block; margin-right: 4px; vertical-align: -1px; }
+  #loopdet { font: 11.5px ui-monospace, monospace; background: #fafafa; border: 1px solid var(--line); border-radius: 6px; padding: 5px 7px; margin-top: 5px; }
+  #loopdet b { font-weight: 600; } .cnt { color: var(--muted); font: 11px ui-monospace, monospace; }
+  #log { font: 11px ui-monospace, monospace; color: var(--muted); max-height: 90px; overflow-y: auto; white-space: pre-wrap; }
+</style>
+</head>
+<body>
+<div id="mapwrap"><canvas id="cv"></canvas><div id="hud">no run</div>
+  <div id="views">
+    <button data-v="top" title="top-down, north up (orthographic): drag pans, wheel zooms">Top</button>
+    <button data-v="front" title="from the front, looking along +y (orthographic): heights">Front</button>
+    <button data-v="side" title="from the side, looking along -x (orthographic): heights">Side</button>
+    <button data-v="orbit" title="free 3-D: drag rotates, shift- or right-drag pans, wheel zooms">Orbit</button>
+    <button data-v="follow" title="behind and above the robot: wheel sets the distance, drag turns">Follow</button>
+    <button id="fit" title="fit the whole map, and keep following it as it grows">Fit</button>
+  </div>
+  <div id="viewhint"></div>
+</div>
+<aside>
+  <h2>Runs</h2>
+  <div class="runs" id="runs"></div>
+  <div class="row ctl"><button class="primary" id="startbtn" title="run SLAM on the dataset below, with the framework and options below">&#9654; Start SLAM</button>
+    <button id="replaybtn" title="replay the selected run's log: the map, trajectory and loops as they happened, at the chosen speed">&#10227; Replay</button>
+    <select id="speed" title="replay speed (x real time of the log)"><option value="1">1&times;</option><option value="5">5&times;</option>
+      <option value="20" selected>20&times;</option><option value="60">60&times;</option><option value="200">200&times;</option><option value="1000">1000&times;</option></select>
+    <button id="stopbtn" title="stop the replay, or the selected running SLAM run">&#9632; Stop</button></div>
+  <div class="row hint" id="modehint"></div>
+  <h2>New run</h2>
+  <div class="row" id="fwrow">framework:
+    <label><input type="radio" name="fw" value="ours" checked> ours (ct_frontend)</label>
+    <label><input type="radio" name="fw" value="cartographer"> Cartographer</label></div>
+  <div class="row"><select id="ds"></select><input id="label" placeholder="label" size="10"></div>
+  <div class="row" id="flags">
+    <label><input type="checkbox" value="--lc-adaptive" checked> adaptive</label>
+    <label><input type="checkbox" value="--lc-degenerate"> corridor matches</label>
+    <label><input type="checkbox" value="--lc-free-side"> free side</label>
+    <label><input type="checkbox" value="--odom-check"> odom check</label>
+    <label title="--odom-tau 0.06 --rot-search 1 --rescue 3: odometry timing jitter in the prior, heading search, rescue of lost scans"><input type="checkbox" value="--fe-fix" checked> front-end fixes</label>
+    <label title="--lc-pair-info: corridor matches classified by line normals; big corridor corrections held and paired on their across-corridor offset and heading"><input type="checkbox" value="--lc-pair-info"> corridor-aware pairing</label>
+  </div>
+  <div class="row" title="only these scan ranges are processed (a:b,c:d); e.g. the first pass of a corridor and a later return to it">
+    segments <input id="segments" placeholder="all scans (e.g. 5118:5800,10999:11600)" size="30"></div>
+  <div class="row" title="the pose each segment starts from: dead-reckoned odometry across the gap, or the pose another run had at that scan">
+    start poses <select id="seginit"><option value="">odometry across the gap</option></select></div>
+  <div class="row hint" id="fwhint">Start SLAM uses these options and the parameter values below that differ from the defaults</div>
+  <h2>Progress</h2>
+  <div class="bar"><div id="pbar"></div></div>
+  <div class="row hint" id="ptext">–</div>
+  <div class="row"><button id="scorebtn" disabled>Score</button></div>
+  <div id="score" class="hint"></div>
+  <h2>Map size</h2>
+  <div id="mapsize" class="hint">–</div>
+  <h2>Display <button id="dreset" style="float:right;font-size:11px">defaults</button></h2>
+  <table class="params" id="display"></table>
+  <h2>Loops</h2>
+  <div class="legend" id="legend"></div>
+  <div class="legend hint" id="srcs"></div>
+  <div class="legend"><span><input type="checkbox" id="showscan" checked><i class="sw" id="scansw" style="background:#dc2626"></i>live scan</span>
+    <span><input type="checkbox" id="showbeams" checked>its beams</span></div>
+  <div class="hint">map: <b>ring</b> where the keyframe was when matched (the trigger), <b>dot</b> where the match puts it, the line
+    between them the correction</div>
+  <h2>Loop events <span class="hint" id="loopsum"></span></h2>
+  <div id="loopwrap"><table id="looptab"><thead><tr><th>outcome</th><th>trigger</th><th>scan</th><th>time s</th><th>corr cm</th><th>dθ °</th></tr></thead>
+    <tbody></tbody></table></div>
+  <div class="row"><button id="lprev" title="older ([)">◀</button><button id="lnext" title="newer (])">▶</button>
+    <button id="lclear" title="Esc">clear</button><label class="hint"><input type="checkbox" id="lfollow"> jump to each new event</label></div>
+  <div id="loopdet" class="hint">click an event in the list or a marker on the map</div>
+  <table id="stats"></table>
+  <h2>Parameters <span class="hint" id="phint"></span></h2>
+  <table class="params" id="params"></table>
+  <h2>Log</h2>
+  <div id="log"></div>
+</aside>
+<script>
+"use strict";
+// SLAM live viewer: 2-D and 3-D lidar maps (WebGL, no libraries). Events (server.py, README.md): submap clouds in their
+// own frames (2 or 3 numbers a point), submap poses (x y th, or x y z qw qx qy qz), the trajectory, loop outcomes, the
+// live scan. Each submap's cloud is uploaded once; an optimisation only changes its pose matrix.
+const $ = (s) => document.querySelector(s);
+const KINDS = { ok: ["#16a34a", 1, "accepted"], degen: ["#0891b2", 1, "corridor match"], held: ["#d97706", 1.6, "held (big)"],
+  big: ["#dc2626", 2.6, "confirmed big"], nb: ["#9ca3af", 1.2, "rejected: neighbourhood"], degen_big: ["#9333ea", 1.2, "corridor: too big"] };
+const SRCS = { radius: "radius search", overlap: "submap overlap", place: "place (intersection)", fixed: "fixed search",
+  carto: "Cartographer constraint" };
+const showSrc = Object.fromEntries(Object.keys(SRCS).map((k) => [k, true]));
+const DEF = { loopMark: 9, matchColor: "#c026d3", mapSize: 1.5, mapColor: "#282828", mapAlpha: 0.6, openColor: "#257de0", byHeight: 0, trajWidth: 1.6, trajColor: "#f47230",
+  scanSize: 3, scanColor: "#dc2626", beams: 0.10, trail: 8 };
+const D = { ...DEF, ...(JSON.parse(localStorage.getItem("slamViewerDisplay") || "{}")) };
+const rgb = (hex) => [1, 3, 5].map((i) => parseInt(hex.slice(i, i + 2), 16) / 255);
+let showScan = true, showBeams = true;
+const show = Object.fromEntries(Object.keys(KINDS).map((k) => [k, !["ok", "degen"].includes(k)]));
+let S = null, es = null, runId = null, defaults = {}, dirty = true, autoFit = true, replaying = 0, lastRuns = [];
+
+// ---------- matrices (column-major) ----------
+const M = {
+  mul(a, b) { const o = new Float32Array(16); for (let c = 0; c < 4; c++) for (let r = 0; r < 4; r++) { let s = 0; for (let k = 0; k < 4; k++) s += a[k * 4 + r] * b[c * 4 + k]; o[c * 4 + r] = s; } return o; },
+  persp(fov, asp, n, f) { const t = 1 / Math.tan(fov / 2), o = new Float32Array(16); o[0] = t / asp; o[5] = t; o[10] = (f + n) / (n - f); o[11] = -1; o[14] = 2 * f * n / (n - f); return o; },
+  look(e, c, u) {
+    const z = norm([e[0] - c[0], e[1] - c[1], e[2] - c[2]]), x = norm(cross(u, z)), y = cross(z, x);
+    return new Float32Array([x[0], y[0], z[0], 0, x[1], y[1], z[1], 0, x[2], y[2], z[2], 0, -dot(x, e), -dot(y, e), -dot(z, e), 1]);
+  },
+  pose(P, pd) {  // a submap pose -> model matrix: x y th (2-D) or x y z qw qx qy qz
+    if (pd === 7) { const [x, y, z, w, a, b, c] = P;
+      return new Float32Array([1 - 2 * (b * b + c * c), 2 * (a * b + c * w), 2 * (a * c - b * w), 0, 2 * (a * b - c * w), 1 - 2 * (a * a + c * c), 2 * (b * c + a * w), 0,
+        2 * (a * c + b * w), 2 * (b * c - a * w), 1 - 2 * (a * a + b * b), 0, x, y, z, 1]); }
+    const c = Math.cos(P[2]), s = Math.sin(P[2]);
+    return new Float32Array([c, s, 0, 0, -s, c, 0, 0, 0, 0, 1, 0, P[0], P[1], 0, 1]);
+  },
+};
+const cross = (a, b) => [a[1] * b[2] - a[2] * b[1], a[2] * b[0] - a[0] * b[2], a[0] * b[1] - a[1] * b[0]];
+const dot = (a, b) => a[0] * b[0] + a[1] * b[1] + a[2] * b[2];
+const norm = (a) => { const l = Math.hypot(a[0], a[1], a[2]) || 1; return [a[0] / l, a[1] / l, a[2] / l]; };
+
+// ---------- WebGL ----------
+const cv = $("#cv"), gl = cv.getContext("webgl", { antialias: true, premultipliedAlpha: false });
+function prog(vs, fs) {
+  const p = gl.createProgram();
+  for (const [t, src] of [[gl.VERTEX_SHADER, vs], [gl.FRAGMENT_SHADER, fs]]) {
+    const sh = gl.createShader(t); gl.shaderSource(sh, src); gl.compileShader(sh);
+    if (!gl.getShaderParameter(sh, gl.COMPILE_STATUS)) throw new Error(gl.getShaderInfoLog(sh));
+    gl.attachShader(p, sh);
+  }
+  gl.linkProgram(p); if (!gl.getProgramParameter(p, gl.LINK_STATUS)) throw new Error(gl.getProgramInfoLog(p));
+  return p;
+}
+// points: round, a colour or a height ramp
+const PP = prog(`attribute vec3 p; uniform mat4 vp, m; uniform float sz, zlo, zhi; varying float h;
+  void main() { vec4 w = m * vec4(p, 1.0); gl_Position = vp * w; gl_PointSize = sz; h = clamp((w.z - zlo) / max(zhi - zlo, 1e-3), 0.0, 1.0); }`,
+  `precision mediump float; uniform vec4 col; uniform float hm; varying float h;
+  vec3 ramp(float t) { return clamp(vec3(1.5 - abs(4.0 * t - 3.0), 1.5 - abs(4.0 * t - 2.0), 1.5 - abs(4.0 * t - 1.0)), 0.0, 1.0); }
+  void main() { vec2 q = gl_PointCoord * 2.0 - 1.0; if (dot(q, q) > 1.0) discard; gl_FragColor = hm > 0.5 ? vec4(ramp(h), col.a) : col; }`);
+// thick lines: each segment a quad widened in screen space (WebGL draws only 1-pixel lines)
+const LP = prog(`attribute vec3 a, b; attribute vec2 st; attribute vec4 col; uniform mat4 vp; uniform vec2 hv; uniform float w; varying vec4 vc;
+  void main() { vec4 ca = vp * vec4(a, 1.0), cb = vp * vec4(b, 1.0);
+    vec2 sa = ca.xy / max(ca.w, 1e-4) * hv, sb = cb.xy / max(cb.w, 1e-4) * hv, d = sb - sa;
+    float L = length(d); d = L > 1e-6 ? d / L : vec2(1.0, 0.0);
+    vec4 c = mix(ca, cb, st.y); c.xy += vec2(-d.y, d.x) * st.x * 0.5 * w / hv * c.w; gl_Position = c; vc = col; }`,
+  `precision mediump float; varying vec4 vc; void main() { gl_FragColor = vc; }`);
+const PL = { p: gl.getAttribLocation(PP, "p"), vp: gl.getUniformLocation(PP, "vp"), m: gl.getUniformLocation(PP, "m"), sz: gl.getUniformLocation(PP, "sz"),
+  zlo: gl.getUniformLocation(PP, "zlo"), zhi: gl.getUniformLocation(PP, "zhi"), col: gl.getUniformLocation(PP, "col"), hm: gl.getUniformLocation(PP, "hm") };
+const LL = { a: gl.getAttribLocation(LP, "a"), b: gl.getAttribLocation(LP, "b"), st: gl.getAttribLocation(LP, "st"), col: gl.getAttribLocation(LP, "col"),
+  vp: gl.getUniformLocation(LP, "vp"), half: gl.getUniformLocation(LP, "hv"), w: gl.getUniformLocation(LP, "w") };
+// loop markers: screen-size points, a ring (the trigger) or a dot with a white rim (the matched pose)
+const MKP = prog(`attribute vec3 p; attribute vec4 col; attribute vec2 ss; uniform mat4 vp; uniform float k; varying vec4 vc; varying float vs;
+  void main() { gl_Position = vp * vec4(p, 1.0); gl_PointSize = ss.y * k; vc = col; vs = ss.x; }`,
+  `precision mediump float; varying vec4 vc; varying float vs;
+  void main() { vec2 q = gl_PointCoord * 2.0 - 1.0; float r = length(q); if (r > 1.0) discard;
+    if (vs < 0.5) gl_FragColor = r > 0.68 ? vec4(1.0, 1.0, 1.0, vc.a) : vc; else { if (r < 0.58) discard; gl_FragColor = vc; } }`);
+const MK = { p: gl.getAttribLocation(MKP, "p"), col: gl.getAttribLocation(MKP, "col"), ss: gl.getAttribLocation(MKP, "ss"),
+  vp: gl.getUniformLocation(MKP, "vp"), k: gl.getUniformLocation(MKP, "k") };
+function markBuf(list, old) {  // [[xyz, rgba, shape (0 dot, 1 ring), size px]...]
+  const f = new Float32Array(list.length * 9); let o = 0;
+  for (const [a, c, sh, sz] of list) { f.set(a, o); f.set(c, o + 3); f[o + 7] = sh; f[o + 8] = sz; o += 9; }
+  const b = old || gl.createBuffer(); gl.bindBuffer(gl.ARRAY_BUFFER, b); gl.bufferData(gl.ARRAY_BUFFER, f, gl.DYNAMIC_DRAW);
+  return { b, n: list.length };
+}
+function drawMarks(buf, vp) {
+  if (!buf || !buf.n) return;
+  gl.useProgram(MKP); gl.bindBuffer(gl.ARRAY_BUFFER, buf.b);
+  for (const [loc, n, off] of [[MK.p, 3, 0], [MK.col, 4, 12], [MK.ss, 2, 28]]) { gl.enableVertexAttribArray(loc); gl.vertexAttribPointer(loc, n, gl.FLOAT, false, 36, off); }
+  gl.uniformMatrix4fv(MK.vp, false, vp); gl.uniform1f(MK.k, devicePixelRatio || 1);
+  gl.drawArrays(gl.POINTS, 0, buf.n);
+  for (const loc of [MK.p, MK.col, MK.ss]) gl.disableVertexAttribArray(loc);
+}
+const IDENT = new Float32Array([1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1]);
+function pointBuf(arr) { const b = gl.createBuffer(); gl.bindBuffer(gl.ARRAY_BUFFER, b); gl.bufferData(gl.ARRAY_BUFFER, arr, gl.STATIC_DRAW); return { b, n: arr.length / 3 }; }
+// segments [[a3, b3, rgba]...] -> a line buffer (6 vertices a segment: a, b, side/t, colour)
+function lineBuf(segs, old) {
+  const f = new Float32Array(segs.length * 6 * 12); let o = 0;
+  for (const [a, b, c] of segs) for (const [s, t] of [[-1, 0], [1, 0], [-1, 1], [-1, 1], [1, 0], [1, 1]]) {
+    f.set(a, o); f.set(b, o + 3); f[o + 6] = s; f[o + 7] = t; f.set(c, o + 8); o += 12;
+  }
+  const b = old || gl.createBuffer(); gl.bindBuffer(gl.ARRAY_BUFFER, b); gl.bufferData(gl.ARRAY_BUFFER, f, gl.DYNAMIC_DRAW);
+  return { b, n: segs.length * 6 };
+}
+function drawPoints(buf, m, vp, size, col, alpha, hm) {
+  if (!buf || !buf.n) return;
+  gl.useProgram(PP); gl.bindBuffer(gl.ARRAY_BUFFER, buf.b);
+  gl.enableVertexAttribArray(PL.p); gl.vertexAttribPointer(PL.p, 3, gl.FLOAT, false, 12, 0);
+  gl.uniformMatrix4fv(PL.vp, false, vp); gl.uniformMatrix4fv(PL.m, false, m || IDENT);
+  gl.uniform1f(PL.sz, size); gl.uniform1f(PL.zlo, S.zlo); gl.uniform1f(PL.zhi, S.zhi); gl.uniform1f(PL.hm, hm ? 1 : 0);
+  gl.uniform4f(PL.col, col[0], col[1], col[2], alpha);
+  gl.drawArrays(gl.POINTS, 0, buf.n);
+}
+function drawLines(buf, vp, width) {
+  if (!buf || !buf.n) return;
+  gl.useProgram(LP); gl.bindBuffer(gl.ARRAY_BUFFER, buf.b);
+  for (const [loc, n, off] of [[LL.a, 3, 0], [LL.b, 3, 12], [LL.st, 2, 24], [LL.col, 4, 32]]) { gl.enableVertexAttribArray(loc); gl.vertexAttribPointer(loc, n, gl.FLOAT, false, 48, off); }
+  gl.uniformMatrix4fv(LL.vp, false, vp); gl.uniform2f(LL.half, cv.width / 2, cv.height / 2); gl.uniform1f(LL.w, width);
+  gl.drawArrays(gl.TRIANGLES, 0, buf.n);
+  for (const loc of [LL.a, LL.b, LL.st, LL.col]) gl.disableVertexAttribArray(loc);
+}
+
+// ---------- the scene, from the events ----------
+function reset() {
+  if (S) { for (const sm of S.sm.values()) gl.deleteBuffer(sm.buf.b); }
+  S = { n: 1, t0: 0, t1: 1, dim: 2, sm: new Map(), poses: [], pd: 3, traj: [], pos: null, loops: [], stats: {}, params: {}, ended: false,
+        last: null, scans: [], zlo: 0, zhi: 1, trajBuf: null, loopBuf: null, markBuf: null, selBuf: null, selLines: null, scanBufs: [], beamBuf: null,
+        robotBuf: null, dirtyTraj: true, dirtyLoops: true, sel: -1, loopsVer: 0, loopsShown: -1, opened: performance.now() };
+  autoFit = true; dirty = true;
+  $("#log").textContent = ""; $("#score").textContent = "";
+}
+function log(t) { const l = $("#log"); l.textContent += t + "\n"; l.scrollTop = l.scrollHeight; }
+const lift = (arr, dim, scale = 1) => {  // 2 or 3 numbers a point -> x y z
+  const n = arr.length / dim, f = new Float32Array(n * 3);
+  for (let i = 0; i < n; i++) { f[3 * i] = arr[dim * i] * scale; f[3 * i + 1] = arr[dim * i + 1] * scale; f[3 * i + 2] = dim === 3 ? arr[dim * i + 2] * scale : 0; }
+  return f;
+};
+function onEvent(e) {
+  switch (e.e) {
+    case "start":
+      S.n = e.n; S.t0 = e.t0; S.t1 = e.t1; S.dim = e.dim || 2; S.params = e.params || {}; S.framework = e.framework || "ours";
+      if (S.framework === "cartographer" && !show.ok) { show.ok = true; renderLegend(); S.dirtyLoops = true; }  // its loops: all accepted
+      renderParams(); break;
+    case "prog": {
+      S.last = e; S.pos = { x: e.x, y: e.y, z: e.z || 0, th: e.q ? Math.atan2(2 * (e.q[0] * e.q[3] + e.q[1] * e.q[2]), 1 - 2 * (e.q[2] * e.q[2] + e.q[3] * e.q[3])) : e.th };
+      if (e.scan && e.scan.length) {
+        S.scans.push({ pts: lift(e.scan, e.dim || S.dim, 0.01), pos: [e.x, e.y, e.z || 0] });
+        while (S.scans.length > Math.max(1, D.trail)) S.scans.shift();
+      }
+      break;
+    }
+    case "stats": S.stats = e; break;
+    case "sm": {
+      const f = lift(e.pts, e.dim || S.dim, 0.01), old = S.sm.get(e.id);
+      if (old) gl.deleteBuffer(old.buf.b);
+      for (let i = 2; i < f.length; i += 3) { if (f[i] < S.zlo || S.sm.size === 0) S.zlo = Math.min(S.zlo, f[i]); if (f[i] > S.zhi) S.zhi = f[i]; }
+      S.sm.set(e.id, { buf: pointBuf(f), pts: f }); S.sizeDirty = true;
+      break;
+    }
+    case "poses": { S.sizeDirty = true;
+      const pd = e.pd || 3, td = e.td || 2;
+      S.pd = pd; S.poses = [];
+      for (let i = 0; i < e.sm.length; i += pd) S.poses.push(e.sm.slice(i, i + pd));
+      const k0 = e.from / 4;
+      S.traj.length = Math.min(S.traj.length, k0);
+      for (let i = 0; i < e.traj.length; i += td) S.traj.push([e.traj[i], e.traj[i + 1], td === 3 ? e.traj[i + 2] : 0]);
+      S.dirtyTraj = true;
+      break;
+    }
+    case "loop": {
+      e.n = S.loops.length; e.src = e.src || "fixed";
+      if (performance.now() - S.opened > 2500 && !S.ended) e.born = performance.now();  // live, not the catch-up replay
+      S.loops.push(e); S.dirtyLoops = true; S.loopsVer++;
+      if (e.born && $("#lfollow").checked && visible(e)) select(e.n, true);
+      break;
+    }
+    case "param": log(`scan ${e.i}: ${e.k} = ${e.v} ${e.ok ? "applied" : "(not a parameter)"}`); if (e.ok) { S.params[e.k] = e.v; renderParams(); } break;
+    case "end": S.ended = true; log(`finished in ${(e.el || 0).toFixed(0)} s`); loadScore(); break;
+  }
+  dirty = true;
+}
+function open(id, speed = 0) {  // speed > 0: replay the run's log at speed x real time
+  if (es) es.close();
+  runId = id; reset(); replaying = speed;
+  es = new EventSource(`/api/events?run=${encodeURIComponent(id)}` + (speed > 0 ? `&speed=${speed}` : ""));
+  es.onmessage = (m) => { try { onEvent(JSON.parse(m.data)); } catch (err) { /* a torn line */ } };
+  es.addEventListener("eof", () => { es.close(); es = null; if (replaying) log("replay finished"); replaying = 0; refreshRuns(); });
+  refreshRuns();
+}
+
+// ---------- cameras: top / front / side (orthographic), orbit, follow ----------
+const cam = { mode: localStorage.getItem("slamViewerView") || "top", cx: 0, cy: 0, cz: 0, k: 5, tx: 0, ty: 0, tz: 0, yaw: -1.0, pitch: 0.7,
+  dist: 60, fdist: 12, fyaw: 0 };
+function bounds() {
+  let x0 = Infinity, y0 = Infinity, z0 = Infinity, x1 = -Infinity, y1 = -Infinity, z1 = -Infinity;
+  const add = (x, y, z) => { x0 = Math.min(x0, x); x1 = Math.max(x1, x); y0 = Math.min(y0, y); y1 = Math.max(y1, y); z0 = Math.min(z0, z); z1 = Math.max(z1, z); };
+  for (const p of S.traj) add(p[0], p[1], p[2]);
+  for (const P of S.poses) add(P[0], P[1], S.pd === 7 ? P[2] : 0);
+  if (!(x0 < x1)) return null;
+  z0 = Math.min(z0, S.zlo); z1 = Math.max(z1, S.zhi);
+  return [x0 - 8, y0 - 8, z0 - 2, x1 + 8, y1 + 8, z1 + 2];
+}
+function fit() {
+  const b = bounds(); if (!b) return;
+  const [x0, y0, z0, x1, y1, z1] = b, W = cv.width, H = cv.height;
+  cam.cx = (x0 + x1) / 2; cam.cy = (y0 + y1) / 2; cam.cz = (z0 + z1) / 2;
+  if (cam.mode === "top") cam.k = 0.92 * Math.min(W / (x1 - x0), H / (y1 - y0));
+  else if (cam.mode === "front") cam.k = 0.92 * Math.min(W / (x1 - x0), H / Math.max(z1 - z0, 4));
+  else if (cam.mode === "side") cam.k = 0.92 * Math.min(W / (y1 - y0), H / Math.max(z1 - z0, 4));
+  else if (cam.mode === "orbit") { cam.tx = cam.cx; cam.ty = cam.cy; cam.tz = cam.cz; cam.dist = 0.9 * Math.hypot(x1 - x0, y1 - y0, z1 - z0); }
+  dirty = true;
+}
+function viewProj() {
+  const W = cv.width, H = cv.height, k = cam.k;
+  const orth = (ax, ay, cx, cy) => {  // screen x = world[ax], screen y = world[ay]; depth from the third axis
+    const m = new Float32Array(16), az = 3 - ax - ay;
+    m[ax * 4] = 2 * k / W; m[ay * 4 + 1] = 2 * k / H; m[az * 4 + 2] = ax === 0 && ay === 1 ? -0.001 : 0.001;
+    m[12] = -cx * 2 * k / W; m[13] = -cy * 2 * k / H; m[15] = 1; return m;
+  };
+  if (cam.mode === "top") return orth(0, 1, cam.cx, cam.cy);
+  if (cam.mode === "front") return orth(0, 2, cam.cx, cam.cz);
+  if (cam.mode === "side") { const m = orth(1, 2, cam.cy, cam.cz); return m; }
+  let t, e;
+  if (cam.mode === "follow" && S.pos) {
+    t = [S.pos.x, S.pos.y, S.pos.z + 1]; const yaw = S.pos.th + Math.PI + cam.fyaw;
+    e = [t[0] + cam.fdist * Math.cos(yaw) * Math.cos(0.45), t[1] + cam.fdist * Math.sin(yaw) * Math.cos(0.45), t[2] + cam.fdist * Math.sin(0.45)];
+  } else {
+    t = [cam.tx, cam.ty, cam.tz];
+    e = [t[0] + cam.dist * Math.cos(cam.pitch) * Math.cos(cam.yaw), t[1] + cam.dist * Math.cos(cam.pitch) * Math.sin(cam.yaw), t[2] + cam.dist * Math.sin(cam.pitch)];
+  }
+  return M.mul(M.persp(0.9, W / H, 0.1, 20000), M.look(e, t, [0, 0, 1]));
+}
+function setView(v) {
+  cam.mode = v; localStorage.setItem("slamViewerView", v);
+  for (const b of $("#views").querySelectorAll("button[data-v]")) b.classList.toggle("on", b.dataset.v === v);
+  $("#viewhint").textContent = { top: "drag: pan · wheel: zoom", front: "drag: pan · wheel: zoom (x across, height up)",
+    side: "drag: pan · wheel: zoom (y across, height up)", orbit: "drag: rotate · shift/right-drag: pan · wheel: zoom",
+    follow: "wheel: distance · drag: turn around the robot" }[v];
+  autoFit = true; fit();
+}
+
+// ---------- drawing ----------
+function resize() { const r = cv.getBoundingClientRect(), d = devicePixelRatio || 1; cv.width = r.width * d; cv.height = r.height * d; dirty = true; }
+addEventListener("resize", resize);
+// a loop event's poses: [x y th] (2-D), [x y] (older runs), or [x y z qw qx qy qz] (3-D)
+const pos3 = (a) => (a.length >= 7 ? [a[0], a[1], a[2]] : [a[0], a[1], 0]);
+const yawOf = (a) => (a.length >= 7 ? Math.atan2(2 * (a[3] * a[6] + a[4] * a[5]), 1 - 2 * (a[5] * a[5] + a[6] * a[6])) : a.length === 3 ? a[2] : null);
+const wrapA = (a) => Math.atan2(Math.sin(a), Math.cos(a));
+const visible = (L) => show[L.k] !== false && KINDS[L.k] && showSrc[L.src] !== false;
+function corr(L) {  // the correction in the keyframe's frame: along its heading, across it, heading
+  const a = pos3(L.p), b = pos3(L.q), th = yawOf(L.p), dx = b[0] - a[0], dy = b[1] - a[1], dz = b[2] - a[2];
+  const tq = yawOf(L.q);
+  if (th === null) return { d: Math.hypot(dx, dy, dz), along: null, across: null, dz, dth: null };
+  return { d: Math.hypot(dx, dy, dz), along: Math.cos(th) * dx + Math.sin(th) * dy, across: -Math.sin(th) * dx + Math.cos(th) * dy, dz,
+           dth: tq === null ? null : wrapA(tq - th) };
+}
+// a distinct colour per submap: hues by the golden angle, mid lightness (readable on the light background)
+function smColour(id) {
+  const h = (id * 137.508) % 360 / 60, c = 0.62, x = c * (1 - Math.abs(h % 2 - 1)), m = 0.18;
+  const [r, g, b] = h < 1 ? [c, x, 0] : h < 2 ? [x, c, 0] : h < 3 ? [0, c, x] : h < 4 ? [0, x, c] : h < 5 ? [x, 0, c] : [c, 0, x];
+  return [r + m, g + m, b + m];
+}
+// the map's size: axis-aligned extent, extent along its own principal axes, bounding-box area, and the explored area
+// (1 m cells within 2 m of the trajectory)
+function mapSize() {
+  const X = [], Y = [];
+  for (const [id, sm] of S.sm) {
+    const P = S.poses[id]; if (!P || !sm.pts) continue;
+    const m = M.pose(P, S.pd), f = sm.pts;
+    for (let i = 0; i < f.length; i += 9) { X.push(m[0] * f[i] + m[4] * f[i + 1] + m[8] * f[i + 2] + m[12]); Y.push(m[1] * f[i] + m[5] * f[i + 1] + m[9] * f[i + 2] + m[13]); }
+  }
+  if (X.length < 20) return null;
+  const q = (a, p) => { const b = Float64Array.from(a).sort(); return b[Math.min(b.length - 1, Math.max(0, Math.round(p * (b.length - 1))))]; };
+  const lo = 0.001, hi = 0.999;  // robust extents: a few stray points do not set the size
+  const x0 = q(X, lo), x1 = q(X, hi), y0 = q(Y, lo), y1 = q(Y, hi);
+  // the smallest rectangle over rotations (1 deg steps; robust extents on a subsample)
+  const st = Math.max(1, Math.floor(X.length / 6000)), xs = [], ys = [];
+  for (let i = 0; i < X.length; i += st) { xs.push(X[i]); ys.push(Y[i]); }
+  let best = null;
+  for (let a = 0; a < 90; a++) {
+    const c = Math.cos(a * Math.PI / 180), s2 = Math.sin(a * Math.PI / 180);
+    const U = xs.map((x, i) => c * x + s2 * ys[i]), V = xs.map((x, i) => -s2 * x + c * ys[i]);
+    const w = q(U, hi) - q(U, lo), h = q(V, hi) - q(V, lo);
+    if (!best || w * h < best.w * best.h) best = { w, h, a };
+  }
+  const ow = best.w, oh = best.h, th = best.a * Math.PI / 180;
+  const cells = new Set();
+  for (const p of S.traj) for (let dx = -2; dx <= 2; dx++) for (let dy = -2; dy <= 2; dy++) if (dx * dx + dy * dy <= 4) cells.add(`${Math.floor(p[0]) + dx},${Math.floor(p[1]) + dy}`);
+  return { w: x1 - x0, h: y1 - y0, ow, oh, oth: th * 180 / Math.PI, explored: cells.size,
+           path: S.traj.reduce((a, p, i) => a + (i ? Math.hypot(p[0] - S.traj[i - 1][0], p[1] - S.traj[i - 1][1]) : 0), 0) };
+}
+let sizeAt = 0;
+function renderSize() {
+  if (!S.sizeDirty) return;
+  if (performance.now() - sizeAt < 2000) {  // throttled: come back once the wait is over
+    if (!S.sizeTimer) S.sizeTimer = setTimeout(() => { S.sizeTimer = null; dirty = true; }, 2100);
+    return;
+  }
+  S.sizeDirty = false; sizeAt = performance.now();
+  const z = mapSize(), f = (v) => v.toLocaleString("en-US", { maximumFractionDigits: 0 });
+  $("#mapsize").innerHTML = !z ? "–" : `<b>${z.w.toFixed(1)} × ${z.h.toFixed(1)} m</b> (width × height, axis-aligned) · bounding box ${f(z.w * z.h)} m²<br>` +
+    `smallest rectangle: ${z.ow.toFixed(1)} × ${z.oh.toFixed(1)} m (rotated ${z.oth.toFixed(0)}°) · ${f(z.ow * z.oh)} m²<br>` +
+    `explored ≈ <b>${f(z.explored)} m²</b> (1 m cells within 2 m of the path) · path ${f(z.path)} m`;
+  S.mapSizeText = z ? `${z.w.toFixed(0)}×${z.h.toFixed(0)} m` : "";
+}
+function rebuild() {
+  if (S.dirtyTraj) {
+    const c = [...rgb(D.trajColor), 1], segs = [];
+    for (let i = 1; i < S.traj.length; i++) segs.push([S.traj[i - 1], S.traj[i], c]);
+    S.trajBuf = lineBuf(segs, S.trajBuf && S.trajBuf.b); S.dirtyTraj = false;
+  }
+  if (S.dirtyLoops) {
+    const segs = [];
+    const marks = [], m = D.loopMark;
+    for (const L of S.loops) {
+      if (!visible(L)) continue;
+      const a = L.k === "nb" || L.k === "degen_big" ? 0.6 : 0.95, c = [...rgb(KINDS[L.k][0]), a], p = pos3(L.p), q = pos3(L.q);
+      segs.push([p, q, c]);
+      if (m > 0) marks.push([p, c, 1, m], [q, c, 0, m * 0.75]);
+    }
+    S.loopBuf = lineBuf(segs, S.loopBuf && S.loopBuf.b); S.markBuf = markBuf(marks, S.markBuf && S.markBuf.b); S.dirtyLoops = false;
+  }
+}
+function draw() {
+  gl.viewport(0, 0, cv.width, cv.height);
+  gl.clearColor(0.984, 0.984, 0.988, 1); gl.clear(gl.COLOR_BUFFER_BIT);
+  gl.enable(gl.BLEND); gl.blendFunc(gl.SRC_ALPHA, gl.ONE_MINUS_SRC_ALPHA); gl.disable(gl.DEPTH_TEST);
+  if (!S) return;
+  if (autoFit && cam.mode !== "follow" && S.traj.length > 2) fit();
+  rebuild();
+  const vp = viewProj(), d = devicePixelRatio || 1;
+  // the map: every submap's cloud at its origin's current pose
+  const mc = rgb(D.mapColor), oc = rgb(D.openColor), open = S.poses.length - 1;
+  for (const [id, sm] of S.sm) {
+    const P = S.poses[id]; if (!P) continue;
+    const col = id === open ? oc : D.byHeight == 2 ? smColour(id) : mc;
+    drawPoints(sm.buf, M.pose(P, S.pd), vp, D.mapSize * d, col, D.mapAlpha, D.byHeight == 1 && id !== open);
+  }
+  const L = S.loops[S.sel];
+  if (L && L.sm !== undefined && S.sm.get(L.sm) && S.poses[L.sm])  // the matched submap, in the event's colour
+    drawPoints(S.sm.get(L.sm).buf, M.pose(S.poses[L.sm], S.pd), vp, Math.max(D.mapSize * 1.8, 2.5) * d, rgb(D.matchColor), 0.85, false);
+  drawLines(S.trajBuf, vp, D.trajWidth * d);
+  drawLines(S.loopBuf, vp, 1.4 * d);
+  drawMarks(S.markBuf, vp);
+  // the selected event: big markers, heading ticks at both poses, a thin line to the matched submap's origin
+  if (L) {
+    const c = [...rgb(KINDS[L.k][0]), 1], p = pos3(L.p), q = pos3(L.q), segs = [[p, q, c]], tick = 1.5;
+    for (const [P, A] of [[p, L.p], [q, L.q]]) { const th = yawOf(A); if (th !== null) segs.push([P, [P[0] + tick * Math.cos(th), P[1] + tick * Math.sin(th), P[2]], c]); }
+    if (L.o) segs.push([q, [L.o[0], L.o[1], L.o.length > 2 ? L.o[2] : 0], [0.4, 0.4, 0.4, 0.55]]);
+    S.selLines = lineBuf(segs, S.selLines && S.selLines.b); drawLines(S.selLines, vp, 3 * d);
+    S.selBuf = markBuf([[p, [1, 1, 1, 0.9], 1, D.loopMark * 3.2 + 4], [p, c, 1, D.loopMark * 3.2], [q, c, 0, D.loopMark * 2.2]], S.selBuf && S.selBuf.b);
+    drawMarks(S.selBuf, vp);
+  }
+  // new events pulse for a moment
+  const now = performance.now(), pulses = [];
+  for (let i = S.loops.length - 1; i >= 0 && i >= S.loops.length - 40; i--) {
+    const E = S.loops[i]; if (!E.born || !visible(E)) continue;
+    const f = (now - E.born) / 1600; if (f >= 1) continue;
+    pulses.push([pos3(E.p), [...rgb(KINDS[E.k][0]), 1 - f], 1, D.loopMark * (1.5 + 5 * f)]);
+  }
+  if (pulses.length) { S.pulseBuf = markBuf(pulses, S.pulseBuf && S.pulseBuf.b); drawMarks(S.pulseBuf, vp); dirty = true; }
+  // the live point cloud: the newest scan bright with faint beams from the robot, the few before it fading
+  if (showScan && !S.ended && S.scans.length) {
+    const sc = rgb(D.scanColor), newest = S.scans[S.scans.length - 1];
+    if (showBeams && D.beams > 0) {
+      const segs = [], c = [...sc, D.beams], p = newest.pts;
+      for (let i = 0; i < p.length; i += 3) segs.push([newest.pos, [p[i], p[i + 1], p[i + 2]], c]);
+      S.beamBuf = lineBuf(segs, S.beamBuf && S.beamBuf.b); drawLines(S.beamBuf, vp, 1 * d);
+    }
+    S.scans.forEach((s, k) => {
+      const age = S.scans.length - 1 - k;
+      if (!s.buf) s.buf = pointBuf(s.pts);
+      drawPoints(s.buf, null, vp, (age ? D.scanSize * 0.65 : D.scanSize) * d, sc, age ? 0.45 * (1 - age / Math.max(1, D.trail)) : 0.95, false);
+    });
+  }
+  // the robot: an arrow along its heading
+  if (S.pos && !S.ended) {
+    const { x, y, z, th } = S.pos, L = 1.2, c = [0.145, 0.49, 0.878, 1];
+    const tip = [x + L * Math.cos(th), y + L * Math.sin(th), z], l = [x + 0.5 * Math.cos(th + 2.5), y + 0.5 * Math.sin(th + 2.5), z],
+      r = [x + 0.5 * Math.cos(th - 2.5), y + 0.5 * Math.sin(th - 2.5), z];
+    S.robotBuf = lineBuf([[l, tip, c], [tip, r, c], [r, [x, y, z], c], [[x, y, z], l, c]], S.robotBuf && S.robotBuf.b);
+    drawLines(S.robotBuf, vp, 2.5 * d);
+  }
+}
+function panel() {
+  if (!S) return;
+  const e = S.last, frac = e ? (e.i + 1) / S.n : 0;
+  $("#pbar").style.width = `${(100 * frac).toFixed(1)}%`;
+  if (e) {
+    const simDone = e.t - S.t0, simAll = S.t1 - S.t0, rate = simDone / Math.max(e.el, 1e-3);
+    const eta = S.ended ? 0 : (simAll - simDone) / Math.max(rate, 1e-6);
+    if (replaying) {
+      $("#ptext").textContent = `replay ${replaying}× · scan ${e.i + 1} / ${S.n} · log ${simDone.toFixed(0)} / ${simAll.toFixed(0)} s` +
+        (S.ended ? " · end of the log" : ` · about ${Math.max(0, (simAll - simDone) / replaying).toFixed(0)} s left`) + ` (the run took ${e.el.toFixed(0)} s here)`;
+    } else
+    $("#ptext").textContent = `scan ${e.i + 1} / ${S.n} · log ${simDone.toFixed(0)} / ${simAll.toFixed(0)} s · ` +
+      `running ${e.el.toFixed(0)} s · ${rate.toFixed(1)}× real time` + (S.ended ? " · finished" : e.i + 1 >= S.n ?
+      ` · all scans in; ${S.framework === "cartographer" ? "loop-closure backlog and final optimisation" : "final optimisation"} running (${S.loops.length} loops so far)`
+      : ` · about ${Math.round(eta / 60)} min left`);
+  }
+  const st = S.stats, rows = [["keyframes", st.kf], ["submaps", st.submaps], ["loops accepted", st.loops], ["candidates searched", st.cands],
+    ["rejected: score", st.rej_score], ["rejected: ambiguous", st.rej_ambiguous], ["rejected: corridor", st.rej_degenerate],
+    ["corridor matches kept", st.degen_kept], ["big held", st.big_held], ["big confirmed", st.big_confirmed],
+    ["big rejected (neighbourhood)", st.big_rej_nb], ["places", st.places], ["wide searches", st.wide], ["optimisations", st.opts],
+    ["loop search s", st.loop_s], ["optimiser s", st.opt_s]];
+  $("#stats").innerHTML = rows.filter((r) => r[1] !== undefined).map(([k, v]) => `<tr><td>${k}</td><td>${v}</td></tr>`).join("");
+  const scale = ["top", "front", "side"].includes(cam.mode) ? ` · 1 m = ${(cam.k / (devicePixelRatio || 1)).toFixed(1)} px` : "";
+  const sel = S.loops[S.sel];
+  $("#hud").textContent = `${runId || "no run"} · ${S.framework === "cartographer" ? "Cartographer" : "ours"}${replaying ? ` · replay ${replaying}×` : ""} · ${S.dim === 3 ? "3-D" : "2-D"} · ${S.sm.size} submaps · ${S.loops.length} loop events · ${cam.mode}${scale}` +
+    (S.mapSizeText ? ` · map ${S.mapSizeText}` : "") + (sel ? ` · selected: ${KINDS[sel.k][2]} at scan ${sel.i ?? "?"}` : "");
+  if (S.loopsShown !== S.loopsVer) renderLoops();
+  renderSize();
+}
+function frame() { if (dirty || cam.mode === "follow") { dirty = false; draw(); panel(); } requestAnimationFrame(frame); }
+
+// ---------- mouse ----------
+let drag = null;
+cv.addEventListener("contextmenu", (e) => e.preventDefault());
+cv.addEventListener("pointerdown", (e) => { autoFit = false; drag = { x: e.clientX, y: e.clientY, pan: e.button === 2 || e.shiftKey, c: { ...cam } }; cv.setPointerCapture(e.pointerId); cv.style.cursor = "grabbing"; });
+cv.addEventListener("pointerup", (e) => {
+  if (drag && Math.hypot(e.clientX - drag.x, e.clientY - drag.y) < 4) pick(e);
+  drag = null; cv.style.cursor = "grab";
+});
+function pick(e) {  // the nearest visible trigger or matched marker within 12 px
+  if (!S || !S.loops.length) return;
+  const vp = viewProj(), r = cv.getBoundingClientRect(), mx = e.clientX - r.left, my = e.clientY - r.top;
+  let best = -1, bd = 12;
+  for (const L of S.loops) {
+    if (!visible(L)) continue;
+    for (const P of [pos3(L.p), pos3(L.q)]) {
+      const x = vp[0] * P[0] + vp[4] * P[1] + vp[8] * P[2] + vp[12], y = vp[1] * P[0] + vp[5] * P[1] + vp[9] * P[2] + vp[13],
+        w = vp[3] * P[0] + vp[7] * P[1] + vp[11] * P[2] + vp[15];
+      if (w <= 0) continue;
+      const d = Math.hypot((x / w + 1) / 2 * r.width - mx, (1 - y / w) / 2 * r.height - my);
+      if (d < bd) { bd = d; best = L.n; }
+    }
+  }
+  select(best, false);
+}
+cv.addEventListener("pointermove", (e) => {
+  if (!drag) return;
+  const d = devicePixelRatio || 1, dx = (e.clientX - drag.x) * d, dy = (e.clientY - drag.y) * d, c = drag.c;
+  if (cam.mode === "top") { cam.cx = c.cx - dx / cam.k; cam.cy = c.cy + dy / cam.k; }
+  else if (cam.mode === "front") { cam.cx = c.cx - dx / cam.k; cam.cz = c.cz + dy / cam.k; }
+  else if (cam.mode === "side") { cam.cy = c.cy - dx / cam.k; cam.cz = c.cz + dy / cam.k; }
+  else if (cam.mode === "follow") cam.fyaw = c.fyaw - dx * 0.005;
+  else if (drag.pan) {  // move the target in the camera's plane
+    const s = cam.dist / cv.height * 1.1, rx = [-Math.sin(cam.yaw), Math.cos(cam.yaw), 0];
+    const up = cross(norm([Math.cos(cam.pitch) * Math.cos(cam.yaw), Math.cos(cam.pitch) * Math.sin(cam.yaw), Math.sin(cam.pitch)]), rx).map((v) => -v);
+    cam.tx = c.tx - (dx * rx[0] - dy * up[0]) * s; cam.ty = c.ty - (dx * rx[1] - dy * up[1]) * s; cam.tz = c.tz - (dx * rx[2] - dy * up[2]) * s;
+  } else { cam.yaw = c.yaw - dx * 0.006; cam.pitch = Math.max(-1.5, Math.min(1.5, c.pitch + dy * 0.006)); }
+  dirty = true;
+});
+cv.addEventListener("wheel", (e) => {
+  e.preventDefault(); autoFit = false;
+  const f = Math.exp(-e.deltaY * 0.0015);
+  if (cam.mode === "orbit") cam.dist /= f;
+  else if (cam.mode === "follow") cam.fdist = Math.max(2, cam.fdist / f);
+  else {  // zoom at the cursor
+    const r = cv.getBoundingClientRect(), d = devicePixelRatio || 1, sx = (e.clientX - r.left) * d - cv.width / 2, sy = cv.height / 2 - (e.clientY - r.top) * d;
+    const [ax, ay] = { top: ["cx", "cy"], front: ["cx", "cz"], side: ["cy", "cz"] }[cam.mode];
+    const wx = cam[ax] + sx / cam.k, wy = cam[ay] + sy / cam.k;
+    cam.k *= f; cam[ax] = wx - sx / cam.k; cam[ay] = wy - sy / cam.k;
+  }
+  dirty = true;
+}, { passive: false });
+for (const b of $("#views").querySelectorAll("button[data-v]")) b.onclick = () => setView(b.dataset.v);
+$("#fit").onclick = () => { autoFit = true; fit(); };
+
+// ---------- runs, parameters, display, score ----------
+async function api(path, body) {
+  const r = await fetch(path, body ? { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify(body) } : {});
+  const j = await r.json(); if (!r.ok) { alert(j.error || r.statusText); throw new Error(j.error); } return j;
+}
+async function refreshRuns() {
+  const runs = await api("/api/runs"); lastRuns = runs;
+  $("#runs").innerHTML = runs.map((r) => `<div data-id="${r.id}" class="${r.id === runId ? "sel" : ""}"><span class="st ${r.status}">${r.status}</span>` +
+    (r.framework === "cartographer" ? ` <span class="st fw">carto</span>` : "") + ` ${r.id}</div>`).join("") || `<div class="hint">no runs yet</div>`;
+  for (const d of $("#runs").children) if (d.dataset.id) d.onclick = () => open(d.dataset.id);
+  const si = $("#seginit"), keep = si.value;  // start poses: runs of the chosen dataset
+  si.innerHTML = `<option value="">odometry across the gap</option>` + runs.filter((r) => r.dataset === $("#ds").value && (r.framework || "ours") === "ours")
+    .map((r) => `<option value="${r.id}">pose of run ${r.id}</option>`).join("");
+  si.value = keep;
+  updateControls();
+}
+function updateControls() {
+  const cur = lastRuns.find((r) => r.id === runId), live = cur && cur.status === "running";
+  $("#stopbtn").disabled = !(replaying || (live && !cur.external));
+  $("#replaybtn").disabled = !cur;
+  $("#scorebtn").disabled = !cur || cur.status !== "finished";
+  $("#modehint").textContent = !cur ? "select a run, or start one" : replaying ? `replaying ${cur.id} at ${replaying}× (Stop ends the replay)` :
+    live ? (cur.external ? "live: written by another program (stop it there)" : "live run (Stop ends it)") : `viewing ${cur.status} run (Replay plays it back)`;
+}
+function renderParams() {
+  const p = S.params, keys = Object.keys(p);
+  if (!Object.keys(defaults).length && keys.length) defaults = { ...p };
+  $("#phint").textContent = S.ended ? "(the run has ended: values for a new run)" : "(Enter: applied to the running run within 50 scans)";
+  $("#params").innerHTML = keys.map((k) => `<tr class="${p[k] !== defaults[k] ? "changed" : ""}"><td>${k}</td><td><input data-k="${k}" value="${p[k]}"></td></tr>`).join("");
+  for (const inp of $("#params").querySelectorAll("input")) inp.onkeydown = async (e) => {
+    if (e.key !== "Enter") return;
+    const k = inp.dataset.k, v = Number(inp.value);
+    if (!Number.isFinite(v)) return;
+    S.params[k] = v;
+    if (!S.ended && runId) { await api("/api/param", { run: runId, key: k, value: v }); log(`sent ${k} = ${v}`); }
+    renderParams();
+  };
+}
+async function loadScore() {
+  if (!runId) return;
+  try {
+    const s = await api(`/api/score?run=${encodeURIComponent(runId)}`);
+    const r = s.relations, gt = s.ground_truth;
+    $("#score").innerHTML = (r ? `relations: <b>${r.mean_cm.toFixed(1)} cm</b>, ${r.mean_deg.toFixed(2)}° · revisits within 1 m <b>${r.revisits_within_1m_pct.toFixed(1)}%</b>, worst ${r.max_cm.toFixed(0)} cm` : "") +
+      (gt ? ` ATE (rigid) <b>${gt.ate_rigid_cm_rmse.toFixed(1)} cm</b>` : "");
+  } catch (e) { /* no score */ }
+}
+$("#scorebtn").onclick = loadScore;
+$("#stopbtn").onclick = async () => {
+  if (replaying) {  // stop the replay: the map stays as far as it got
+    if (es) es.close(); es = null; log("replay stopped"); replaying = 0; updateControls(); dirty = true; return;
+  }
+  if (runId && confirm(`Stop the SLAM run ${runId}?`)) { await api("/api/stop", { run: runId }); refreshRuns(); }
+};
+$("#replaybtn").onclick = () => { if (runId) open(runId, Number($("#speed").value)); };
+const framework = () => document.querySelector('input[name="fw"]:checked').value;
+for (const r of document.querySelectorAll('input[name="fw"]')) r.onchange = () => {
+  const carto = framework() === "cartographer";
+  for (const i of $("#flags").querySelectorAll("input")) i.disabled = carto;
+  $("#fwhint").textContent = carto ? "Cartographer: the official 2-D settings (cpp_frontend/carto.lua), odometry on, no IMU; result carto_global.tum"
+    : "Start SLAM uses these options and the parameter values below that differ from the defaults";
+};
+$("#startbtn").onclick = async () => {
+  const flags = [...$("#flags").querySelectorAll("input:checked")].map((i) => i.value);
+  const params = {}; if (S) for (const [k, v] of Object.entries(S.params)) if (defaults[k] !== undefined && v !== defaults[k]) params[k] = v;
+  const fw = framework();
+  const r = await api("/api/start", { dataset: $("#ds").value, framework: fw, flags: fw === "ours" ? flags : [], params: fw === "ours" ? params : {},
+                                      label: $("#label").value || "run", segments: $("#segments").value.trim(), seg_init_run: $("#seginit").value });
+  open(r.id);
+};
+function renderDisplay() {
+  const rows = [["map point size (px)", "mapSize", "number", 0.5, 0.5, 10], ["map point colour", "mapColor", "color"],
+    ["map point opacity", "mapAlpha", "number", 0.05, 0.05, 1], ["map colouring (0 one colour, 1 height, 2 per submap)", "byHeight", "number", 1, 0, 2],
+    ["open submap colour", "openColor", "color"], ["loop marker size (px, 0 hides)", "loopMark", "number", 1, 0, 30], ["selected loop: matched submap colour", "matchColor", "color"],
+    ["trajectory width (px)", "trajWidth", "number", 0.5, 0.5, 10], ["trajectory colour", "trajColor", "color"],
+    ["live scan point size (px)", "scanSize", "number", 0.5, 0.5, 12], ["live scan colour", "scanColor", "color"],
+    ["live scan beam opacity", "beams", "number", 0.02, 0, 1], ["live scans kept", "trail", "number", 1, 1, 40]];
+  $("#display").innerHTML = rows.map(([lab, k, type, step, min, max]) =>
+    `<tr><td>${lab}</td><td><input data-d="${k}" type="${type}" value="${D[k]}" ${type === "number" ? `step="${step}" min="${min}" max="${max}"` : 'style="width:84px;padding:0"'}></td></tr>`).join("");
+  for (const inp of $("#display").querySelectorAll("input")) inp.oninput = () => {
+    const k = inp.dataset.d, v = inp.type === "number" ? Number(inp.value) : inp.value;
+    if (inp.type === "number" && !Number.isFinite(v)) return;
+    D[k] = v; localStorage.setItem("slamViewerDisplay", JSON.stringify(D));
+    if (S) { S.dirtyTraj = true; S.dirtyLoops = true; }
+    $("#scansw").style.background = D.scanColor; dirty = true;
+  };
+  $("#scansw").style.background = D.scanColor;
+}
+// ---------- the loop event list ----------
+function select(n, focus) {
+  S.sel = n; S.loopsVer++; dirty = true;
+  if (n >= 0 && focus) focusLoop(S.loops[n]);
+}
+function focusLoop(L) {
+  if (cam.mode === "follow") setView("top");
+  autoFit = false;
+  const a = pos3(L.p), b = pos3(L.q), c = [(a[0] + b[0]) / 2, (a[1] + b[1]) / 2, (a[2] + b[2]) / 2];
+  const span = Math.max(30, 5 * Math.hypot(b[0] - a[0], b[1] - a[1], b[2] - a[2])), k = Math.min(cv.width, cv.height) / span;
+  if (cam.mode === "top") { cam.cx = c[0]; cam.cy = c[1]; cam.k = k; }
+  else if (cam.mode === "front") { cam.cx = c[0]; cam.cz = c[2]; cam.k = k; }
+  else if (cam.mode === "side") { cam.cy = c[1]; cam.cz = c[2]; cam.k = k; }
+  else { cam.tx = c[0]; cam.ty = c[1]; cam.tz = c[2]; cam.dist = span * 1.1; }
+  dirty = true;
+}
+function stepSel(dir) {  // to the next older (-1) or newer (+1) visible event
+  const vis = S.loops.filter(visible); if (!vis.length) return;
+  const k = vis.findIndex((L) => L.n === S.sel);
+  const j = k < 0 ? (dir < 0 ? vis.length - 1 : 0) : Math.max(0, Math.min(vis.length - 1, k + dir));
+  select(vis[j].n, true); scrollSel();
+}
+function scrollSel() { requestAnimationFrame(() => { const r = $("#looptab tr.sel"); if (r) r.scrollIntoView({ block: "nearest" }); }); }
+const LIST_MAX = 400;
+function renderLoops() {
+  S.loopsShown = S.loopsVer;
+  const cK = {}, cS = {};
+  for (const L of S.loops) { cK[L.k] = (cK[L.k] || 0) + 1; cS[L.src] = (cS[L.src] || 0) + 1; }
+  for (const el of $("#legend").querySelectorAll(".cnt")) el.textContent = cK[el.dataset.k] || 0;
+  for (const el of $("#srcs").querySelectorAll(".cnt")) el.textContent = cS[el.dataset.s] || 0;
+  const vis = S.loops.filter(visible), rows = vis.slice(-LIST_MAX).reverse();
+  $("#loopsum").textContent = `${vis.length} shown of ${S.loops.length}` + (vis.length > LIST_MAX ? ` (the newest ${LIST_MAX} listed)` : "");
+  const fmt = (v, k = 0) => (v === null || v === undefined ? "–" : v.toFixed(k));
+  $("#looptab tbody").innerHTML = rows.map((L) => {
+    const c = corr(L);
+    return `<tr data-n="${L.n}" class="${L.n === S.sel ? "sel" : ""}"><td><i class="dot" style="background:${KINDS[L.k][0]}"></i>${L.k}</td>` +
+      `<td>${L.src}</td><td>${L.i ?? "–"}</td><td>${L.t !== undefined ? (L.t - S.t0).toFixed(0) : "–"}</td><td>${fmt(c.d * 100)}</td>` +
+      `<td>${c.dth === null ? "–" : (c.dth * 180 / Math.PI).toFixed(1)}</td></tr>`;
+  }).join("") || `<tr><td colspan="6" class="hint">no loop events${S.loops.length ? " with these filters" : " yet"}</td></tr>`;
+  for (const tr of $("#looptab tbody").querySelectorAll("tr[data-n]")) tr.onclick = () => select(Number(tr.dataset.n), true);
+  const L = S.loops[S.sel];
+  if (!L) { $("#loopdet").innerHTML = `<span class="hint">click an event in the list or a marker on the map ([ ] step, Esc clears)</span>`; return; }
+  const c = corr(L), f = (v, k = 2) => (v === null || v === undefined ? "–" : v.toFixed(k)), P = pos3(L.p), Q = pos3(L.q);
+  $("#loopdet").innerHTML = `<i class="dot" style="background:${KINDS[L.k][0]}"></i><b>${KINDS[L.k][2]}</b> · event ${L.n + 1} of ${S.loops.length}<br>` +
+    `trigger: <b>${SRCS[L.src] || L.src}</b>` + (L.w ? `, window ±${f(L.w[0], 1)} m ±${f(L.w[1] * 180 / Math.PI, 1)}°` : "") + `<br>` +
+    `scan ${L.i ?? "–"} · log time ${L.t !== undefined ? f(L.t - S.t0, 1) + " s" : "–"}` + (L.sm !== undefined ? ` · matched submap <b style="color:${D.matchColor}">${L.sm}</b>` : "") + `<br>` +
+    `keyframe (ring)  ${f(P[0])}, ${f(P[1])}${S.dim === 3 ? ", " + f(P[2]) : ""} m` + (yawOf(L.p) !== null ? `, ${f(yawOf(L.p) * 180 / Math.PI, 1)}°` : "") + `<br>` +
+    `matched (dot)    ${f(Q[0])}, ${f(Q[1])}${S.dim === 3 ? ", " + f(Q[2]) : ""} m` + (yawOf(L.q) !== null ? `, ${f(yawOf(L.q) * 180 / Math.PI, 1)}°` : "") + `<br>` +
+    `correction <b>${f(c.d * 100, 1)} cm</b>` + (c.along !== null ? ` (along ${f(c.along * 100, 1)}, across ${f(c.across * 100, 1)}${S.dim === 3 ? `, up ${f(c.dz * 100, 1)}` : ""})` : "") +
+    (c.dth !== null ? `, heading ${f(c.dth * 180 / Math.PI, 2)}°` : "");
+  scrollSel();
+}
+function renderLegend() {
+  $("#legend").innerHTML = Object.entries(KINDS).map(([k, [c, , lab]]) => `<span><input type="checkbox" data-k="${k}" ${show[k] ? "checked" : ""}><i class="sw" style="background:${c}"></i>${lab} <span class="cnt" data-k="${k}">0</span></span>`).join("");
+  for (const i of $("#legend").querySelectorAll("input")) i.onchange = () => { show[i.dataset.k] = i.checked; if (S) { S.dirtyLoops = true; S.loopsVer++; } dirty = true; };
+  $("#srcs").innerHTML = "trigger: " + Object.entries(SRCS).map(([k, lab]) => `<span><input type="checkbox" data-s="${k}" ${showSrc[k] ? "checked" : ""}>${lab} <span class="cnt" data-s="${k}">0</span></span>`).join("");
+  for (const i of $("#srcs").querySelectorAll("input")) i.onchange = () => { showSrc[i.dataset.s] = i.checked; if (S) { S.dirtyLoops = true; S.loopsVer++; } dirty = true; };
+}
+(async function init() {
+  resize(); reset(); renderLegend(); renderDisplay(); setView(cam.mode);
+  $("#dreset").onclick = () => { Object.assign(D, DEF); localStorage.removeItem("slamViewerDisplay"); renderDisplay(); if (S) { S.dirtyTraj = S.dirtyLoops = true; } dirty = true; };
+  $("#showscan").onchange = (e) => { showScan = e.target.checked; dirty = true; };
+  $("#showbeams").onchange = (e) => { showBeams = e.target.checked; dirty = true; };
+  $("#lprev").onclick = () => stepSel(-1); $("#lnext").onclick = () => stepSel(1); $("#lclear").onclick = () => select(-1, false);
+  addEventListener("keydown", (e) => {
+    if (!S || e.target.tagName === "INPUT" || e.target.tagName === "SELECT") return;
+    if (e.key === "[") stepSel(-1); else if (e.key === "]") stepSel(1); else if (e.key === "Escape") select(-1, false);
+  });
+  requestAnimationFrame(frame);
+  const ds = await api("/api/datasets");
+  $("#ds").innerHTML = ds.map((d) => `<option>${d.name}</option>`).join("");
+  $("#ds").onchange = refreshRuns;  // the start-pose runs follow the dataset
+  await refreshRuns();
+  const first = $("#runs").querySelector("[data-id]");
+  if (first) open(first.dataset.id);
+  setInterval(refreshRuns, 5000);
+})();
+</script>
+</body>
+</html>

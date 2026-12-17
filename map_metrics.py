@@ -66,7 +66,12 @@ def project(sim, traj, deskew=False, stride=5, margin=0.3):
         if not ok.any():
             continue
         if deskew:
-            tb = t[i] + np.arange(n)[ok] / n * period
+            bt = (
+                sim["beam_time"]
+                if "beam_time" in sim.files
+                else np.arange(n) / n * period
+            )
+            tb = t[i] + bt[ok]
             p = interp_traj(traj, tb)
         else:
             p = np.repeat(interp_traj(traj, t[i : i + 1]), ok.sum(), axis=0)
@@ -75,8 +80,8 @@ def project(sim, traj, deskew=False, stride=5, margin=0.3):
     return np.vstack(pts)
 
 
-def _nearest(points, segs):
-    """Nearest true segment: index, distance, signed offset, along-segment fraction."""
+def _nearest_exact(points, segs):
+    """Nearest true segment by brute force (reference for _nearest): index, distance, signed offset, fraction."""
     a, b = segs[:, :2], segs[:, 2:]
     ab = b - a
     L2 = (ab**2).sum(1)
@@ -97,6 +102,42 @@ def _nearest(points, segs):
         out_s[k : k + 20000] = np.sign(cross) * d[r, j]
         out_u[k : k + 20000] = u[r, j]
     return out_i, out_d, out_s, out_u
+
+
+_TREES: dict = {}
+
+
+def _nearest(points, segs, step=0.01, k=8):
+    """Nearest true segment: index, distance, signed offset, along-segment fraction.
+
+    k-d tree over wall samples every ``step`` m: the segments of the k nearest samples are the candidates, and the
+    exact point-to-segment distance picks among them. O(n log m) instead of O(n m); matches the brute force except
+    where two walls are within ``step`` / 2 of equally near (checked in test_map_metrics).
+    """
+    from scipy.spatial import cKDTree
+
+    key = (segs.shape, float(segs.sum()), step)
+    if key not in _TREES:
+        L = np.hypot(segs[:, 2] - segs[:, 0], segs[:, 3] - segs[:, 1])
+        cnt = np.maximum(2, np.ceil(L / step).astype(int) + 1)
+        sid = np.repeat(np.arange(len(segs)), cnt)
+        u = np.concatenate([np.linspace(0, 1, c) for c in cnt])
+        S = segs[sid, :2] + u[:, None] * (segs[sid, 2:] - segs[sid, :2])
+        _TREES.clear()
+        _TREES[key] = (cKDTree(S), sid)
+    tree, sid = _TREES[key]
+    k = min(k, len(sid))
+    _, ii = tree.query(points, k=k)
+    cand = sid[ii.reshape(len(points), k)]  # (n, k) segment ids
+    a, b = segs[cand, :2], segs[cand, 2:]
+    ab = b - a
+    ap = points[:, None, :] - a
+    u = np.clip((ap * ab).sum(2) / np.maximum((ab**2).sum(2), 1e-12), 0, 1)
+    d = np.linalg.norm(ap - u[..., None] * ab, axis=2)
+    j = d.argmin(1)
+    r = np.arange(len(points))
+    cross = ab[r, j, 0] * ap[r, j, 1] - ab[r, j, 1] * ap[r, j, 0]
+    return cand[r, j], d[r, j], np.sign(cross) * d[r, j], u[r, j]
 
 
 def align_to_walls(points, segs, iters=20, trim=0.5):

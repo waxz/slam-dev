@@ -33,7 +33,7 @@ def aligned(est, gt):
 
 rows, data = [], {}
 for st in ("clean", "slip"):
-    d = np.load(S / f"n_{st}" / "data.npz")
+    d = dict(np.load(S / f"n_{st}" / "data.npz"))
     gt = load_tum(S / f"n_{st}" / "gt.tum")
     for label, key in CFG:
         if key in ("odom", "odom_imu"):
@@ -107,7 +107,7 @@ fig.savefig(OUT / "trajectories.png", dpi=110)
 
 # Maps: project each scan with the (aligned) estimated pose into a 0.1 m grid.
 def occ_map(st, key):
-    d = np.load(S / f"n_{st}" / "data.npz")
+    d = dict(np.load(S / f"n_{st}" / "data.npz"))
     est, gt = data[(st, key)]
     e, r, pe, R, t = aligned(est, gt)
     idx = np.clip(np.searchsorted(d["t"], e[:, 0] - 1.0 * 0), 0, len(d["t"]) - 1)

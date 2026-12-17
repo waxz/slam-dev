@@ -22,7 +22,7 @@ sols = pr.run(
     S + "w_full/gt.tum",
     S + "gm_default/est.tum",
 )
-d = np.load(S + "w_full/data.npz")
+d = dict(np.load(S + "w_full/data.npz"))
 est = load_tum(S + "gm_default/est.tum")
 ts = est[:, 0]
 # est times are bag time (+1 s); data times are sim time

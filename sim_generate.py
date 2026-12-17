@@ -289,9 +289,45 @@ if __name__ == "__main__":
     ap.add_argument(
         "--world", default="warehouse", choices=["warehouse", "warehouse_full", "rooms"]
     )
+    ap.add_argument(
+        "--profile",
+        default="default",
+        choices=["default", "stata"],
+        help="stata: sensor, motion, odometry and IMU fitted to the MIT Stata Center data (sim_stata.py)",
+    )
+    ap.add_argument(
+        "--clutter", type=int, default=0, help="pieces of furniture added off the route"
+    )
     a = ap.parse_args()
     out = Path(a.out)
     out.mkdir(parents=True, exist_ok=True)
+    if a.profile == "stata":
+        import sim_stata
+
+        if a.world == "rooms":
+            import rooms_world
+
+            wp, segs, wh = rooms_world.route(), rooms_world.segments(), (rooms_world.W, rooms_world.H)
+        else:
+            wp = coverage_route() if a.world == "warehouse_full" else route()
+            segs = segments(include_walls="corridor" not in a.stress)
+            wh = (WORLD_W, WORLD_H)
+        rng_c = np.random.default_rng(a.seed + 7919)
+        if a.clutter:
+            segs = sim_stata.add_clutter(segs, wp, a.clutter, rng_c, wh)
+        r = sim_stata.simulate(a.duration, a.dt, a.seed, wp, segs)
+        write_tum(out / "gt.tum", r["t"], r["gt"])
+        write_tum(out / "odom.tum", r["t"], r["odom"])
+        write_tum(out / "odom_imu.tum", r["t"], r["odom_imu"])
+        np.savez_compressed(
+            out / "data.npz", **r, skew=True, scan_period=a.dt, segs=segs, profile="stata"
+        )
+        print(
+            f"{out}: {len(r['t'])} scans (stata profile), path "
+            f"{np.linalg.norm(np.diff(r['gt'][:, :2], axis=0), axis=1).sum():.0f} m, "
+            f"{a.clutter} clutter pieces"
+        )
+        raise SystemExit(0)
     ts, gt, od, imu, scans, ang, od2 = simulate(
         a.duration,
         a.dt,

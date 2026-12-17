@@ -1,5 +1,13 @@
 # Beam-event local mapping front end: idea and feasibility
 
+> **Note (2026-12-17):** the Python/Cython scripts behind this page (`beam_ekf_test.py`, `beam_event_feasibility.py`,
+> `beam_slam_run.py`, `beam_interp_run.py`, `beam_pg_slam.py`, `beam_pg2.py`, `freespace_check.py`, the plot scripts
+> `plot_interp_maps.py` / `plot_beam_vs_carto.py`, and `beam_ekf/beam_ekf.pyx`, `beam_ekf/scanmatch.pyx`) were removed.
+> The C++ front end in `cpp_frontend/` replaces them (see `FRONTEND_REVIEW.md`); they remain in git history at commit
+> `a25cb97`. Results marked "known map" here matched against the true walls: they are localization, not SLAM. All
+> pipelines started at the true first pose; SLAM runs now start at the zero pose, with ground truth used only for scoring.
+
+
 ## Idea, restated
 
 Today the front end consumes a *scan*: 1 080–1 440 beams are bundled, assigned one pose (or one
