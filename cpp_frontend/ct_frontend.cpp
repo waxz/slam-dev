@@ -97,6 +97,11 @@ struct Params {
   // last odometry message, 50-180 ms old on aces), so its heading error grows with the turn RATE: the prior's heading
   // sigma becomes sqrt((a + b |dth|)^2 + (odom_tau |dth| / dt)^2)
   double odom_tau = 0;
+  // >0: odometry stalls. A frozen odometry increment (exactly no motion) and the first increment after a run of at
+  // least odom_stall frozen ones (the catch-up: the motion of the whole stall at once) are not trusted: that scan's
+  // prediction is the last motion and its odometry prior is weak (5 cm / 0.05 rad), so the scan match decides. A robot
+  // that really stands still is not affected (its scans say so); a stalled odometry no longer pins the pose
+  int odom_stall = 0;
   // --segments a:b,c:d: only these scan ranges (inclusive) are processed, the rest skipped. Each later segment starts
   // from the pose dead-reckoned by odometry across the gap, or (--seg-init file.tum) the pose that trajectory has at
   // the segment's first scan; the pose graph gets a weak link across the gap (a short test of one place, e.g. the
@@ -421,7 +426,7 @@ double heading_search(VoxelMap& map, const float* r, const std::vector<double>& 
 RegOut register_scan(VoxelMap& map, const float* r, const std::vector<double>& ang, const std::vector<double>& frac,
                      int N, const Params& P,
                      const Pose& anchor, const Pose& du, Pose b, Pose e, std::vector<double>& absr, int mode,
-                     double dts = 0) {
+                     double dts = 0, bool weak_odom = false) {
   RegOut o;
   double kappa = 0.1, gate = P.gate0;
   int ncorr = 0, it = 0;
@@ -572,9 +577,10 @@ RegOut register_scan(VoxelMap& map, const float* r, const std::vector<double>& a
       const double cb = std::cos(b.t), sb = std::sin(b.t);
       const double Dx = e.x - b.x, Dy = e.y - b.y;
       const double lx = cb * Dx + sb * Dy, ly = -sb * Dx + cb * Dy;
-      const double slon = P.odom_prior ? P.sig_lon_a + P.sig_lon_b * std::fabs(du.x) : 0.05;
-      const double slat = P.odom_prior ? P.sig_lat : 0.05;
-      double srot = P.odom_prior ? P.sig_rot_a + P.sig_rot_b * std::fabs(du.t) : 0.05;
+      const bool trust = P.odom_prior && !weak_odom;
+      const double slon = trust ? P.sig_lon_a + P.sig_lon_b * std::fabs(du.x) : 0.05;
+      const double slat = trust ? P.sig_lat : 0.05;
+      double srot = trust ? P.sig_rot_a + P.sig_rot_b * std::fabs(du.t) : 0.05;
       if (P.odom_prior && P.odom_tau > 0 && dts > 0) srot = std::hypot(srot, P.odom_tau * std::fabs(du.t) / dts);
       const double J1[6] = {-cb, -sb, ly, cb, sb, 0};
       const double J2[6] = {sb, -cb, -lx, -sb, cb, 0};
@@ -659,6 +665,7 @@ int main(int argc, char** argv) {
     else if (s == "--odom-check") P.odom_check = nxt();
     else if (s == "--rescue") P.rescue = nxt();
     else if (s == "--odom-tau") P.odom_tau = nxt();
+    else if (s == "--odom-stall") P.odom_stall = static_cast<int>(nxt());
     else if (s == "--realtime") P.realtime = nxt();
     else if (s == "--realtime-all") P.realtime_mode = 1;
     else if (s == "--realtime-mode") {
@@ -917,7 +924,8 @@ int main(int argc, char** argv) {
   Pose skip_acc{0, 0, 0};  // --realtime: odometry of the frames dropped since the last processed one
   std::vector<char> processed(n, 0);
   int n_dropped = 0, pf_dropped = 0;
-  long n_shadow = 0, n_graze = 0;  // returns dropped by --shadow-filter / --graze-min
+  long n_shadow = 0, n_graze = 0;
+  int stall_run = 0, n_stall_scans = 0;  // --odom-stall: frozen increments in a row; scans with a weak odometry prior  // returns dropped by --shadow-filter / --graze-min
   std::vector<float> sbuf;
   double pf_lat_sum = 0, pf_lat_max = 0;
   // --events "perf": this window's cycle times, and where the last window ended
@@ -1054,6 +1062,14 @@ int main(int argc, char** argv) {
     const int mode = P.gicp == 3 ? (scan_noise < P.gicp_noise ? 1 : 0) : P.gicp;
     n_gicp_scans += (mode == 1);
     Pose du = P.odom_prior ? dod[i] : last_d;
+    bool weak_odom = false;  // --odom-stall: this scan's odometry not trusted (a freeze or its catch-up)
+    if (P.odom_stall > 0 && P.odom_prior) {
+      const bool frozen = std::fabs(dod[i].x) < 1e-9 && std::fabs(dod[i].y) < 1e-9 && std::fabs(dod[i].t) < 1e-9;
+      if (frozen || stall_run >= P.odom_stall) {
+        weak_odom = true, du = last_d, ++n_stall_scans;
+      }
+      stall_run = frozen ? stall_run + 1 : 0;
+    }
     if (P.odom_calib && P.odom_prior) {  // calibrated odometry: scale and heading-rate bias estimated online
       const double dti2 = i + 1 < n ? d.t[i + 1] - d.t[i] : d.dt;
       du = {du.x * cal_scale, du.y * cal_scale, du.t + cal_bias * dti2};
@@ -1065,12 +1081,13 @@ int main(int argc, char** argv) {
     bool fallback = false;
     Pose anchor = e_prev;
     if (i > 0 && M.size() > 50 && P.rot_search > 0 && P.odom_prior) {
-      double srot = P.sig_rot_a + P.sig_rot_b * std::fabs(du.t);
+      double srot = weak_odom ? 0.15 : P.sig_rot_a + P.sig_rot_b * std::fabs(du.t);  // a freeze says nothing of turning
       if (P.odom_tau > 0) srot = std::hypot(srot, P.odom_tau * std::fabs(du.t) / std::max(dti, 1e-3));
       if (srot > P.rot_search * M_PI / 180) {
         ++n_rs;
         double sb, s0;
-        const double dl = heading_search(M, r, d.ang, N, P, b_pred, std::min(3 * srot, P.rs_max * M_PI / 180), sb, s0);
+        const double half = std::min(3 * srot, (weak_odom ? std::max(P.rs_max, 30.0) : P.rs_max) * M_PI / 180);
+        const double dl = heading_search(M, r, d.ang, N, P, b_pred, half, sb, s0);
         if (dl != 0 && sb > 1.05 * s0) {  // a clearly better heading: seed (and the continuity anchor) moved there
           b_pred.t = wrap(b_pred.t + dl);
           anchor.t = wrap(anchor.t + dl);
@@ -1082,11 +1099,11 @@ int main(int argc, char** argv) {
       }
     }
     if (i > 0 && M.size() > 50) {
-      o = register_scan(M, r, d.ang, frac, N, P, anchor, du, b_pred, e_pred, absr, mode, dti);
+      o = register_scan(M, r, d.ang, frac, N, P, anchor, du, b_pred, e_pred, absr, mode, dti, weak_odom);
       if (P.odom_check > 0 && P.odom_prior && std::fabs(wrap(du.t - last_d.t)) > P.odom_check * M_PI / 180) {
         const Pose du2{du.x, du.y, last_d.t}, e2 = comp(b_pred, du2);
         std::vector<double> absr2;
-        const RegOut o2 = register_scan(M, r, d.ang, frac, N, P, anchor, du2, b_pred, e2, absr2, mode, dti);
+        const RegOut o2 = register_scan(M, r, d.ang, frac, N, P, anchor, du2, b_pred, e2, absr2, mode, dti, weak_odom);
         ++n_odom_checks;
         if (o2.ncorr > 0 && (o.ncorr == 0 || o2.kappa < 0.9 * o.kappa)) o = o2, du = du2, ++n_odom_overruled;
       }
@@ -1099,7 +1116,7 @@ int main(int argc, char** argv) {
           for (double sg : {1.0, -1.0}) {
             const double dl = sg * k * P.rescue_deg * M_PI / 180;
             const Pose bs{b_pred.x, b_pred.y, wrap(b_pred.t + dl)}, as{anchor.x, anchor.y, wrap(anchor.t + dl)};
-            const RegOut z = register_scan(M, r, d.ang, frac, N, P, as, du, bs, comp(bs, du), absr2, mode, dti);
+            const RegOut z = register_scan(M, r, d.ang, frac, N, P, as, du, bs, comp(bs, du), absr2, mode, dti, weak_odom);
             if (z.ncorr > 0 && z.kappa < best.kappa && z.ncorr >= o.ncorr) best = z, best_d = dl;
           }
         if (best_d != 0 && (o.ncorr == 0 || best.kappa < 0.5 * o.kappa)) {
@@ -1447,7 +1464,8 @@ int main(int argc, char** argv) {
   {
     char ob[200];
     std::snprintf(ob, sizeof(ob), ", \"bad_fits\": %d, \"frames_dropped\": %d, \"sensor_period_ms\": %.1f, \"shadow_dropped\": %ld, "
-                  "\"graze_dropped\": %ld", n_badfit, n_dropped, 1e3 * sensor_period, n_shadow, n_graze);
+                  "\"graze_dropped\": %ld, \"stall_scans\": %d", n_badfit, n_dropped, 1e3 * sensor_period, n_shadow, n_graze,
+                  n_stall_scans);
     ls += ob;
     if (P.rot_search > 0) {
       std::snprintf(ob, sizeof(ob), ", \"rot_searches\": %d, \"rot_moved\": %d, \"rot_max_deg\": %.1f", n_rs, n_rs_moved, rs_maxd * 180 / M_PI);
