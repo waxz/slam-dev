@@ -67,6 +67,57 @@ Its pipeline view (compose submaps, then optimize jointly, then vectorize afterw
 map that is verified and used by SLAM**. That empty cell is ours. Q4 ([../quick_tests.md](../quick_tests.md)) shows why
 the post-hoc route is not enough: the raw vectorization loses 20–44 % of scans when used as a map.
 
+## Two CAD-reconstruction papers (checked December 2026)
+
+**Pottmann, Leopoldseder, Wallner, Peternell: *Recognition and reconstruction of special surfaces from point clouds*,
+ISPRS Archives XXXIV-3 (2002)** ([paper149.pdf](https://www.isprs.org/proceedings/XXXIV/part3/papers/paper149.pdf)).
+Reverse engineering of CAD surfaces from 3-D scans:
+- normals are estimated, then approximated in **line space** (a linear line complex in Plücker coordinates). That
+  classifies the motion generating the surface (translation: cylinder or extrusion; rotation: surface of revolution;
+  helical) and gives its axis and pitch;
+- planes are found in a **space of planes** with a Euclidean metric, d_μ(A, B)² = ∫ (difference of the two planes)²
+  over the region of interest. Unlike the Gaussian sphere, parallel faces stay separate;
+- pipe, moulding and developable surfaces;
+- **active contours** (B-spline curves and surfaces) fitted by minimizing local quadratic approximants of the squared
+  distance function: no point-to-parameter correspondences needed.
+
+For us (2-D):
+1. **A better metric for our constraints.** Our parallel and collinear tests use separate angle and offset tolerances.
+   Pottmann's d_μ measures how far two lines are apart *over the extent of the walls*: an angle difference counts more
+   on a long wall. It is the principled test for "same virtual line" and for clustering directions.
+2. **Our arc vote is the 2-D case of the line-complex idea.** Normals of a straight wall are parallel (translation);
+   normals of a circular wall meet at one point (rotation). The same test can tell a straight wall from an arc without
+   a vote.
+3. **The generic curve model.** Arcs are not generic enough. An active-contour B-spline fitted by squared-distance
+   minimization handles any curved wall, with no correspondences. This is the candidate for the curves step (after
+   lines).
+
+**Sørensen, Mark, Møgelmose: *A RANSAC Based CAD Mesh Reconstruction Method Using Point Clustering for Mesh
+Connectivity*, ICMVA 2021** ([AAU PDF](https://vbn.aau.dk/ws/files/388959647/ARansacBasedCADMeshReconstructionMethod.pdf)).
+Planar CAD meshes of steel beams from 3-D scans, for robot painting:
+- recursive RANSAC removes one plane after another;
+- per plane, a k-nearest-neighbour density filter: the threshold is picked from the histogram's cumulative curve, and
+  it removes edges and outliers;
+- **points within the RANSAC radius of every plane–plane intersection line are removed**, which splits each plane into
+  convex clusters that do not touch;
+- Euclidean clustering (just under 2r);
+- vertices are the intersections of plane triplets, kept only if within R of a cluster;
+- faces by a radial sweep, joined at shared vertices.
+
+It assumes constant point density and planar objects, has no regularity constraints and no handling of occlusion, and
+was shown on small objects.
+
+For us:
+1. **Leave out the points at corners when refitting walls.** Points near the intersection with another wall belong to
+   both walls and bias each fit; removing them (as Sørensen et al. do at plane intersections) should sharpen corners
+   and wall directions.
+2. **Corners where walls meet.** Their vertex selection (intersections kept only near a cluster) is our endpoint
+   snapping.
+3. Their density filter does not carry over: lidar density falls with range. Our free-space labels do that job.
+
+Neither paper uses free space, constraints between primitives, occlusion or gaps, or tests the model by using it (Q4).
+Those remain our additions.
+
 ## Candidate contributions, ranked by novelty × what we already have
 
 ### C1. Self-witnessed structure: the map checks itself (no prior)
