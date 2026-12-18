@@ -250,6 +250,71 @@ labelled, and they are grown back by watershed on the distance transform.
   simulator labels (wall, clutter, door, free), replacing the hand rules. The learned gate of
   [cad_learned.md](cad_learned.md), now with the input it needs.
 
+## Q9: computer vision for the initial CAD, the points to refine it, and point labels
+
+`scripts/cvcad.py`. Every point keeps a label; none is deleted.
+
+1. **Images (5 cm):**
+   - hits;
+   - free space from dense ray casting (a hit cell is never free).
+2. **Point labels:**
+   - *transient*: hit cells later seen through clearly more often (free ≥ 3 and free > 2 × hits; people, moved
+     objects); kept, not used for the CAD or for matching;
+   - *clutter*: points on islands (Q7); kept;
+   - *structure*: points within 5 cm of a refined primitive;
+   - *other*: the rest, kept.
+3. **Initial walls by CV:** a global Hough transform on the candidate pixels (hit, not transient, not island, next to
+   free space). Peaks are taken one at a time; each peak's pixels are split into runs at gaps over 0.5 m (doors), and
+   runs of 0.5 m or more are kept. Each peak connects fragments across gaps, which per-chain fitting cannot.
+4. **Refinement with the points:** per wall, the usable points in a 10 cm band; a robust (Huber) total-least-squares
+   fit; endpoints from the inliers' extent. Arcs from the gradient field on the usable points.
+
+**Sims** (SLAM poses; against the true plan):
+
+| world | precision today → CV + refine | coverage | spurious | labels: structure / transient / clutter |
+|---|---|---|---|---|
+| rooms | 76.0 → **86.1 %** | 88.5 → **91.0 %** | 0 → 0 % | 83 / 6 / 10 % |
+| office_ring | 86.3 → **88.7 %** | 77.1 → **79.9 %** | 12.5 → **10.6 %** | 77 / 16 / 1 % |
+| hub | 62.8 → **69.4 %** | 73.4 → **65.9 %** | 37.2 → **30.6 %** | 79 / 18 / 0 % |
+| corridor | 83.4 → **90.9 %** | 88.3 → 86.4 % | 16.6 → **9.1 %** | 95 / 3 / 0 % |
+
+**Real: OpenLORIS, cafe1-1's map localizing cafe1-2 (Q4):**
+
+| map | reloc. | loop closure | tracking median / p95 | lost | ATE |
+|---|---|---|---|---|---|
+| point map | 82 % | 90 % | 6.1 / 25.3 cm | 0 % | 9.4 cm |
+| fused, C1 merging | 82 % | 90 % | **4.9** / **22.4** cm | 0 % | **8.3** cm |
+| CV CAD alone (47 lines, 1 arc) | 56 % | 78 % | 5.3 / 20.3 cm | 20.5 % | 9.6 cm |
+| **CV fused, transient points left out** | **84 %** | **92 %** | 5.1 / 23.2 cm | 0.2 % | 8.5 cm |
+
+Café point labels: structure 41 %, transient 19 %, clutter 3 %, other 36 % (furniture that is not enclosed).
+
+**Real: mit-csail** (no plan; `scripts/bench/q9_cvcad_real.py`):
+
+| | today | CV + refine |
+|---|---|---|
+| walls | 257 pieces, 410 m, median 0.80 m | 217 pieces, **485 m**, median **1.37 m** |
+| longer than 2 m | 53 pieces, 240 m | **69 pieces, 316 m** |
+| fit | — | rms 2.3 cm, thickness 7.6 cm |
+| arcs | 0 | 2, both in the clutter rooms (false), the round room still missed |
+
+Labels: structure 59 %, transient 18 %, clutter 9 %, other 14 %.
+
+**What it shows.**
+- **CV for the start and the points for the finish is better than local chains.** Precision rises on every sim, and
+  spurious walls fall on the three that have them. On real data the walls are longer and more complete (316 against
+  240 m of walls over 2 m). Fused with the points, it localizes the café as well as C1's fused map and relocalizes and
+  closes loops best.
+- **The transient label is too loose.** In the people-free sims, 6–18 % of points are "transient". These are wall faces
+  seen through by another pass because of the residual warp; that is why hub loses coverage. On mit-csail, an inner
+  room's walls are flagged (glass, or the same effect).
+  - Needed: a per-pass rule. A hit later seen through by several independent passes is a moved object; a face seen
+    through only at grazing angles or within the pose error is kept.
+  - And the threshold relative to the pose uncertainty.
+- **Arcs on real data remain open.** The Hough start covers lines only, and the arcs still come from the field
+  extraction (P2's verification across gaps).
+- **Runtime** is 6–24 s per run in numpy (dense ray casting plus Hough). Per submap this would be under a second.
+
 ## What changes in the plan
 
 - **C1: extraction per submap, then merge.** Q1 shows this, not a better whole-map extractor, is the way to clean the map.

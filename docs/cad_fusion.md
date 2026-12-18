@@ -19,6 +19,7 @@ proposed the same two maps. Version 2 is rebuilt on the measurements in [quick_t
 | Copies' disagreement tracks the pose error | Q1: Spearman 0.44–0.66 | a consistency map; disagreements trigger targeted loop searches |
 | Arcs need the accumulated map | Q3: one scan's arc 3.9 cm median / 18 cm p90 at the true poses; map level 0.06–2.1 cm | arcs from submaps (accumulated), verified globally across gaps |
 | Outlines are not walls | Q6: raster envelope precision 41–60 %, offset 3.2–3.7 cm, no arcs; ours 76–100 %, 1.3 cm | keep the gradient-field ridge (wall centres); take room polygons from free space, not outlines |
+| CV for the start, points for the finish | Q9: precision up on every sim (rooms 76 → 86 %, corridor 83 → 91 %); mit-csail walls over 2 m 240 → 316 m; café, fused with transient points left out: relocalization 84 %, loop closure 92 % (best) | initial walls from images, refined by points; points labelled, never deleted |
 | Free space is evidence points lack | Q7: islands (enclosed, hit, 2-D, < 2.5 m²) halve rooms' clutter (24 → 12.5 %) with no coverage lost; Q8: free-space regions follow the view, not the room | free space labels clutter, rooms and doors; walls stay from the hit ridge |
 | Speed is not the issue | extraction about 0.1 s per submap on the CPU | no GPU in the pipeline; GPU only for multi-scan relocalization |
 
@@ -32,8 +33,13 @@ scan ─► FRONT END: matched against the FUSED local map
    │
 keyframe ─► point layer (as today)
    │
-submap closes ─► SUBMAP CAD (worker thread, about 0.1 s):
-                   gradient-field ridge → exact segmentation (lines / corners / arcs, model comparison)
+submap closes ─► SUBMAP CAD (worker thread, under 1 s):
+                   images: hits + free space (dense ray casting) → POINT LABELS, nothing deleted:
+                     structure (fits a primitive) · clutter (islands) · transient (seen through later: people,
+                     moved objects; not matched against) · other
+                   INITIAL walls by CV (global Hough on structure candidates, runs split at doors; Q9) and arcs from
+                   the gradient field → REFINED by the structure points (robust TLS / circle fit, endpoints from the
+                   inliers) → exact segmentation and model comparison where pieces meet
                    → clutter labels from the FREE-SPACE IMAGE (Q7): a hit, two-dimensional object enclosed by
                      free space is clutter (stays in the points); later: islands inside a room cell, and a small
                      segmentation network on (hits, free, unknown)

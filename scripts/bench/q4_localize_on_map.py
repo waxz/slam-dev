@@ -13,6 +13,7 @@ import argparse, json, math, sys, time, numpy as np, torch
 from scipy.ndimage import distance_transform_edt, map_coordinates
 sys.path.insert(0, "/mnt/disk-1/dev/slam-dev/scripts")
 import walls as W
+sys.path.insert(0, "/mnt/disk-1/dev/slam-dev/scripts"); import cvcad
 
 ap = argparse.ArgumentParser()
 for k in ("map-bin", "map-traj", "map-gt", "bin", "gt"):
@@ -110,10 +111,21 @@ maps["point map"] = field_from_points(ptsA)
 # fused: near a verified primitive the exact wall, elsewhere (clutter, unexplained structure) the points
 Fc, Fp = maps["CAD merged (C1)"], maps["point map"]
 maps["fused (C1 + points)"] = np.where(Fc < 0.10, Fc, np.minimum(Fp, np.maximum(Fc, 0.10))).astype(np.float32)
+# CV initial CAD refined by the points (cvcad), and fused with the points minus the transient ones
+if not a.maps or "CV" in a.maps:
+    rcv = cvcad.build(stA, angA, scA, btA, tA, PA)
+    cv_arcs = [(q["c"][0], q["c"][1], q["r"], q["a0"], q["a1"]) for q in rcv["arcs"]]
+    maps["CV CAD"] = field_from_prims([q["p0"] + q["p1"] for q in rcv["lines"]], cv_arcs)
+    Fp2 = field_from_points(rcv["pts"][rcv["labels"] != "transient"])
+    Fc2 = maps["CV CAD"]
+    maps["CV fused (- transient)"] = np.where(Fc2 < 0.10, Fc2, np.minimum(Fp2, np.maximum(Fc2, 0.10))).astype(np.float32)
+    u_, c_ = np.unique(rcv["labels"], return_counts=True)
+    cv_size = f"{len(rcv['lines'])} lines + {len(rcv['arcs'])} arcs; point labels " + ", ".join(f"{k}: {100*v/len(rcv['labels']):.1f} %" for k, v in zip(u_, c_))
 if a.maps:
     keep = [m.strip() for m in a.maps.split(",")]; maps = {k_: v for k_, v in maps.items() if k_ in keep}
 size = {"true plan": None, "CAD whole map": f"{len(segs)} lines + {len(arcs)} arcs", "CAD merged (C1)": f"{len(merged)} lines + {len(arcs)} arcs",
         "point map": f"{len(ptsA)} points"}
+size["CV CAD"] = globals().get("cv_size")
 
 # ---- run B
 stB, angB, scB, btB = W.read_bin(a.bin)
