@@ -36,6 +36,37 @@ What none of them do (as far as found):
 - GAN or learned raster restoration (Daher et al., GAN-SLAM); and GPU loop search or batch refinement, measured here not
   to help ([../gpu_loop_search.md](../gpu_loop_search.md), [../gpu_batch_refine.md](../gpu_batch_refine.md)).
 
+## Added from an external survey (post-optimization map reconstruction; checked December 2026)
+
+| work | what it is | for us |
+|---|---|---|
+| **Occupancy-SLAM** (Wang, Zhao, Huang; T-RO 2025, [2502.06292](https://arxiv.org/abs/2502.06292)) | poses and a parameterized occupancy grid optimized **jointly**, 2-D laser | the closest joint pose-and-map work. It is dense: cells, not primitives. It is C2's nearest neighbour: we jointly estimate poses and a few verified walls and arcs. A baseline if its code is available. It also explains why our two-step re-matching failed ([../gpu_batch_refine.md](../gpu_batch_refine.md)) |
+| C-Blox (Millane et al., IROS 2018, [1710.07242](https://arxiv.org/abs/1710.07242)) | TSDF submaps on a pose graph, merged only when relative localization is certain | the same principle as C1's witnesses (merge only consistent copies), in 3-D dense mapping; cite |
+| Voxgraph (Reijgwart et al., RA-L 2020) | TSDF submaps aligned by correspondence-free SDF registration in the pose graph | submap-to-submap constraints from distance fields; our CAD distance field could give the same between submaps |
+| Virtual occupancy grid (Ho, Sodhi, Kaess, IROS 2018) | a global grid queried on demand over optimized submaps | what our viewer does with submap frames; nothing new for us |
+| TT-OGM (Davies et al., [2504.19654](https://arxiv.org/abs/2504.19654), submitted to RAS); MCN-SLAM (Katsumata et al., Advanced Robotics 2022, [2103.09071](https://arxiv.org/abs/2103.09071)) | GAN cleanup / completion of the occupancy grid (TT-OGM's group also wrote GAN-SLAM) | the raster family we rejected ([../cad_learned.md](../cad_learned.md)): no parameters, may invent walls, not checked by localization |
+| Iterative RANSAC + topology restoration (Gao et al., J. Building Eng. 2024) | lines from a registered cloud, then collinear gaps merged and corners snapped; non-Manhattan | offline. Its topology pass is what gap 8 (drawing structure) needs ([../cad_gaps.md](../cad_gaps.md)) |
+| Space partitioning (Fang, Lafarge et al., ISPRS J. 2021) | a polygonal cell complex; energy minimization selects the walls; closed room polygons | offline. A strong global consolidation for rooms (with Floorplan-SLAM's binary programme); a post-hoc baseline for C3 |
+
+Corrections to the survey:
+- Occupancy-SLAM's title says "Simultaneously", and it is T-RO 2025.
+- MCN-SLAM is 2021/2022 (Advanced Robotics), titled "Map completion from partial observation using the global
+  structure of multiple environmental maps".
+- TT-OGM is a preprint "submitted to RAS" (the published 2026 claim was not verified).
+- Floorplan-SLAM is a stereo-camera point-plane system, not lidar.
+- The HAL link given for Kakuma et al. could not be checked and looks like Fang et al.'s paper.
+- Several reference lists are attached to the wrong entries.
+
+What the survey leaves out:
+- curved walls;
+- checking the vector map against the scans (self-consistency);
+- using the vector map for localization or loop closure (Graph-Loc, ERPoT, S-Graphs, SoMaSLAM, "When to Trust the BIM");
+- degeneracy.
+
+Its pipeline view (compose submaps, then optimize jointly, then vectorize afterwards) has no slot for **an online vector
+map that is verified and used by SLAM**. That empty cell is ours. Q4 ([../quick_tests.md](../quick_tests.md)) shows why
+the post-hoc route is not enough: the raw vectorization loses 20–44 % of scans when used as a map.
+
 ## Candidate contributions, ranked by novelty × what we already have
 
 ### C1. Self-witnessed structure: the map checks itself (no prior)
