@@ -288,9 +288,50 @@ if a.compare:  # the maps from the same scans at the input and at the refined po
 with open(a.out, "w") as f:
     for t, (x_, y_, h) in zip(st, Xn):
         f.write(f"{t:.6f} {x_:.6f} {y_:.6f} 0 0 0 {math.sin(h/2):.9f} {math.cos(h/2):.9f}\n")
+def gt_report(T):
+    """Errors against the ground truth: absolute after a rigid fit (position and heading), relative over 1 m and 10 m of
+    path (drift, independent of the fit), path length against the truth, and the error along the path (for a chart)."""
+    tg, Gt = tum(a.gt); q = (tg >= st[0]) & (tg <= st[-1]); tq = tg[q]
+    E = np.c_[[np.interp(tq, st, T[:, k]) for k in range(3)]].T; G = np.c_[[np.interp(tq, tg, Gt[:, k]) for k in range(3)]].T
+    ma, mb = E[:, :2].mean(0), G[:, :2].mean(0); U, _, Vt = np.linalg.svd((E[:, :2] - ma).T @ (G[:, :2] - mb))
+    R = Vt.T @ np.diag([1, np.sign(np.linalg.det(Vt.T @ U.T))]) @ U.T
+    e = np.hypot(*((E[:, :2] - ma) @ R.T + mb - G[:, :2]).T)
+    dth = math.atan2(R[1, 0], R[0, 0]); eh = np.degrees(np.abs(wrap(E[:, 2] + dth - G[:, 2])))
+    eh = np.abs(eh - np.median(eh)) if len(eh) else eh                                         # heading: offset removed
+    # path distances on poses >= 10 cm apart (a jittery reference, e.g. OpenLORIS's, inflates its length otherwise)
+    keep = [0]
+    for i_ in range(1, len(G)):
+        if math.hypot(G[i_, 0] - G[keep[-1], 0], G[i_, 1] - G[keep[-1], 1]) >= 0.10:
+            keep.append(i_)
+    keep = np.array(keep); Gk, Ek = G[keep], E[keep]
+    dk = np.r_[0, np.cumsum(np.hypot(*np.diff(Gk[:, :2], axis=0).T))]
+    dist = np.interp(np.arange(len(G)), keep, dk)                                               # every pose's distance
+    def rpe(d):
+        j = np.searchsorted(dk, dk + d); ok_ = j < len(dk); i_, j_ = np.flatnonzero(ok_), j[ok_]
+        if not len(i_):
+            return None
+        re_ = compose(inv(Ek[i_]), Ek[j_]); rg = compose(inv(Gk[i_]), Gk[j_])
+        et = np.hypot(re_[:, 0] - rg[:, 0], re_[:, 1] - rg[:, 1]); er = np.degrees(np.abs(wrap(re_[:, 2] - rg[:, 2])))
+        return {"t_mean_cm": round(float(et.mean()) * 100, 2), "t_rmse_cm": round(float(np.sqrt(np.mean(et ** 2))) * 100, 2),
+                "t_pct": round(float(et.mean() / d) * 100, 2), "r_mean_deg": round(float(er.mean()), 3), "n": int(len(i_))}
+    k = np.linspace(0, len(e) - 1, min(400, len(e))).astype(int)
+    return {"ate_rmse_cm": round(float(np.sqrt(np.mean(e ** 2))) * 100, 2), "ate_mean_cm": round(float(e.mean()) * 100, 2),
+            "ate_median_cm": round(float(np.median(e)) * 100, 2), "ate_p95_cm": round(float(np.percentile(e, 95)) * 100, 2),
+            "ate_max_cm": round(float(e.max()) * 100, 2), "heading_rmse_deg": round(float(np.sqrt(np.mean(eh ** 2))), 3),
+            "rpe_1m": rpe(1.0), "rpe_10m": rpe(10.0),
+            "length_ratio": round(float(np.sum(np.hypot(*np.diff(Ek[:, :2], axis=0).T)) / max(dk[-1], 1e-9)), 4),
+            "path_m": round(float(dk[-1]), 1), "poses": int(len(e)),
+            "series": {"dist_m": np.round(dist[k], 2).tolist(), "err_cm": np.round(e[k] * 100, 2).tolist(),
+                       "t_s": np.round(tq[k] - tq[0], 2).tolist()}}
+
+report = None
+if a.gt:
+    progress("report", 0.0)
+    report = {"before": gt_report(X_in), "after": gt_report(Xn), "gt": a.gt}
 out = {"ate_input_cm": ate(X_in), "keyframes": K, "pairs": int(len(J)), "accepted": int(acc.sum()), "ate_before_cm": ate(X), "ate_after_cm": ate(Xn),
        "accepted_loop_err_cm_p50": None if loop_err is None else round(float(np.median(loop_err)) * 100, 1),
        "accepted_loops_wrong_gt_20cm": None if loop_err is None else int((loop_err > 0.2).sum()),
        "t_maps_s": round(t_maps, 1), "t_gpu_search_s": round(t_search, 1), "t_graph_s": round(t_graph, 1)}
 print(json.dumps(out))
+out["gt_report"] = report
 if a.json: json.dump(out, open(a.json, "w"))
