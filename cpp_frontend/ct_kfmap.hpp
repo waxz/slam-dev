@@ -140,7 +140,10 @@ struct KfRec {
   Pose pose;  // current estimate (front-end frame)
   std::vector<float> px, py;
   std::vector<float> na;  // free-side matching: each point's wall normal, toward the sensor (radians, keyframe frame)
-  std::vector<uint8_t> gh;  // --free-space: 1 a ghost (later beams see through it), else 0 (sized as px)
+  std::vector<uint8_t> gh;  // --free-space: 1 a ghost (later beams of its own submap see through it), else 0 (sized as px)
+  // the same judged on the overlapping submaps' grids too, at the current poses: for display only. Before a loop is
+  // closed the poses are off, other submaps' beams cross this one's real walls, and SLAM must keep them to match
+  std::vector<uint8_t> gx;
   double tratio;
   int submap;
   double ucum;  // accumulated relative-pose variance from the first keyframe up to this one (m^2)
@@ -379,6 +382,7 @@ class KeyframeMap {
     }
     kf_.push_back(std::move(k));
     kf_.back().gh.assign(kf_.back().px.size(), 0);
+    kf_.back().gx.assign(kf_.back().px.size(), 0);
     if (seg_break_) seg_kf_ = (int)kf_.size() - 1, seg_break_ = false;
     using clk = std::chrono::steady_clock;
     auto lap = [t = clk::now()](double& acc) mutable {
@@ -545,8 +549,8 @@ class KeyframeMap {
   void fs_apply(FsOut o, int closed) {
     std::set<int> changed;
     for (auto& [k, v] : o.gh) {
-      if (k >= (int)kf_.size() || kf_[k].gh.size() != v.size()) continue;
-      if (kf_[k].gh != v) kf_[k].gh = std::move(v), changed.insert(kf_[k].submap);
+      if (k >= (int)kf_.size() || kf_[k].gx.size() != v.size()) continue;
+      if (kf_[k].gx != v) kf_[k].gx = std::move(v), changed.insert(kf_[k].submap);
     }
     for (int sm : changed)
       if (sm < closed && sm < ev_closed_) ev_submap(sm);
@@ -618,8 +622,9 @@ class KeyframeMap {
           if (g != fs_[others[q]].end()) hits += g->second & 0xffff, misses += g->second >> 16;
         }
         const uint8_t v = fs_ghost(hits, misses) ? 1 : 0;
-        changed |= K.gh[j] != v;
-        K.gh[j] = v;
+        std::vector<uint8_t>& F = cross ? K.gx : K.gh;  // the cross judgement is the display's (see KfRec::gx)
+        changed |= F[j] != v;
+        F[j] = v;
       }
     }
     return changed;
@@ -632,7 +637,7 @@ class KeyframeMap {
       if (fs_classify(sm, true)) fs_dirty_.insert(sm);
       const int o = starts_[sm], end = sm + 1 < (int)starts_.size() ? starts_[sm + 1] : (int)kf_.size();
       for (int k = o; k < end; ++k)
-        for (uint8_t g : kf_[k].gh) st_.fs_ghosts += g;
+        for (size_t j = 0; j < kf_[k].gh.size(); ++j) st_.fs_ghosts += kf_[k].gh[j] | kf_[k].gx[j];
     }
   }
 
@@ -2170,6 +2175,10 @@ class KeyframeMap {
  public:
   void finish() {
     if (job_.valid()) apply(job_.get());
+    if (kp_.async && kp_.graph && !kf_.empty() && (int)kf_.size() - 1 - last_launch_ >= kp_.lc_every) {
+      launch((int)kf_.size() - 1);  // the keyframes that came due while the last job ran: searched before the end
+      apply(job_.get());
+    }
     if (kp_.graph && std::any_of(gedges_.begin(), gedges_.end(), [](const GEdge& e) { return e.loop; })) {
       Snap sn = snapshot();
       optimise(3 * kp_.gn_iters, sn.P, gedges_, st_);
@@ -2643,15 +2652,17 @@ class KeyframeMap {
     const Pose io = inv(kf_[o].pose);
     std::string out;
     char b[64];
-    std::snprintf(b, sizeof(b), "{\"e\":\"sm\",\"id\":%d,\"o\":%d,\"pts\":[", sm, o);
-    out = b;
+    char bo[160];  // with its origin's pose now: a viewer can place it before the next pose list arrives
+    std::snprintf(bo, sizeof(bo), "{\"e\":\"sm\",\"id\":%d,\"o\":%d,\"op\":[%.3f,%.3f,%.5f],\"pts\":[", sm, o,
+                  kf_[o].pose.x, kf_[o].pose.y, kf_[o].pose.t);
+    out = bo;
     bool first = true;
     for (int k = o; k < end; ++k) {
       const Pose T = comp(io, kf_[k].pose);
       const double c = std::cos(T.t), s2 = std::sin(T.t);
       const KfRec& R = kf_[k];
       for (size_t j = 0; j < R.px.size(); j += 6) {
-        if (j < R.gh.size() && R.gh[j]) continue;  // --free-space: a ghost
+        if ((j < R.gh.size() && R.gh[j]) || (j < R.gx.size() && R.gx[j])) continue;  // --free-space: a ghost
         std::snprintf(b, sizeof(b), "%s%d,%d", first ? "" : ",", (int)std::lround(100 * (T.x + c * R.px[j] - s2 * R.py[j])),
                       (int)std::lround(100 * (T.y + s2 * R.px[j] + c * R.py[j])));
         out += b;

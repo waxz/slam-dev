@@ -278,6 +278,8 @@ function onEvent(e) {
       if (old) gl.deleteBuffer(old.buf.b);
       for (let i = 2; i < f.length; i += 3) { if (f[i] < S.zlo || S.sm.size === 0) S.zlo = Math.min(S.zlo, f[i]); if (f[i] > S.zhi) S.zhi = f[i]; }
       S.sm.set(e.id, { buf: pointBuf(f), pts: f }); S.sizeDirty = true;
+      // a new submap may arrive before the next pose list: its origin pose comes with it
+      if (e.op && !S.poses[e.id] && (S.pd || 3) === 3) S.poses[e.id] = e.op;
       break;
     }
     case "poses": { S.sizeDirty = true;
