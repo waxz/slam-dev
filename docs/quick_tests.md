@@ -105,10 +105,73 @@ The hub's round wall (radius 4 m, four arcs between doorways) at the **true** po
 arc test alone (mit-csail's round room: no arc). Global, normal-guided voting plus verification across gaps is needed.
 Accumulation also means arcs appear only once a submap has seen enough, which fits C1's per-submap extraction.
 
+## Q4: is the extracted CAD map usable as a map? (localization and loop closure on another run)
+
+Extracting lines and arcs is only the first step: a map has to work for localization and loop closure, on scans it was
+not built from. The setup:
+
+- **Maps,** all from run A (our SLAM's trajectory) and in A's frame:
+  - the true plan (upper bound);
+  - the CAD map extracted from the whole map (today's `walls.py`);
+  - the CAD map merged per stretch (C1);
+  - the point map (occupied 2 cm cells).
+- **Test run:** a different run B. In simulation, a new seed, slower speed, 3 % dropouts and 1 % outliers. For
+  OpenLORIS, cafe1-2 against cafe1-1's map; both ground truths share a frame.
+- **Tests on B:**
+  - relocalization without a prior: 50 random scans, brute force on the GPU, success within 30 cm and 3°;
+  - loop closure: the predicted pose off by about 1 m and 8°, a ±2.5 m / ±15° window, success within 15 cm and 2°;
+  - tracking the whole run with its odometry: Gauss–Newton against the map with the odometry prediction as a prior
+    (5 cm, 1°); "lost" when fewer than 30 % of points fit. Errors are taken in A's frame against B's truth.
+
+| world | map | reloc. (no prior) | loop closure | tracking median / p95 | lost |
+|---|---|---|---|---|---|
+| rooms | true plan | 98 % | — | 2.8 / 4.8 cm | 0 % |
+| | CAD whole map | 100 % | 92 % | 2.8 / 4.9 cm | 0 % |
+| | CAD merged (C1) | 100 % | 92 % | 2.8 / 4.7 cm | 0 % |
+| | point map | 100 % | 92 % | 2.3 / 4.9 cm | 0 % |
+| office_ring | true plan | 32 % | 76 % | 3.2 / 10.9 cm | 0 % |
+| | **CAD whole map** | 22 % | 58 % | **257 / 2131 cm** | **19.6 %** |
+| | **CAD merged (C1)** | 20 % | 58 % | **4.4 / 9.8 cm** | 0 % |
+| | point map | 30 % | 76 % | 5.4 / 17.0 cm | 0 % |
+| hub | true plan | 12 % | 66 % | 2.9 / 7.4 cm | 0 % |
+| | **CAD whole map** | 10 % | 66 % | **1041 / 1638 cm** | **44.2 %** |
+| | **CAD merged (C1)** | 2 % | 64 % | **4.0 / 14.8 cm** | 0 % |
+| | point map | 14 % | 70 % | 5.6 / 17.4 cm | 0 % |
+
+(Tracking from relocalization on B's first scan where that succeeded, otherwise from the truth.)
+
+**Real data: OpenLORIS, cafe1-1's map localizing cafe1-2** (a cluttered café: tables, chairs, people; no true plan):
+
+| map | reloc. (no prior) | loop closure | tracking median / p95 | lost | inliers |
+|---|---|---|---|---|---|
+| CAD whole map (56 lines, 2 arcs) | 82 % | 90 % | 5.2 / 33.3 cm | 14.8 % | 51 % |
+| CAD merged (C1) (80 lines, 2 arcs) | **92 %** | 90 % | **5.1** / 31.2 cm | 12.3 % | 55 % |
+| point map (394 k points) | 82 % | 92 % | 6.1 / **25.3** cm | **0 %** | 80 % |
+
+- **The raw extraction is not a map.** Against today's whole-map CAD, tracking is lost (20–44 % of scans) and drifts by
+  metres on hub and office_ring: misplaced and duplicated walls pull the scans the wrong way.
+- **The verified (merged) CAD map is.** It tracks a different run better than the point map (median 4.0–4.4 against
+  5.4–5.6 cm, p95 9.8–14.8 against 17.0–17.4 cm) and close to the true plan. It is also tens of primitives against half
+  a million points.
+- **A wall map needs the odometry along its weak direction.** Without the prior, tracking failed even on the true plan
+  in office_ring: walls cannot fix a position along a corridor, and the point map survived only on clutter and door
+  frames. A CAD localizer therefore needs degeneracy-aware fusion, the same as the front end (`--degen-remap`).
+- **Real clutter is the CAD map's limit.** In the café, half of each scan hits furniture and people that the CAD map
+  (rightly) leaves out. Tracking keeps a better median (5.1 against 6.1 cm) and relocalizes more often (92 against
+  82 %), but 12 % of scans fall below the 30 % inlier test and coast on odometry, and the p95 is worse (31 against
+  25 cm). The fused design answers this, and so does an inlier test relative to the structural share of a scan.
+- **Loop closure is the CAD map's weak side:** 58–64 % against 70–76 % for the point map in the repetitive worlds.
+  Without clutter, identical offices look alike. Relocalization without any prior fails everywhere in those worlds
+  (2–32 %, all maps; four-fold symmetry and repeated rooms). Loop closure should therefore keep the point map, or
+  points and primitives together (the fused design), and use the CAD map for verification and refinement.
+
 ## What changes in the plan
 
 - **C1: extraction per submap, then merge.** Q1 shows this, not a better whole-map extractor, is the way to clean the map.
 - **G1 and G2 look reachable.** office_ring meets G1 already. Hub needs C2, and the C2 stand-in meets G2's 20 % on hub
   and office_ring.
+- **Verification against real scans is part of every milestone.** M3 and M4 now also require that the CAD map
+  localizes a different run (no lost scans; median at most the point map's) and closes loops at least as well as the
+  point map when fused with it (Q4).
 - **Arcs are a real capability gap.** The "why others cannot" argument now rests on measurements (Q3), not citation
   only.

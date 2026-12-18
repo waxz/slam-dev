@@ -86,6 +86,14 @@ are in this file.
   submap pair in ≥ 80 %.
 - Real data (mit-csail, OpenLORIS): the consistency map is shown in the viewer; the walls flagged as disagreeing are
   checked by eye (figure).
+- **Used as a map (Q4 protocol, `scripts/bench/q4_localize_on_map.py`):** a different run localized against the merged
+  CAD map, with the odometry as a prior.
+  - No lost scans; tracking median ≤ the point map's on every sim (Q4: 4.0–4.4 against 5.4–5.6 cm).
+  - On OpenLORIS (cafe1-1's map, cafe1-2's scans): no worse than the point map by more than 20 %.
+  - The raw extraction is reported alongside, as the failure it is (Q4: 20–44 % lost).
+  - Quick test on OpenLORIS (Q4): merged CAD median 5.1 cm (point map 6.1), but 12 % lost in the café's clutter. The
+    real-data criterion therefore applies to the **fused** map (points plus verified primitives), or to CAD with an
+    inlier test relative to the scan's structural share.
 
 **G1: go / pivot.** If spurious walls do not fall below 10 %, or detection precision stays below 0.8, the
 self-consistency claim is weak. Pivot to C3 + C4 (benchmark and analysis paper) and keep C1 as a tool.
@@ -105,6 +113,9 @@ self-consistency claim is weak. Pivot to C3 + C4 (benchmark and analysis paper) 
 - Runtime: SLAM time ≤ +20 %; still real time at 10× on mit-csail.
 - Ablations run: landmarks off, arcs off, witnesses off (raw extraction as landmarks; expected to hurt, as the GPU loops
   did).
+- **Map use (Q4 protocol):** the final CAD map localizes a different run as in M3, now from the improved trajectory.
+- **Loop closure** with the fused map (points and verified primitives) ≥ the point map's success, at the same windows
+  (Q4: point map 70–76 %, CAD alone 58–64 % in the repetitive worlds). The CAD map alone is not required to close loops.
 
 **G2: go / reduce.** If trajectory error does not improve, the paper claims C1 + C3 (a verified CAD map and its
 consistency map) without "structure improves SLAM".
