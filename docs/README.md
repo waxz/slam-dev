@@ -14,6 +14,7 @@
 | [cad_optimizers.md](cad_optimizers.md) | evaluation: least squares vs evolution per segment, dynamic-programming segmentation, thousands of GPU worlds (measured) |
 | [cad_learned.md](cad_learned.md) | evaluation: a learned (mixture-of-experts) CAD restorer vs the geometric extractor; Daher et al.'s SLAM-to-CAD GAN |
 | [cad_fusion.md](cad_fusion.md) | **design (v2)**: per-submap extraction, witnesses, verified primitives, the fused map for matching, landmarks, drawing |
+| [cad_vs_points.md](cad_vs_points.md) | **CAD map vs point map on seven real runs**: figures, sizes (770–9,700× smaller), labels, DXF / SVG |
 | [cad_gaps.md](cad_gaps.md) | **the gap to a working CAD map**: measured state, the fused map (best tracking, loop closure ≈ point map), ten gaps, the shortest path |
 | [quick_tests.md](quick_tests.md) | Q1–Q3 before the long work: self-witnessing cleans walls, wall landmarks cut error 22–28 %, why arcs need the map (and why others cannot) |
 | [plan_cad_paper.md](plan_cad_paper.md) | **the plan (v2)**: track A (working system, ≈ 20 days), B (paper claims), C (product); milestones with map-use checks, gates, risks |

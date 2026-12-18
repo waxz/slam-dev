@@ -1,0 +1,114 @@
+[
+ {
+  "name": "openloris-cafe1-1",
+  "points": 1572998,
+  "points_MB": 12.58,
+  "walls": 124,
+  "wall_length_m": 170.1,
+  "cad_kB": 1.98,
+  "labels_pct": {
+   "other": 20.9,
+   "structure": 65.0,
+   "clutter": 3.3,
+   "transient": 10.7
+  },
+  "snapped_ends": 164,
+  "cad_cv_s": 2.84
+ },
+ {
+  "name": "openloris-cafe1-2",
+  "points": 2535221,
+  "points_MB": 20.28,
+  "walls": 131,
+  "wall_length_m": 164.1,
+  "cad_kB": 2.1,
+  "labels_pct": {
+   "other": 20.2,
+   "structure": 68.7,
+   "clutter": 2.1,
+   "transient": 9.0
+  },
+  "snapped_ends": 185,
+  "cad_cv_s": 5.18
+ },
+ {
+  "name": "mit-csail",
+  "points": 688894,
+  "points_MB": 5.51,
+  "walls": 447,
+  "wall_length_m": 762.5,
+  "cad_kB": 7.15,
+  "labels_pct": {
+   "other": 10.9,
+   "structure": 72.6,
+   "clutter": 8.9,
+   "transient": 7.6
+  },
+  "snapped_ends": 586,
+  "cad_cv_s": 1.16
+ },
+ {
+  "name": "intel",
+  "points": 2367334,
+  "points_MB": 18.94,
+  "walls": 399,
+  "wall_length_m": 665.5,
+  "cad_kB": 6.38,
+  "labels_pct": {
+   "other": 14.3,
+   "structure": 80.1,
+   "clutter": 1.1,
+   "transient": 4.5
+  },
+  "snapped_ends": 534,
+  "cad_cv_s": 3.85
+ },
+ {
+  "name": "aces",
+  "points": 1270210,
+  "points_MB": 10.16,
+  "walls": 341,
+  "wall_length_m": 702.5,
+  "cad_kB": 5.46,
+  "labels_pct": {
+   "other": 16.2,
+   "structure": 73.6,
+   "clutter": 2.1,
+   "transient": 8.1
+  },
+  "snapped_ends": 318,
+  "cad_cv_s": 1.89
+ },
+ {
+  "name": "mit-killian",
+  "points": 3034592,
+  "points_MB": 24.28,
+  "walls": 1331,
+  "wall_length_m": 3475.4,
+  "cad_kB": 21.3,
+  "labels_pct": {
+   "other": 11.6,
+   "structure": 80.6,
+   "clutter": 0.5,
+   "transient": 7.4
+  },
+  "snapped_ends": 1001,
+  "cad_cv_s": 6.2
+ },
+ {
+  "name": "fr079",
+  "points": 1726449,
+  "points_MB": 13.81,
+  "walls": 384,
+  "wall_length_m": 584.1,
+  "cad_kB": 6.14,
+  "labels_pct": {
+   "other": 15.3,
+   "structure": 64.8,
+   "clutter": 12.3,
+   "transient": 7.6
+  },
+  "snapped_ends": 543,
+  "cad_cv_s": 2.88
+ }
+]
