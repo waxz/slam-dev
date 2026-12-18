@@ -261,7 +261,7 @@ class Viewer:
         return out
 
     # ---- walls (scripts/walls.py) on a finished run --------------------------------------------------------------
-    def walls(self, rid: str, snap: bool = False) -> dict:
+    def walls(self, rid: str, snap: bool = False, mode: str = "field") -> dict:
         if not NAME_RE.match(rid) or not (self.runs_dir / rid / "meta.json").exists():
             raise ValueError("no such run")
         run = self.runs_dir / rid
@@ -275,12 +275,17 @@ class Viewer:
             cmd += ["--env", ds["env"], "--gt", ds["gt"]]
         if snap:
             cmd.append("--snap")
+        if mode not in ("field", "lines"):
+            raise ValueError("mode: field (lines and arcs) or lines")
+        cmd += ["--mode", mode]
         r = subprocess.run(cmd, capture_output=True, text=True, timeout=600)
         if r.returncode != 0:
             raise RuntimeError("walls.py: " + (r.stderr or r.stdout)[-300:])
         out = json.loads((run / "walls" / "walls.json").read_text())
         if ds.get("env"):
-            out["true_walls"] = json.loads(Path(ds["env"]).read_text()).get("walls", [])
+            env = json.loads(Path(ds["env"]).read_text())
+            out["true_walls"] = env.get("walls", [])
+            out["true_arcs"] = env.get("arcs", [])
         return out
 
     def status(self, rid):

@@ -6,6 +6,7 @@
 Environment (sim_envs/*.json):
     {"name": "...", "walls": [[x0, y0, x1, y1], ...],      # structure: the ground truth for wall extraction
      "obstacles": [[x0, y0, x1, y1], ...],                 # clutter (boxes, columns): seen, not structure
+     "arcs": [[cx, cy, r, a0_deg, a1_deg], ...],            # curved walls: counter-clockwise from a0 to a1 (structure)
      "route": [[x, y], ...], "laps": 1}                     # waypoints the robot drives through, in order
 Configuration (all optional; DEFAULTS below):
     lidar:  fov_deg, beams, range, sigma (m), rate_hz, sweep (fraction of the scan period the sweep takes),
@@ -81,6 +82,32 @@ def raycast(poses: np.ndarray, angles: np.ndarray, segs: np.ndarray, max_r: floa
     return np.where(r > max_r, np.inf, r)
 
 
+def raycast_arcs(poses: np.ndarray, angles: np.ndarray, arcs: np.ndarray, max_r: float) -> np.ndarray:
+    """Range of each beam to the nearest arc (circle pieces, counter-clockwise from a0 to a1 degrees); inf if none."""
+    if not len(arcs):
+        return np.full(len(poses), np.inf)
+    th = poses[:, 2] + angles
+    dx, dy = np.cos(th)[:, None], np.sin(th)[:, None]
+    cx, cy, r = arcs[:, 0][None], arcs[:, 1][None], arcs[:, 2][None]
+    a0, a1 = np.radians(arcs[:, 3])[None], np.radians(arcs[:, 4])[None]
+    ox, oy = poses[:, 0:1] - cx, poses[:, 1:2] - cy
+    b = dx * ox + dy * oy
+    c = ox * ox + oy * oy - r * r
+    disc = b * b - c
+    best = np.full(disc.shape, np.inf)
+    with np.errstate(invalid="ignore"):
+        sq = np.sqrt(np.where(disc >= 0, disc, np.nan))
+    for t in (-b - sq, -b + sq):
+        px, py = ox + t * dx, oy + t * dy
+        ang = np.mod(np.arctan2(py, px) - a0, 2 * np.pi)
+        span = np.mod(a1 - a0, 2 * np.pi)
+        span = np.where(span == 0, 2 * np.pi, span)
+        ok = (t > 1e-6) & (ang <= span) & np.isfinite(t)
+        best = np.where(ok & (t < best), t, best)
+    rr = best.min(1)
+    return np.where(rr > max_r, np.inf, rr)
+
+
 def drive(route: np.ndarray, laps: int, speed: float, wmax: float, h0: float | None):
     """True trajectory at DT: turn in place towards the next waypoint, then drive at speed while steering onto it."""
     pts = np.concatenate([route] + [route[1:]] * (laps - 1)) if laps > 1 else route
@@ -140,6 +167,7 @@ def simulate(env: dict, cfg: dict) -> dict:
     walls = np.array(env.get("walls", []), float).reshape(-1, 4)
     obst = np.array(env.get("obstacles", []), float).reshape(-1, 4)
     segs = np.concatenate([walls, obst])
+    arcs = np.array(env.get("arcs", []), float).reshape(-1, 5)
     laps = int(cfg["laps"] or env.get("laps", 1))
     T = drive(np.array(env["route"], float), laps, R["speed"], math.radians(R["turn_rate_deg"]), R["start_heading_deg"])
     period = 1.0 / L["rate_hz"]
@@ -151,7 +179,7 @@ def simulate(env: dict, cfg: dict) -> dict:
     scans = np.empty((len(stamps), nb), np.float32)
     for i, t0 in enumerate(stamps):
         P = interp_pose(T, t0 + beam_time)  # the robot moves during the sweep
-        r = raycast(P, angles, segs, L["range"])
+        r = np.minimum(raycast(P, angles, segs, L["range"]), raycast_arcs(P, angles, arcs, L["range"]))
         hit = np.isfinite(r)
         r[hit] += rng.normal(0, L["sigma"], hit.sum())
         if L["outlier"] > 0:
@@ -176,7 +204,7 @@ def simulate(env: dict, cfg: dict) -> dict:
     gt = interp_pose(T, stamps)
     return {"stamps": stamps, "angles": angles, "beam_time": beam_time, "scans": scans, "odom": od, "gt": gt,
             "period": period, "path_m": float(np.sum(np.hypot(np.diff(T[:, 1]), np.diff(T[:, 2])))),
-            "duration_s": float(T[-1, 0]), "walls": walls, "obstacles": obst}
+            "duration_s": float(T[-1, 0]), "walls": walls, "obstacles": obst, "arcs": arcs}
 
 
 def odom_relative(od: np.ndarray) -> np.ndarray:  # as cpp_frontend/run_cpp.py: the front end starts at zero
@@ -202,7 +230,8 @@ def write(out: Path, env: dict, cfg: dict, r: dict):
     (out / "env.json").write_text(json.dumps(env, indent=1))
     (out / "config.json").write_text(json.dumps(cfg, indent=1))
     meta = {"env": env.get("name"), "scans": n, "beams": nb, "path_m": round(r["path_m"], 2),
-            "duration_s": round(r["duration_s"], 2), "walls": len(r["walls"]), "obstacles": len(r["obstacles"])}
+            "duration_s": round(r["duration_s"], 2), "walls": len(r["walls"]), "obstacles": len(r["obstacles"]),
+            "arcs": len(r["arcs"])}
     (out / "meta.json").write_text(json.dumps(meta, indent=1))
     return meta
 

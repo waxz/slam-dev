@@ -74,7 +74,33 @@ def corridor():
             "walls": walls, "obstacles": [], "route": route, "laps": 1}
 
 
+def hub():
+    """Four corridors meeting at a round hub (as in the aces log), a square ring around them: straight walls and arcs."""
+    S, c, R, h = 40.0, 2.4, 4.0, 1.2  # outer square, corridor width, hub radius, half corridor width
+    walls = poly([(0, 0), (S, 0), (S, S), (0, S)])
+    m = S / 2
+    # the four blocks between the ring and the cross corridors, cut by the hub's circle near the centre
+    dx = math.sqrt(R * R - h * h)  # where a corridor wall meets the hub circle
+    for sx in (-1, 1):
+        for sy in (-1, 1):
+            xa, xb = sorted((m + sx * h, m + sx * (m - c)))
+            ya, yb = sorted((m + sy * h, m + sy * (m - c)))
+            # outer sides of the block (towards the ring) and its corridor sides up to the hub
+            xr = m + sx * (m - c)
+            yr = m + sy * (m - c)
+            walls += [[xr, m + sy * h, xr, yr], [m + sx * h, yr, xr, yr]]
+            walls += [[m + sx * h, m + sy * dx, m + sx * h, yr], [m + sx * dx, m + sy * h, xr, m + sy * h]]
+    # the hub: four arcs between the corridor mouths
+    a = math.degrees(math.atan2(h, dx))
+    arcs = [[m, m, R, a, 90 - a], [m, m, R, 90 + a, 180 - a], [m, m, R, 180 + a, 270 - a], [m, m, R, 270 + a, 360 - a]]
+    obstacles = box(6, 6, 1.0, 1.0) + box(33, 30, 0.8, 1.6)
+    route = [[h, h], [S - h, h], [S - h, S - h], [h, S - h], [h, h], [h, m], [S - h, m], [S - h, S - h], [m, S - h],
+             [m, h], [S - h, h], [S - h, m], [m - 2.5, m], [m, m - 2.5], [m + 2.5, m], [m, m + 2.5], [m - 2.5, m], [h, m]]
+    return {"name": "hub", "about": "corridors meeting at a round hub inside a square ring (40 x 40 m), as in aces",
+            "walls": walls, "arcs": arcs, "obstacles": obstacles, "route": route, "laps": 1}
+
+
 if __name__ == "__main__":
-    for env in (rooms(), office_ring(), corridor()):
+    for env in (rooms(), office_ring(), corridor(), hub()):
         (HERE / f"{env['name']}.json").write_text(json.dumps(env, indent=1))
-        print(env["name"], len(env["walls"]), "walls", len(env["obstacles"]), "obstacle segments")
+        print(env["name"], len(env["walls"]), "walls", len(env.get("arcs", [])), "arcs", len(env["obstacles"]), "obstacle segments")
