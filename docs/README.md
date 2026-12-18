@@ -8,6 +8,7 @@
 | [openloris.md](openloris.md) | OpenLORIS-Scene: download, conversion (`scripts/openloris_reader.py`), the ground truth's frame, results |
 | [options.md](options.md) | every `ct_frontend` option, with its measured effect |
 | [findings-2026-12.md](findings-2026-12.md) | what was investigated and measured in December 2026 (front end, loop closure, free space, real time) |
+| [gpu_batch_refine.md](gpu_batch_refine.md) | evaluation: GPU batch re-matching of an exported map and trajectory (measured: does not help; what would) |
 | [cad_gpu_matching.md](cad_gpu_matching.md) | evaluation: scan matching against the CAD map's distance field on the GPU (tracking, batches, global localization; measured) |
 | [cad_optimizers.md](cad_optimizers.md) | evaluation: least squares vs evolution per segment, dynamic-programming segmentation, thousands of GPU worlds (measured) |
 | [cad_learned.md](cad_learned.md) | evaluation: a learned (mixture-of-experts) CAD restorer vs the geometric extractor; Daher et al.'s SLAM-to-CAD GAN |
