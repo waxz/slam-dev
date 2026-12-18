@@ -121,11 +121,22 @@ if not a.maps or "CV" in a.maps:
     maps["CV fused (- transient)"] = np.where(Fc2 < 0.10, Fc2, np.minimum(Fp2, np.maximum(Fc2, 0.10))).astype(np.float32)
     u_, c_ = np.unique(rcv["labels"], return_counts=True)
     cv_size = f"{len(rcv['lines'])} lines + {len(rcv['arcs'])} arcs; point labels " + ", ".join(f"{k}: {100*v/len(rcv['labels']):.1f} %" for k, v in zip(u_, c_))
+if not a.maps or "C++" in a.maps:  # the C++ cad_cv (OpenCV): walls + point labels
+    import subprocess
+    pre = "/tmp/q4_cpp_A"
+    subprocess.run(["/mnt/disk-1/dev/slam-dev/cpp_frontend/build/cad_cv", a.map_bin, a.map_traj, pre], check=True, capture_output=True)
+    Jc = json.load(open(pre + ".json"))
+    maps["C++ CAD"] = field_from_prims([w["p0"] + w["p1"] for w in Jc["walls"]], [])
+    Pc = np.fromfile(pre + ".pts", np.float32).reshape(-1, 2).astype(float); Lc = np.fromfile(pre + ".labels", np.uint8)
+    Fp3 = field_from_points(Pc[Lc != 3]); Fc3 = maps["C++ CAD"]
+    maps["C++ fused (- transient)"] = np.where(Fc3 < 0.10, Fc3, np.minimum(Fp3, np.maximum(Fc3, 0.10))).astype(np.float32)
+    cpp_size = f"{Jc['n_walls']} walls, {Jc['length_m']} m; labels " + ", ".join(f"{k}: {100*v/max(1,sum(Jc['labels'].values())):.1f} %" for k, v in Jc["labels"].items())
 if a.maps:
     keep = [m.strip() for m in a.maps.split(",")]; maps = {k_: v for k_, v in maps.items() if k_ in keep}
 size = {"true plan": None, "CAD whole map": f"{len(segs)} lines + {len(arcs)} arcs", "CAD merged (C1)": f"{len(merged)} lines + {len(arcs)} arcs",
         "point map": f"{len(ptsA)} points"}
 size["CV CAD"] = globals().get("cv_size")
+size["C++ CAD"] = globals().get("cpp_size")
 
 # ---- run B
 stB, angB, scB, btB = W.read_bin(a.bin)

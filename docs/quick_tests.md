@@ -315,6 +315,64 @@ Labels: structure 59 %, transient 18 %, clutter 9 %, other 14 %.
   extraction (P2's verification across gaps).
 - **Runtime** is 6–24 s per run in numpy (dense ray casting plus Hough). Per submap this would be under a second.
 
+## Q10: the same pipeline in C++ with OpenCV (`cpp_frontend/cad_cv.cc`)
+
+`cad_cv <scans.bin> <trajectory.tum> <out> [--png]` (OpenCV 4.10, built when found). It writes:
+- `<out>.json`: walls, label counts, timings;
+- `<out>.labels`: one byte per point (0 other, 1 structure, 2 clutter, 3 transient);
+- `<out>.pts`, and with `--png`, `<out>.png`.
+
+How it works:
+- Dense free-space ray casting with OpenMP. Free space stops **25 cm before each beam's own hit**, so grazing beams and
+  the pose error no longer "see through" wall faces.
+- Transient = seen through at least 3× as often as hit, and at least 5 times.
+- Islands: `connectedComponentsWithStats` plus `minAreaRect`.
+- Initial walls: `HoughLinesP`; gaps up to 0.5 m bridged, segments ≥ 0.5 m.
+- Overlapping detections clustered; each refitted with `fitLine` (Huber) on its usable points, and split at doors.
+- A final merge of collinear walls.
+
+Sims (`scripts/bench/q10_cad_cv_sim.py`; SLAM poses):
+
+| world | today (field): precision / coverage / spurious | Python CV (Q9) | **C++ cad_cv** | transient | time |
+|---|---|---|---|---|---|
+| rooms | 76.0 / 88.5 / 0 % | 86.1 / 91.0 / 0 % | 79.8 / **94.5** / 0.4 % | 0.6 % | 1.3 s |
+| office_ring | 86.3 / 77.1 / 12.5 % | 88.7 / 79.9 / 10.6 % | **93.2 / 95.2 / 5.9 %** | 1.6 % | 2.8 s |
+| hub | 62.8 / 73.4 / 37.2 % | 69.4 / 65.9 / 30.6 % | 63.3 / 67.2 / 36.7 % | 2.3 % | 3.2 s |
+| corridor | 83.4 / 88.3 / 16.6 % | 90.9 / 86.4 / 9.1 % | 84.4 / 88.4 / 15.6 % | 2.0 % | 1.0 s |
+
+- The margin fixes the transient label: 0.6–2.3 % in the people-free sims (Python: 3–18 %).
+- office_ring: coverage 77 → 95 %, and spurious walls halved.
+- rooms: highest coverage. Clutter is removed less than in Python (19.8 % on clutter): with the margin, fewer boxes are
+  fully enclosed by free space.
+- hub stays limited by the trajectory's residual warp (C2's job).
+- Runtime: 1–3 s per whole run, against 6–24 s in Python.
+
+**Real: OpenLORIS (cafe1-1's walls localizing cafe1-2, Q4):**
+
+| map | reloc. | loop closure | tracking median / p95 | lost | ATE |
+|---|---|---|---|---|---|
+| point map | 82 % | 90 % | 6.1 / 25.3 cm | 0 % | 9.4 cm |
+| Python CV CAD alone | 56 % | 78 % | 5.3 / 20.3 cm | 20.5 % | 9.6 cm |
+| **C++ CAD alone** (140 walls, 211 m) | 82 % | **92 %** | 5.6 / **20.3** cm | **0.3 %** | **8.1 cm** |
+| C++ fused, transient points left out | 84 % | 90 % | 6.0 / 24.3 cm | 0 % | 9.5 cm |
+
+Café labels: structure 67 %, transient 11 % (people), clutter 3 %, other 19 %.
+
+**The CAD map alone now works as a map on real data.** It loses almost no scans (Python: 20 %), and it has the best p95
+and ATE of all maps tried. Fusing it with the points no longer helps here: the café's other points (furniture) add
+noise.
+
+**Real: mit-csail.**
+- 420 walls, 805 m (median 1.29 m; 101 walls over 2 m, 433 m); labels: structure 71 %, clutter 9 %, transient 8 %.
+- 0.8 s for the whole run.
+- The extra length against Python (485 m) comes from both faces of thick walls (seen from both sides, more than 5 cm
+  apart) and from furniture edges.
+
+**Next:**
+- Pair parallel faces into one wall with a thickness.
+- Arcs in C++ (`HoughCircles` or the normal-guided vote, with verification across gaps).
+- A library entry point per submap, so the SLAM back end can call it (plan A3).
+
 ## What changes in the plan
 
 - **C1: extraction per submap, then merge.** Q1 shows this, not a better whole-map extractor, is the way to clean the map.
