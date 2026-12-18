@@ -105,3 +105,28 @@ self-consistency):
    rooms precision 76 → 95 %.
 6. **Front-end fused residuals (P1 of this design)**: last. The corridor's along-axis gap is handled by the odometry now
    (`--degen-remap`), and a wall cannot see along itself either.
+
+## Real data and the GPU (mit-csail, December 2026)
+
+"Extract walls" on mit-csail looked as if it found a few lines. It found 257 segments, 410 m, along nearly every wall,
+but the viewer drew them in near-black, the tone of the map points; only the red ones (thicker than 8 cm) stood out.
+Now violet, with a key.
+
+What is really missing on real data:
+
+- **Arcs.** On sparse real scans the ridge of a curved wall breaks into chains of 0.2–0.7 m. Each is checked alone and
+  none reaches the arc test's 30° / 1 m, so `complete_circles` never starts. Global evidence is needed.
+  - A GPU circle Hough prototype (`scripts/bench/gpu_circle_hough.py`): each ridge point votes for the centres along
+    its normal, 280 radii, 0.7 s.
+  - It finds the round room's wall, but also false circles in the clutter.
+  - With the checks tightened (normal towards the centre, a contiguous arc of 1.5 m) the clutter circles go, but so
+    does the true wall. Its support is scattered: about 20° runs at five places, so the wall is seen only in parts.
+  - Verification, not voting, is the hard part. Gather the support of a circle across gaps, and accept several runs
+    when together they explain the wall and nothing else does.
+- **Short pieces.** The median segment is 0.8 m. Merging collinear pieces to a fixed point changes little (257 →
+  248): they are real short pieces (clutter, jambs, furniture) and gaps where the wall was not seen. Classify them
+  (structure / clutter) rather than merge them.
+
+**Is a GPU needed?** Not for speed. The whole extraction is 3.2 s on the CPU for this map (about 0.1 s per submap), and
+the Hough vote (13 M votes) also fits in numpy. A GPU helps only for global voting at many scales, or for the learned
+classifier later. The gaps are algorithmic: arc verification across gaps, and structure against clutter.
