@@ -373,6 +373,50 @@ noise.
 - Arcs in C++ (`HoughCircles` or the normal-guided vote, with verification across gaps).
 - A library entry point per submap, so the SLAM back end can call it (plan A3).
 
+## Q11: arcs, gap merging, endpoint snapping, final refinement on the points (cad_cv)
+
+What was added to `cpp_frontend/cad_cv.cc`:
+
+- **Arcs (found before lines, so lines do not chop them into chords).**
+  - A normal-guided circle vote; normals come from the Hessian of the blurred hit image.
+  - Each candidate is refitted to the points (algebraic fit, then geometric Huber).
+  - Each run along the circle must be long enough (0.5 m) and curved enough to tell (sagitta ≥ 5 cm). One line and a
+    corner (two lines) must each fit it clearly worse.
+  - Duplicates (support already used) are dropped.
+  - Before the corner test, office_ring had 10 false circles and hub 30; after it, 2 and 2.
+- **Short pieces merged across gaps that are not free** (occlusions); a free gap is a door and stays open.
+- **Final refinement on the point cloud:** every wall and arc refitted robustly to the nearby structure points, with
+  extents taken from the points.
+- **Endpoint snapping** to the intersection with another wall's line within 0.35 m (L corners, T junctions).
+- **Thick-wall pairing** (two faces → one centreline with a thickness) was tried and is **off** (`--thick`). The laser
+  sees faces: on the café, localization against centrelines was worse (fused p95 24 → 33 cm).
+
+Sims (SLAM poses):
+
+| world | precision / coverage / spurious | arcs | wall ends meeting another wall (plan) | time |
+|---|---|---|---|---|
+| rooms | 80.0 / 93.1 / 0.1 % | 0 (none true) | 66 % (64 %) | 8 s |
+| office_ring | 92.0 / 93.7 / 7.2 % | 2 false | 31 % (43 %) | 11 s |
+| hub | 60.6 / 63.0 / 39.4 % | 4 true arcs of one circle: centre 0.84 cm, radius **0.08 cm**; plus one false circle | 50 % (80 %) | 16 s |
+| corridor | 84.6 / 87.0 / 15.4 % | 0 | 89 % (100 %) | 4 s |
+
+The arc vote dominates the time (Hough and arcs: 3–12 s per whole run). Per submap it is much smaller.
+
+**Real:**
+- **mit-csail.** The round room's wall is found: radius 5.75 m, 72°, 7.2 m long, rms 2.3 cm. Two more arcs follow
+  curved boundaries (a lower-left room, and a rounded corner, r 0.87 m); they cannot be checked without a plan. 420
+  walls, 715 m; 512 ends snapped; 4.9 s.
+- **OpenLORIS (cafe1-1's walls localizing cafe1-2):** CAD alone gives relocalization 80 %, **loop closure 94 % (the best
+  of all maps)**, tracking 5.5 / 20.6 cm, 1.2 % lost, ATE 8.3 cm. Fused with the points it is worse here (6.3 / 25.6 cm):
+  the café's unexplained furniture points add noise.
+
+**Open:**
+- Hub's precision is limited by the trajectory (C2).
+- Wall ends in office_ring and hub connect less often than in the plan: corners where one wall is missing cannot snap.
+- The arc vote should be faster (a coarser accumulator, or votes only from pixels the lines do not explain).
+- Fusion needs a better rule than "everything else from the points" (for example: only clutter and structure points,
+  not "other").
+
 ## What changes in the plan
 
 - **C1: extraction per submap, then merge.** Q1 shows this, not a better whole-map extractor, is the way to clean the map.

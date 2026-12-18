@@ -12,6 +12,16 @@
 //    gaps up to 0.5 m bridged, segments >= 0.5 m.
 // 4. Refinement: overlapping detections clustered (angle 4 deg, offset 10 cm, overlap); per cluster the usable points in
 //    a 10 cm band, cv::fitLine with the Huber loss, endpoints from the inliers' extent, split at gaps > 0.5 m (doors).
+// 5. Arcs first (before lines, so lines do not cut them into chords): a normal-guided circle vote (normals across walls
+//    from the Hessian of the blurred hit image), each candidate refitted to the points (Kasa, then geometric Gauss-Newton
+//    with Huber weights), runs along the circle with gaps up to 0.3 m, each run kept only if long enough (0.5 m), curved
+//    enough to tell (sagitta >= 5 cm), fitted clearly worse by one line (x2) and by a corner (two lines, x1.5); duplicates
+//    (support already used) dropped; total >= 1.5 m. Their pixels are removed before HoughLinesP.
+// 6. After the line clustering: collinear walls merged (overlap or touch); short pieces merged across gaps that are not
+//    free (occlusions; a free gap is a door and stays open); `--thick` pairs parallel faces (off by default: the laser
+//    sees faces, and localization was worse with centrelines); a final refinement of every wall and arc on the point
+//    cloud (robust fit, extents from the points); endpoints snapped to the intersection with another wall's line within
+//    0.35 m (L corners, T junctions).
 // Output: <out>.json (walls, label counts, timings), <out>.labels (uint8 per point: 0 other, 1 structure, 2 clutter,
 // 3 transient), <out>.pts (float32 x, y per point), <out>.png with --png.
 #include <opencv2/core.hpp>
@@ -32,7 +42,8 @@
 
 namespace {
 struct Pose { double x, y, t; };
-struct Seg { cv::Point2d n; double rho, u0, u1, rms = 0, thick = 0; int support = 0; };
+struct Seg { cv::Point2d n; double rho, u0, u1, rms = 0, thick = 0, half = 0; int support = 0, faces = 1; };  // half: faces at rho +- half
+struct Arc { cv::Point2d c; double r = 0, rms = 0; std::vector<std::pair<double, double>> runs; int support = 0; };  // runs: radians
 
 double wrap(double a) { return std::atan2(std::sin(a), std::cos(a)); }
 
@@ -78,7 +89,7 @@ int main(int argc, char** argv) {
     return 2;
   }
   double RES = 0.05, RMAX = 15, MARGIN = 0.25, ISL_AREA = 2.5;
-  bool png = false;
+  bool png = false, THICK = false;
   for (int a = 4; a < argc; ++a) {
     std::string s = argv[a];
     if (s == "--res") RES = std::atof(argv[++a]);
@@ -86,6 +97,7 @@ int main(int argc, char** argv) {
     else if (s == "--free-margin") MARGIN = std::atof(argv[++a]);
     else if (s == "--island-area") ISL_AREA = std::atof(argv[++a]);
     else if (s == "--png") png = true;
+    else if (s == "--thick") THICK = true;
   }
   auto T0 = std::chrono::steady_clock::now();
   auto secs = [&]() { return std::chrono::duration<double>(std::chrono::steady_clock::now() - T0).count(); };
@@ -183,6 +195,195 @@ int main(int argc, char** argv) {
     cv::dilate(F, nearF, cv::getStructuringElement(cv::MORPH_ELLIPSE, cv::Size(2 * r + 1, 2 * r + 1)));
   }
   cv::Mat cand = HIT & ~TRANS & ~ISL & nearF;
+  // usable points for fitting: not transient, not clutter; a grid index for band queries
+  std::vector<int> usable;
+  for (size_t k = 0; k < pts.size(); ++k)
+    if (label[k] == 0) usable.push_back(int(k));
+  std::vector<std::vector<int>> grid(size_t(NX) * NY);
+  for (int k : usable) grid[size_t(cy(pts[k].y)) * NX + cx(pts[k].x)].push_back(k);
+
+  // ---- ARCS first (so lines do not chop them into chords): normal-guided circle vote on the candidate pixels.
+  // Normals across walls from the Hessian of the blurred hit image; each pixel votes for centres c = p +- r n.
+  std::vector<Arc> arcs;
+  {
+    cv::Mat Hf, Hxx, Hyy, Hxy;
+    cv::Mat hf;
+    hit.convertTo(hf, CV_32F);
+    cv::GaussianBlur(hf, Hf, cv::Size(0, 0), 1.5);
+    cv::Sobel(Hf, Hxx, CV_32F, 2, 0, 5), cv::Sobel(Hf, Hyy, CV_32F, 0, 2, 5), cv::Sobel(Hf, Hxy, CV_32F, 1, 1, 5);
+    std::vector<cv::Point> px;
+    std::vector<cv::Point2d> pn;
+    for (int y = 1; y < NY - 1; ++y)
+      for (int x = 1; x < NX - 1; ++x) {
+        if (!cand.at<uchar>(y, x)) continue;
+        const double a = Hxx.at<float>(y, x), c = Hyy.at<float>(y, x), b = Hxy.at<float>(y, x);
+        const double l1 = 0.5 * (a + c) - std::sqrt(0.25 * (a - c) * (a - c) + b * b);  // most negative: across
+        cv::Point2d v(b, l1 - a);
+        if (std::hypot(v.x, v.y) < 1e-9) v = {l1 - c, b};
+        const double vn = std::hypot(v.x, v.y);
+        if (vn < 1e-9) continue;
+        px.push_back({x, y}), pn.push_back(v / vn);
+      }
+    struct Cand { double votes, x, y, r; };
+    std::vector<Cand> cands;
+    cv::Mat acc(NY, NX, CV_32F);
+    for (double r = 0.8; r <= 15.0; r += 2 * RES) {
+      acc.setTo(0);
+      const double rp = r / RES;
+      for (size_t i = 0; i < px.size(); ++i)
+        for (int sgn : {1, -1}) {
+          const int X = int(std::lround(px[i].x + sgn * rp * pn[i].x)), Y = int(std::lround(px[i].y + sgn * rp * pn[i].y));
+          if (X >= 0 && Y >= 0 && X < NX && Y < NY) acc.at<float>(Y, X) += 1;
+        }
+      cv::Mat sm;
+      cv::boxFilter(acc, sm, -1, cv::Size(7, 7), cv::Point(-1, -1), false);  // 35 cm: normals are noisy at large radii
+      for (int k = 0; k < 3; ++k) {
+        double mx;
+        cv::Point at;
+        cv::minMaxLoc(sm, nullptr, &mx, nullptr, &at);
+        if (mx < 30) break;
+        cands.push_back({mx, lx + (at.x + 0.5) * RES, ly + (at.y + 0.5) * RES, r});
+        cv::circle(sm, at, 10, cv::Scalar(0), -1);
+      }
+    }
+    std::sort(cands.begin(), cands.end(), [](const Cand& a, const Cand& b) { return a.votes > b.votes; });
+    // verification: refit to the points; support in runs across gaps; normals radial; clearly better than a line
+    std::vector<char> used_px(px.size(), 0);
+    for (const Cand& cd : cands) {
+      if (arcs.size() >= 30) break;
+      bool dup = false;
+      for (const Arc& a : arcs) dup |= std::hypot(a.c.x - cd.x, a.c.y - cd.y) < 0.5 && std::fabs(a.r - cd.r) < 0.5;
+      if (dup) continue;
+      cv::Point2d c(cd.x, cd.y);
+      double r = cd.r;
+      std::vector<cv::Point2d> Q;
+      for (int it = 0; it < 4; ++it) {
+        const double band = it == 0 ? 0.15 : 0.05;
+        Q.clear();
+        const int x0 = std::max(0, cx(c.x - r - band)), x1 = std::min(NX - 1, cx(c.x + r + band));
+        const int y0 = std::max(0, cy(c.y - r - band)), y1 = std::min(NY - 1, cy(c.y + r + band));
+        for (int y = y0; y <= y1; ++y)
+          for (int x = x0; x <= x1; ++x) {
+            const double gx = lx + (x + 0.5) * RES - c.x, gy = ly + (y + 0.5) * RES - c.y;
+            if (std::fabs(std::hypot(gx, gy) - r) > band + RES) continue;
+            for (int k : grid[size_t(y) * NX + x])
+              if (std::fabs(std::hypot(pts[k].x - c.x, pts[k].y - c.y) - r) < band) Q.push_back(pts[k]);
+          }
+        if (Q.size() < 30) break;
+        // algebraic (Kasa) fit, then geometric Gauss-Newton with Huber weights
+        cv::Mat A(int(Q.size()), 3, CV_64F), bb(int(Q.size()), 1, CV_64F), sol;
+        for (int i = 0; i < int(Q.size()); ++i)
+          A.at<double>(i, 0) = 2 * Q[i].x, A.at<double>(i, 1) = 2 * Q[i].y, A.at<double>(i, 2) = 1, bb.at<double>(i) = Q[i].x * Q[i].x + Q[i].y * Q[i].y;
+        if (it == 0 && cv::solve(A, bb, sol, cv::DECOMP_SVD)) {
+          c = {sol.at<double>(0), sol.at<double>(1)};
+          r = std::sqrt(std::max(sol.at<double>(2) + c.x * c.x + c.y * c.y, 1e-9));
+        }
+        for (int g = 0; g < 5; ++g) {
+          cv::Matx33d H = cv::Matx33d::zeros();
+          cv::Vec3d gv(0, 0, 0);
+          for (auto& q : Q) {
+            const double dx = q.x - c.x, dy = q.y - c.y, d = std::hypot(dx, dy) + 1e-12, e = d - r;
+            const double w = std::fabs(e) < 0.02 ? 1.0 : 0.02 / std::fabs(e);
+            const cv::Vec3d J(-dx / d, -dy / d, -1);
+            H += w * J * J.t(), gv += w * e * J;
+          }
+          const cv::Vec3d st = -(H.inv(cv::DECOMP_SVD) * gv);
+          c.x += st[0], c.y += st[1], r += st[2];
+        }
+      }
+      if (Q.size() < 30 || r < 0.8 || r > 15) continue;
+      // support with radial normals only (clutter crossing the circle is not a curved wall)
+      std::vector<double> ang_s;
+      std::vector<size_t> sup_px;
+      double ss = 0;
+      int nshared = 0;
+      for (size_t i = 0; i < px.size(); ++i) {
+        const double gx = lx + (px[i].x + 0.5) * RES - c.x, gy = ly + (px[i].y + 0.5) * RES - c.y, d = std::hypot(gx, gy);
+        if (std::fabs(d - r) > 0.05) continue;
+        if (std::fabs((gx * pn[i].x + gy * pn[i].y) / d) < 0.95) continue;
+        sup_px.push_back(i), nshared += used_px[i];
+      }
+      if (sup_px.size() < 30 || nshared > 0.5 * sup_px.size()) continue;  // a duplicate of an accepted arc
+      std::vector<std::pair<double, size_t>> as;
+      for (size_t i : sup_px) as.push_back({std::atan2(ly + (px[i].y + 0.5) * RES - c.y, lx + (px[i].x + 0.5) * RES - c.x), i});
+      std::sort(as.begin(), as.end());
+      for (auto& q : as) ang_s.push_back(q.first);
+      for (auto& q : Q) { const double e = std::hypot(q.x - c.x, q.y - c.y) - r; ss += e * e; }
+      const double arms = std::sqrt(ss / Q.size());
+      if (ang_s.size() < 30) continue;
+      // runs along the circle (gaps up to 0.3 m of arc); each run validated on its own: long enough, curved enough
+      // to be seen (sagitta >= 5 cm), and fitted clearly worse by one straight line than by the circle
+      Arc arc;
+      arc.c = c, arc.r = r, arc.rms = arms, arc.support = int(Q.size());
+      const double gap = 0.3 / r;
+      std::vector<std::pair<size_t, size_t>> runs_ix;
+      size_t s0 = 0;
+      for (size_t k = 1; k <= as.size(); ++k)
+        if (k == as.size() || as[k].first - as[k - 1].first > gap) runs_ix.push_back({s0, k - 1}), s0 = k;
+      double total = 0;
+      std::vector<size_t> acc_px;
+      for (auto& ri : runs_ix) {
+        const double a0 = as[ri.first].first, a1 = as[ri.second].first, span = a1 - a0, len = span * r;
+        if (len < 0.5 || ri.second - ri.first + 1 < 10) continue;
+        if (r * (1 - std::cos(0.5 * span)) < 0.05) continue;                       // too flat to tell from a line
+        std::vector<cv::Point2f> L;
+        double ass = 0;
+        for (size_t k = ri.first; k <= ri.second; ++k) {
+          const size_t i = as[k].second;
+          const cv::Point2d g(lx + (px[i].x + 0.5) * RES, ly + (px[i].y + 0.5) * RES);
+          L.push_back(cv::Point2f(float(g.x), float(g.y)));
+          const double e = std::hypot(g.x - c.x, g.y - c.y) - r;
+          ass += e * e;
+        }
+        cv::Vec4f fl;
+        cv::fitLine(L, fl, cv::DIST_L2, 0, 0.01, 0.01);
+        double lss = 0;
+        for (auto& q : L) { const double e = (q.x - fl[2]) * fl[1] - (q.y - fl[3]) * fl[0]; lss += e * e; }
+        const double arc_rms = std::max(std::sqrt(ass / L.size()), 0.01);
+        if (std::sqrt(lss / L.size()) < 2.0 * arc_rms) continue;
+        {  // a corner (two lines meeting) must not explain it as well: split at the point farthest from the chord
+          const cv::Point2f A = L.front(), B = L.back();
+          const cv::Point2f ch = B - A;
+          const double chn = std::hypot(ch.x, ch.y) + 1e-9;
+          size_t kb = 0;
+          double db = -1;
+          for (size_t k = 0; k < L.size(); ++k) {
+            const double d = std::fabs((L[k].x - A.x) * ch.y - (L[k].y - A.y) * ch.x) / chn;
+            if (d > db) db = d, kb = k;
+          }
+          if (kb < 5 || kb + 5 > L.size()) { /* the bend at an end: not a corner */ }
+          else {
+            double css = 0;
+            for (int h = 0; h < 2; ++h) {
+              std::vector<cv::Point2f> Hh(L.begin() + (h ? kb : 0), h ? L.end() : L.begin() + kb + 1);
+              cv::Vec4f f2;
+              cv::fitLine(Hh, f2, cv::DIST_L2, 0, 0.01, 0.01);
+              for (auto& q : Hh) { const double e = (q.x - f2[2]) * f2[1] - (q.y - f2[3]) * f2[0]; css += e * e; }
+            }
+            if (std::sqrt(css / (L.size() + 1)) < 1.5 * arc_rms) continue;  // a corner, not a curve
+          }
+        }
+        arc.runs.push_back({a0, a1}), total += len;
+        for (size_t k = ri.first; k <= ri.second; ++k) acc_px.push_back(as[k].second);
+      }
+      if (total < 1.5) continue;
+      for (size_t i : acc_px) used_px[i] = 1;
+      arcs.push_back(arc);
+    }
+    // the arcs' pixels are not offered to the line detector
+    for (const Arc& a : arcs)
+      for (size_t i = 0; i < px.size(); ++i) {
+        const double gx = lx + (px[i].x + 0.5) * RES - a.c.x, gy = ly + (px[i].y + 0.5) * RES - a.c.y;
+        if (std::fabs(std::hypot(gx, gy) - a.r) > 0.08) continue;
+        double an = std::atan2(gy, gx);
+        for (auto& rn : a.runs) {
+          double aa = an;
+          if (aa < rn.first) aa += 2 * CV_PI;
+          if (aa >= rn.first - 0.05 && aa <= rn.second + 0.05) cand.at<uchar>(px[i].y, px[i].x) = 0;
+        }
+      }
+  }
+  const double t_arcs = secs();
   std::vector<cv::Vec4i> hl;
   cv::theRNG().state = 12345;
   cv::HoughLinesP(cand, hl, 1, CV_PI / 360, 15, 0.5 / RES, 0.5 / RES);
@@ -217,12 +418,6 @@ int main(int argc, char** argv) {
       if (a0 > det[i].u1 + 0.3 || a1 < det[i].u0 - 0.3) continue;
       par[fnd(int(i))] = fnd(int(j));
     }
-  // usable points for fitting: not transient, not clutter; a grid index for band queries
-  std::vector<int> usable;
-  for (size_t k = 0; k < pts.size(); ++k)
-    if (label[k] == 0) usable.push_back(int(k));
-  std::vector<std::vector<int>> grid(size_t(NX) * NY);
-  for (int k : usable) grid[size_t(cy(pts[k].y)) * NX + cx(pts[k].x)].push_back(k);
   // ---- refine each cluster with the points
   std::vector<Seg> walls;
   std::vector<std::vector<int>> members(det.size());
@@ -318,6 +513,175 @@ int main(int argc, char** argv) {
         break;
       }
   }
+  auto freeAt = [&](cv::Point2d p) {
+    const int ix = cx(p.x), iy = cy(p.y);
+    return ix >= 0 && iy >= 0 && ix < NX && iy < NY && F.at<uchar>(iy, ix) != 0;
+  };
+  auto dirOf = [](const Seg& w) { return cv::Point2d(-w.n.y, w.n.x); };
+  auto ptOf = [&](const Seg& w, double u) { return w.n * w.rho + dirOf(w) * u; };
+  // ---- short pieces merged across a gap that is NOT free (an occlusion); a free gap is a door and stays open
+  int n_gap_merged = 0;
+  for (bool changed = true; changed;) {
+    changed = false;
+    std::sort(walls.begin(), walls.end(), [](const Seg& a, const Seg& b) { return a.u1 - a.u0 > b.u1 - b.u0; });
+    for (size_t i = 0; i < walls.size() && !changed; ++i)
+      for (size_t j = i + 1; j < walls.size(); ++j) {
+        Seg &A = walls[i], &B = walls[j];
+        if (std::fabs(A.n.dot(B.n)) < std::cos(3 * CV_PI / 180)) continue;
+        const cv::Point2d dA = dirOf(A), b0 = ptOf(B, B.u0), b1 = ptOf(B, B.u1);
+        if (std::max(std::fabs(A.n.dot(b0) - A.rho), std::fabs(A.n.dot(b1) - A.rho)) > 0.05) continue;
+        const double v0 = std::min(dA.dot(b0), dA.dot(b1)), v1 = std::max(dA.dot(b0), dA.dot(b1));
+        const double g0 = v0 > A.u1 ? A.u1 : v1, g1 = v0 > A.u1 ? v0 : A.u0;  // the gap between them
+        const double gap = g1 - g0;
+        if (gap <= 0 || gap > 1.0) continue;
+        int nf = 0, ns = 0;
+        for (double u = g0; u <= g1; u += RES, ++ns) nf += freeAt(ptOf(A, u));
+        if (ns && double(nf) / ns > 0.3) continue;  // seen through: a door
+        A.u0 = std::min(A.u0, v0), A.u1 = std::max(A.u1, v1), A.support += B.support;
+        walls.erase(walls.begin() + j);
+        changed = true, ++n_gap_merged;
+        break;
+      }
+  }
+  // ---- thick walls: two parallel faces 6-50 cm apart, overlapping, with no free space between them -> one wall at
+  // the midline with that thickness (a wall seen from both sides)
+  int n_thick = 0;
+  for (bool changed = THICK; changed;) {  // off by default: the laser sees faces, and localization needs them
+    changed = false;
+    double best = 1e9;
+    size_t bi = 0, bj = 0;
+    for (size_t i = 0; i < walls.size(); ++i)
+      for (size_t j = i + 1; j < walls.size(); ++j) {
+        const Seg &A = walls[i], &B = walls[j];
+        if (A.faces > 1 || B.faces > 1) continue;
+        const double c = A.n.dot(B.n);
+        if (std::fabs(c) < std::cos(3 * CV_PI / 180)) continue;
+        const cv::Point2d dA = dirOf(A), b0 = ptOf(B, B.u0), b1 = ptOf(B, B.u1);
+        const double off = 0.5 * ((A.n.dot(b0) - A.rho) + (A.n.dot(b1) - A.rho));
+        if (std::fabs(off) < 0.06 || std::fabs(off) > 0.50) continue;
+        const double v0 = std::min(dA.dot(b0), dA.dot(b1)), v1 = std::max(dA.dot(b0), dA.dot(b1));
+        const double ov = std::min(A.u1, v1) - std::max(A.u0, v0);
+        if (ov < 0.5 * std::min(A.u1 - A.u0, v1 - v0)) continue;
+        int nf = 0, ns = 0;  // the midline must be solid (not seen through)
+        for (double u = std::max(A.u0, v0); u <= std::min(A.u1, v1); u += RES, ++ns) nf += freeAt(ptOf(A, u) + A.n * (0.5 * off));
+        if (!ns || double(nf) / ns > 0.1) continue;
+        if (std::fabs(off) < best) best = std::fabs(off), bi = i, bj = j;
+      }
+    if (best < 1e9) {
+      Seg &A = walls[bi], &B = walls[bj];
+      const cv::Point2d dA = dirOf(A), b0 = ptOf(B, B.u0), b1 = ptOf(B, B.u1);
+      const double off = 0.5 * ((A.n.dot(b0) - A.rho) + (A.n.dot(b1) - A.rho));
+      A.rho += 0.5 * off;
+      A.u0 = std::min({A.u0, dA.dot(b0), dA.dot(b1)}), A.u1 = std::max({A.u1, dA.dot(b0), dA.dot(b1)});
+      A.thick = std::fabs(off) + 0.5 * (A.thick + B.thick), A.faces = 2, A.half = 0.5 * std::fabs(off), A.support += B.support;
+      walls.erase(walls.begin() + bj);
+      changed = true, ++n_thick;
+    }
+  }
+  // ---- final refinement with the point cloud (after merging; before snapping): every wall and arc refitted to the
+  // structure-candidate points near it (robust), extents from the points
+  for (Seg& w : walls) {
+    std::vector<cv::Point2f> Q;
+    const cv::Point2d d = dirOf(w), A = ptOf(w, w.u0 - 0.1), B = ptOf(w, w.u1 + 0.1);
+    const int x0 = std::max(0, cx(std::min(A.x, B.x)) - 2), x1 = std::min(NX - 1, cx(std::max(A.x, B.x)) + 2);
+    const int y0 = std::max(0, cy(std::min(A.y, B.y)) - 2), y1 = std::min(NY - 1, cy(std::max(A.y, B.y)) + 2);
+    for (int y = y0; y <= y1; ++y)
+      for (int x = x0; x <= x1; ++x)
+        for (int k : grid[size_t(y) * NX + x]) {
+          const double u = d.dot(pts[k]);
+          if (u >= w.u0 - 0.1 && u <= w.u1 + 0.1 && std::fabs(w.n.dot(pts[k]) - w.rho) < 0.05)
+            Q.push_back(cv::Point2f(float(pts[k].x), float(pts[k].y)));
+        }
+    if (Q.size() < 10) continue;
+    cv::Vec4f fl;
+    cv::fitLine(Q, fl, cv::DIST_HUBER, 0, 0.01, 0.01);
+    cv::Point2d nd(fl[0], fl[1]);
+    if (nd.dot(d) < 0) nd = -nd;
+    w.n = {nd.y, -nd.x}, w.rho = w.n.dot(cv::Point2d(fl[2], fl[3]));
+    std::vector<double> uu, rr;
+    for (auto& q : Q) uu.push_back(nd.dot(cv::Point2d(q))), rr.push_back(w.n.dot(cv::Point2d(q)) - w.rho);
+    std::sort(uu.begin(), uu.end());
+    w.u0 = uu[size_t(0.005 * (uu.size() - 1))], w.u1 = uu[size_t(0.995 * (uu.size() - 1))];
+    double ss = 0;
+    for (double r : rr) ss += r * r;
+    w.rms = std::sqrt(ss / rr.size()), w.support = int(Q.size());
+    std::sort(rr.begin(), rr.end());
+    w.thick = rr[size_t(0.95 * (rr.size() - 1))] - rr[size_t(0.05 * (rr.size() - 1))];
+  }
+  for (Arc& a : arcs) {
+    for (int pass = 0; pass < 2; ++pass) {
+      std::vector<cv::Point2d> Q;
+      std::vector<double> qa;
+      const int x0 = std::max(0, cx(a.c.x - a.r) - 2), x1 = std::min(NX - 1, cx(a.c.x + a.r) + 2);
+      const int y0 = std::max(0, cy(a.c.y - a.r) - 2), y1 = std::min(NY - 1, cy(a.c.y + a.r) + 2);
+      for (int y = y0; y <= y1; ++y)
+        for (int x = x0; x <= x1; ++x)
+          for (int k : grid[size_t(y) * NX + x]) {
+            if (std::fabs(std::hypot(pts[k].x - a.c.x, pts[k].y - a.c.y) - a.r) > 0.05) continue;
+            const double an = std::atan2(pts[k].y - a.c.y, pts[k].x - a.c.x);
+            for (auto& rn : a.runs) {
+              double aa = an;
+              if (aa < rn.first - 0.05) aa += 2 * CV_PI;
+              if (aa >= rn.first - 0.05 && aa <= rn.second + 0.05) { Q.push_back(pts[k]), qa.push_back(aa); break; }
+            }
+          }
+      if (Q.size() < 30) break;
+      for (int g = 0; g < 6; ++g) {  // geometric fit, Huber
+        cv::Matx33d H = cv::Matx33d::zeros();
+        cv::Vec3d gv(0, 0, 0);
+        for (auto& q : Q) {
+          const double dx = q.x - a.c.x, dy = q.y - a.c.y, dd = std::hypot(dx, dy) + 1e-12, e = dd - a.r;
+          const double wgt = std::fabs(e) < 0.02 ? 1.0 : 0.02 / std::fabs(e);
+          const cv::Vec3d J(-dx / dd, -dy / dd, -1);
+          H += wgt * J * J.t(), gv += wgt * e * J;
+        }
+        const cv::Vec3d st = -(H.inv(cv::DECOMP_SVD) * gv);
+        a.c.x += st[0], a.c.y += st[1], a.r += st[2];
+      }
+      double ss = 0;
+      for (auto& q : Q) { const double e = std::hypot(q.x - a.c.x, q.y - a.c.y) - a.r; ss += e * e; }
+      a.rms = std::sqrt(ss / Q.size()), a.support = int(Q.size());
+      if (pass == 1) {  // the runs' extents from the points
+        for (auto& rn : a.runs) {
+          double lo_ = 1e9, hi_ = -1e9;
+          for (double an : qa) {
+            double aa = an;
+            if (aa < rn.first - 0.05) aa += 2 * CV_PI;
+            if (aa >= rn.first - 0.05 && aa <= rn.second + 0.05) lo_ = std::min(lo_, aa), hi_ = std::max(hi_, aa);
+          }
+          if (lo_ < hi_) rn = {lo_, hi_};
+        }
+      }
+    }
+  }
+  // ---- endpoint snapping: an end within 0.35 m of another wall's line (at > 20 deg), near that wall's extent, moves to
+  // the intersection (L corners, T junctions)
+  int n_snap = 0;
+  for (size_t i = 0; i < walls.size(); ++i)
+    for (int end = 0; end < 2; ++end) {
+      Seg& A = walls[i];
+      const cv::Point2d e = ptOf(A, end ? A.u1 : A.u0), dA = dirOf(A);
+      double bestd = 0.35, bestu = 0;
+      bool found = false;
+      for (size_t j = 0; j < walls.size(); ++j) {
+        if (j == i) continue;
+        const Seg& B = walls[j];
+        const double cs = std::fabs(A.n.dot(B.n));
+        if (cs > std::cos(20 * CV_PI / 180)) continue;  // nearly parallel: no corner
+        // intersection of A's line with B's line: along A, u such that B.n . (A.n rho_A + dA u) = rho_B
+        const double den = B.n.dot(dA);
+        if (std::fabs(den) < 1e-9) continue;
+        const double u = (B.rho - B.n.dot(A.n * A.rho)) / den;
+        const cv::Point2d X = ptOf(A, u);
+        const double d = std::hypot(X.x - e.x, X.y - e.y);
+        const double ub = dirOf(B).dot(X);
+        if (d < bestd && ub > B.u0 - 0.35 && ub < B.u1 + 0.35) bestd = d, bestu = u, found = true;
+      }
+      if (found) {
+        if (end) A.u1 = std::max(bestu, A.u0 + 0.05); else A.u0 = std::min(bestu, A.u1 - 0.05);
+        ++n_snap;
+      }
+    }
   const double t_fit = secs();
   if (std::getenv("CAD_CV_DEBUG")) std::fprintf(stderr, "clusters %d, failed (< 10 points) %d, points in bands %d, walls %zu\n", n_clusters, n_fail0, n_q_total, walls.size());
   // ---- structure labels: within 5 cm of a wall
@@ -333,6 +697,17 @@ int main(int argc, char** argv) {
           if (label[k] == 0 && u >= w.u0 - 0.05 && u <= w.u1 + 0.05 && std::fabs(w.n.dot(pts[k]) - w.rho) < 0.05) label[k] = 1;
         }
   }
+  for (const Arc& a : arcs) {
+    const int x0 = std::max(0, cx(a.c.x - a.r) - 2), x1 = std::min(NX - 1, cx(a.c.x + a.r) + 2);
+    const int y0 = std::max(0, cy(a.c.y - a.r) - 2), y1 = std::min(NY - 1, cy(a.c.y + a.r) + 2);
+    for (int y = y0; y <= y1; ++y)
+      for (int x = x0; x <= x1; ++x)
+        for (int k : grid[size_t(y) * NX + x]) {
+          if (label[k] != 0 || std::fabs(std::hypot(pts[k].x - a.c.x, pts[k].y - a.c.y) - a.r) > 0.05) continue;
+          double an = std::atan2(pts[k].y - a.c.y, pts[k].x - a.c.x);
+          for (auto& rn : a.runs) { double aa = an; if (aa < rn.first) aa += 2 * CV_PI; if (aa >= rn.first && aa <= rn.second) label[k] = 1; }
+        }
+  }
   size_t cnt[4] = {0, 0, 0, 0};
   for (auto l : label) cnt[l]++;
   nstruct = cnt[1];
@@ -346,13 +721,24 @@ int main(int argc, char** argv) {
       auto& w = walls[i];
       cv::Point2d dir(-w.n.y, w.n.x), A = w.n * w.rho + dir * w.u0, B = w.n * w.rho + dir * w.u1;
       total += w.u1 - w.u0;
-      char b[400];
-      std::snprintf(b, sizeof b, "%s{\"p0\": [%.4f, %.4f], \"p1\": [%.4f, %.4f], \"len\": %.4f, \"angle\": %.6f, \"rms\": %.4f, \"thickness\": %.4f, \"support\": %d}",
-                    i ? ", " : "", A.x, A.y, B.x, B.y, w.u1 - w.u0, std::atan2(dir.y, dir.x), w.rms, w.thick, w.support);
+      char b[600];
+      std::snprintf(b, sizeof b, "%s{\"p0\": [%.4f, %.4f], \"p1\": [%.4f, %.4f], \"len\": %.4f, \"angle\": %.6f, \"rms\": %.4f, \"thickness\": %.4f, \"support\": %d, \"faces\": %d, \"face_offset\": %.4f, \"normal\": [%.6f, %.6f]}",
+                    i ? ", " : "", A.x, A.y, B.x, B.y, w.u1 - w.u0, std::atan2(dir.y, dir.x), w.rms, w.thick, w.support, w.faces,
+                    w.half, w.n.x, w.n.y);
       f << b;
     }
+    f << "], \"arcs\": [";
+    int na = 0;
+    for (const Arc& a : arcs)
+      for (auto& rn : a.runs) {
+        char ab[300];
+        std::snprintf(ab, sizeof ab, "%s{\"c\": [%.4f, %.4f], \"r\": %.4f, \"a0\": %.3f, \"a1\": %.3f, \"len\": %.4f, \"rms\": %.4f, \"thickness\": %.4f, \"support\": %d}",
+                      na++ ? ", " : "", a.c.x, a.c.y, a.r, rn.first * 180 / CV_PI, rn.second * 180 / CV_PI, (rn.second - rn.first) * a.r, a.rms, 4 * a.rms, a.support);
+        f << ab;
+      }
+    f << "], \"circles\": " << arcs.size() << ", \"gap_merged\": " << n_gap_merged << ", \"thick_walls\": " << n_thick << ", \"snapped_ends\": " << n_snap << ", \"t_arcs_s\": " << t_arcs;
     char b[600];
-    std::snprintf(b, sizeof b, "], \"n_walls\": %zu, \"length_m\": %.2f, \"hough_detections\": %zu, \"points\": %zu, "
+    std::snprintf(b, sizeof b, ", \"n_walls\": %zu, \"length_m\": %.2f, \"hough_detections\": %zu, \"points\": %zu, "
                   "\"labels\": {\"other\": %zu, \"structure\": %zu, \"clutter\": %zu, \"transient\": %zu}, \"islands\": %d, "
                   "\"grid\": [%d, %d], \"res\": %.3f, \"t_images_s\": %.2f, \"t_hough_s\": %.2f, \"t_total_s\": %.2f}\n",
                   walls.size(), total, det.size(), pts.size(), cnt[0], cnt[1], cnt[2], cnt[3],
@@ -374,6 +760,10 @@ int main(int argc, char** argv) {
       cv::Point2d dir(-w.n.y, w.n.x), A = w.n * w.rho + dir * w.u0, B = w.n * w.rho + dir * w.u1;
       cv::line(img, {cx(A.x), cy(A.y)}, {cx(B.x), cy(B.y)}, cv::Scalar(237, 58, 124), 2);
     }
+    for (const Arc& a : arcs)
+      for (auto& rn : a.runs)
+        cv::ellipse(img, cv::Point(cx(a.c.x), cy(a.c.y)), cv::Size(int(a.r / RES), int(a.r / RES)), 0, rn.first * 180 / CV_PI,
+                    rn.second * 180 / CV_PI, cv::Scalar(74, 163, 22), 3);
     cv::flip(img, img, 0);
     cv::imwrite(out + ".png", img);
   }

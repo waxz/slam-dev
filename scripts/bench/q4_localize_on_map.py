@@ -126,7 +126,12 @@ if not a.maps or "C++" in a.maps:  # the C++ cad_cv (OpenCV): walls + point labe
     pre = "/tmp/q4_cpp_A"
     subprocess.run(["/mnt/disk-1/dev/slam-dev/cpp_frontend/build/cad_cv", a.map_bin, a.map_traj, pre], check=True, capture_output=True)
     Jc = json.load(open(pre + ".json"))
-    maps["C++ CAD"] = field_from_prims([w["p0"] + w["p1"] for w in Jc["walls"]], [])
+    faces = []  # the laser sees faces: a thick wall is matched by its two faces, not its centreline
+    for w in Jc["walls"]:
+        n_, h_ = np.array(w.get("normal", [0, 0])), w.get("face_offset", 0.0)
+        for sgn in ((1, -1) if w.get("faces", 1) == 2 else (0,)):
+            faces.append(list(np.array(w["p0"]) + sgn * h_ * n_) + list(np.array(w["p1"]) + sgn * h_ * n_))
+    maps["C++ CAD"] = field_from_prims(faces, [(q["c"][0], q["c"][1], q["r"], q["a0"], q["a1"]) for q in Jc.get("arcs", [])])
     Pc = np.fromfile(pre + ".pts", np.float32).reshape(-1, 2).astype(float); Lc = np.fromfile(pre + ".labels", np.uint8)
     Fp3 = field_from_points(Pc[Lc != 3]); Fc3 = maps["C++ CAD"]
     maps["C++ fused (- transient)"] = np.where(Fc3 < 0.10, Fc3, np.minimum(Fp3, np.maximum(Fc3, 0.10))).astype(np.float32)
