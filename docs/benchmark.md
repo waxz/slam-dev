@@ -46,12 +46,12 @@ Synchronous runs, the configuration above with `--odom-seed 0.1 --lc-bnb` (cm / 
 |---|---|---|---|---|---|
 | radius + overlap + place, Gauss-Newton | 1.49 / 0.26 | 3.50 / 0.32 | 2.76 / 0.32 | 2.81 / 0.37 | 4.31 / 0.46 |
 | Scan Context only (`--lc-detectors sc`) | 1.75 / 0.28 | 7.12 / 0.35 | 3.86 / 0.35 | 3.10 / 0.36 | 4.44 / 0.48 |
-| all four detectors | 1.51 / 0.25 | 3.50 / 0.32 | | 2.81 / 0.37 | 4.30 / 0.46 |
-| `--solver lm-pcg` | 1.50 / 0.26 | 3.51 / 0.32 | | 2.83 / 0.36 | 4.29 / 0.46 |
+| all four detectors | 1.51 / 0.25 | 3.50 / 0.32 | 2.75 / 0.32 | 2.81 / 0.37 | 4.30 / 0.46 |
+| `--solver lm-pcg` | 1.50 / 0.26 | 3.51 / 0.32 | 2.81 / 0.32 | 2.83 / 0.36 | 4.29 / 0.46 |
 | `--solver ceres` | 1.50 / 0.26 | 3.49 / 0.32 | 2.78 / 0.32 | 2.80 / 0.35 | 4.29 / 0.47 |
 
 Scan Context (planar, our implementation) alone finds far fewer loops (none on aces); next to the uncertainty-driven
-search it adds 2 of about 2600 accepted loops. It would matter where drift outgrows the adaptive window or for
+search it adds 23 of about 5100 accepted loops (21 on mit-killian: 2.76 → 2.75 cm). It would matter where drift outgrows the adaptive window or for
 relocalisation, which these logs do not test. Ceres matches Gauss-Newton's accuracy with 10–20× less optimisation time.
 
 ## Our own baseline runs

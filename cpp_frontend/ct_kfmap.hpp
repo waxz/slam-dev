@@ -84,6 +84,13 @@ struct KfParams {
   bool lc_radius_src = true, lc_sc = false;
   double sc_rmax = 12.0, sc_back = 8.0, sc_thr = 0.35, sc_win_t = 3.0, sc_win_r = 0.21;
   int sc_knn = 10, sc_max_cand = 2, sc_gate = 1;
+  // 1: local submap merging for loop matching. A submap's matching cloud = its own points + the previous submap's
+  // points visible from its keyframes (rays cast through the previous submap's occupancy, first hit kept): a 180-degree
+  // sensor's short submap is completed with what it would have seen behind it, occluded and back-side walls left out
+  int lc_merge = 0;
+  // 1: a held big correction is also confirmed by a match against another submap or one seen after turning > 30
+  // degrees (not only by submaps two apart or after 3 m of path: a robot standing at a junction never moves 3 m)
+  int lc_indep = 0;
   double pl_min_sim = 0.6, pl_win_t = 2.5, pl_win_r = 0.17;  // place candidates: descriptor score; window around the place
   int pl_max_cand = 3;
   double big_t = 0.6, big_r = 0.087;          // a correction beyond these needs a second agreeing match
@@ -227,7 +234,7 @@ class KeyframeMap {
         {"lc_every", &KfParams::lc_every}, {"lc_max_cand", &KfParams::lc_max_cand},
         {"lc_max_cand_adapt", &KfParams::lc_max_cand_adapt}, {"wide_recheck_kf", &KfParams::wide_recheck_kf},
         {"agree_kf", &KfParams::agree_kf}, {"lc_pair_info", &KfParams::lc_pair_info}, {"free_space", &KfParams::free_space},
-        {"fs_min_miss", &KfParams::fs_min_miss}, {"sc_knn", &KfParams::sc_knn}, {"sc_max_cand", &KfParams::sc_max_cand},
+        {"fs_min_miss", &KfParams::fs_min_miss}, {"lc_merge", &KfParams::lc_merge}, {"lc_indep", &KfParams::lc_indep}, {"sc_knn", &KfParams::sc_knn}, {"sc_max_cand", &KfParams::sc_max_cand},
         {"sc_gate", &KfParams::sc_gate}, {"solver", &KfParams::solver}, {"fs_every", &KfParams::fs_every}, {"pl_max_cand", &KfParams::pl_max_cand}, {"opt_every", &KfParams::opt_every}};
     static const std::pair<const char*, bool KfParams::*> bools[] = {
         {"lc_adapt", &KfParams::lc_adapt}, {"lc_overlap", &KfParams::lc_overlap}, {"lc_places", &KfParams::lc_places},
@@ -954,6 +961,77 @@ class KeyframeMap {
     return sn;
   }
 
+  // a submap's points (ghosts skipped) and, when A is given, their normals, in its origin's frame
+  static void submap_points(const Snap& sn, int sm, std::vector<float>& X, std::vector<float>& Y, std::vector<float>* A) {
+    const int o = sn.starts[sm];
+    const int end = sm + 1 < (int)sn.starts.size() ? sn.starts[sm + 1] : (int)sn.K.size();
+    const Pose io = inv(sn.P[o]);
+    for (int k = o; k < end; ++k) {
+      const Pose T = comp(io, sn.P[k]);
+      const double c = std::cos(T.t), s = std::sin(T.t);
+      const KfRec& R = *sn.K[k];
+      const std::vector<uint8_t>& G = sn.gh.empty() ? R.gh : sn.gh[k];
+      for (size_t j = 0; j < R.px.size(); j += 2) {
+        if (j < G.size() && G[j]) continue;
+        X.push_back((float)(T.x + c * R.px[j] - s * R.py[j]));
+        Y.push_back((float)(T.y + s * R.px[j] + c * R.py[j]));
+        if (A) A->push_back(j < R.na.size() ? (float)(R.na[j] + T.t) : 0.f);
+      }
+    }
+  }
+  // --kp lc_merge=1: the submap's own points and the previous submap's points visible from its keyframes (cached)
+  struct Merged {
+    uint64_t fp = 0;
+    std::vector<float> X, Y, A;
+    bool has_a = false;
+  };
+  mutable std::unordered_map<int, Merged> merged_;
+  void merged_cloud(const Snap& sn, int sm, std::vector<float>& X, std::vector<float>& Y, std::vector<float>* A) const {
+    const uint64_t fp = cloud_fp(sn, sm, -1);
+    Merged& M = merged_[sm];
+    if (M.fp != fp || (A && !M.has_a)) {
+      M = Merged{};
+      M.fp = fp, M.has_a = A != nullptr;
+      submap_points(sn, sm, M.X, M.Y, A ? &M.A : nullptr);
+      if (sm > 0) {
+        std::vector<float> PX, PY, PA;
+        submap_points(sn, sm - 1, PX, PY, A ? &PA : nullptr);
+        const Pose T = comp(inv(sn.P[sn.starts[sm]]), sn.P[sn.starts[sm - 1]]);  // previous origin -> this one
+        const double c = std::cos(T.t), s = std::sin(T.t), res = 0.1;
+        std::unordered_map<int64_t, std::vector<int>> cells;
+        for (size_t i = 0; i < PX.size(); ++i) {
+          const double x = T.x + c * PX[i] - s * PY[i], y = T.y + s * PX[i] + c * PY[i];
+          PX[i] = (float)x, PY[i] = (float)y;
+          if (A) PA[i] += (float)T.t;
+          cells[fs_key((int)std::floor(x / res), (int)std::floor(y / res))].push_back((int)i);
+        }
+        // rays from the submap's keyframes (every 3rd) through the previous submap's occupancy: the first hit is seen
+        std::unordered_set<int64_t> seen;
+        const int o = sn.starts[sm], end = sm + 1 < (int)sn.starts.size() ? sn.starts[sm + 1] : (int)sn.K.size();
+        const Pose io = inv(sn.P[o]);
+        for (int k = o; k < end; k += 3) {
+          const Pose K = comp(io, sn.P[k]);
+          for (int a = 0; a < 720; ++a) {
+            const double th = a * M_PI / 360, dx = std::cos(th), dy = std::sin(th);
+            int64_t last = -1;
+            for (double r = 0.1; r < kp_.sc_rmax; r += 0.5 * res) {
+              const int64_t key = fs_key((int)std::floor((K.x + r * dx) / res), (int)std::floor((K.y + r * dy) / res));
+              if (key == last) continue;
+              last = key;
+              if (cells.count(key)) { seen.insert(key); break; }
+            }
+          }
+        }
+        for (int64_t key : seen)
+          for (int i : cells[key]) {
+            M.X.push_back(PX[i]), M.Y.push_back(PY[i]);
+            if (A) M.A.push_back(PA[i]);
+          }
+      }
+    }
+    X.insert(X.end(), M.X.begin(), M.X.end()), Y.insert(Y.end(), M.Y.begin(), M.Y.end());
+    if (A) A->insert(A->end(), M.A.begin(), M.A.end());
+  }
   static void submap_normals(const Snap& sn, int sm, std::vector<float>& A) {
     const int o = sn.starts[sm];
     const int end = sm + 1 < (int)sn.starts.size() ? sn.starts[sm + 1] : (int)sn.K.size();
@@ -1140,6 +1218,13 @@ class KeyframeMap {
     st_.pyr_hits += o.st.pyr_hits, st_.opt_s += o.st.opt_s;
     for (int q = 0; q < 5; ++q) st_.loops_src[q] += o.st.loops_src[q];
     st_.cand_sc += o.st.cand_sc, st_.sc_queries += o.st.sc_queries;
+    // the adaptive search's counters (places is counted by the tracker)
+    st_.cand_radius += o.st.cand_radius, st_.cand_overlap += o.st.cand_overlap, st_.cand_place += o.st.cand_place;
+    st_.wide_checks += o.st.wide_checks, st_.big_held += o.st.big_held, st_.big_confirmed += o.st.big_confirmed;
+    st_.big_expired += o.st.big_expired, st_.big_rej_nb += o.st.big_rej_nb, st_.degen_hidden += o.st.degen_hidden;
+    st_.degen_kept += o.st.degen_kept, st_.ridge_kept += o.st.ridge_kept, st_.rej_degen_big += o.st.rej_degen_big;
+    st_.max_win_t = std::max(st_.max_win_t, o.st.max_win_t), st_.max_win_r = std::max(st_.max_win_r, o.st.max_win_r);
+    st_.max_big_t = std::max(st_.max_big_t, o.st.max_big_t), st_.max_big_r = std::max(st_.max_big_r, o.st.max_big_r);
     st_.max_opt_correction = std::max(st_.max_opt_correction, o.st.max_opt_correction);
     st_.async_applied++;
   }
@@ -1645,8 +1730,9 @@ class KeyframeMap {
       bool agreed = false;
       for (size_t h = 0; h < held_.size() && !agreed; ++h) {
         const Held& H = held_[h];
-        const bool independent = std::abs(sn.K[H.e.a]->submap - sn.K[e.a]->submap) >= 2 ||
-                                 sn.K[cur]->path - sn.K[H.cur]->path > 3.0;
+        const int dsub = std::abs(sn.K[H.e.a]->submap - sn.K[e.a]->submap);
+        const bool independent = dsub >= 2 || sn.K[cur]->path - sn.K[H.cur]->path > 3.0 ||
+                                 (kp_.lc_indep && (dsub >= 1 || std::fabs(wrap(sn.P[cur].t - sn.P[H.cur].t)) > 0.52));
         if (!independent || cur - H.cur < 3) continue;
         const Pose a1 = comp(D, KP), a2 = comp(H.D, KP);
         double ddx = a1.x - a2.x, ddy = a1.y - a2.y;
@@ -1760,7 +1846,9 @@ class KeyframeMap {
     };
     std::vector<float> MX, MY, MA;  // MA: the map points' normals (free-side matching)
     const bool sided = kp_.lc_free_side && QA.size() == QX.size();
-    if (span == 0) {
+    if (span == 0 && kp_.lc_merge) {
+      merged_cloud(sn, sm, MX, MY, sided ? &MA : nullptr);
+    } else if (span == 0) {
       submap_cloud(sn, sm, MX, MY);
       if (sided) submap_normals(sn, sm, MA);
     } else {  // neighbouring submaps too, in sm's origin frame (a place at a submap's edge)
@@ -1872,7 +1960,7 @@ class KeyframeMap {
       for (const Hit& h : coarse)
         if (std::hypot(h.x - best.x, h.y - best.y) > 0.5 || std::fabs(wrap(h.t - best.t)) > 0.087) second = std::max(second, h.s);
     } else if (use_bnb) {
-      std::shared_ptr<const Pyr> py = pyramid(sn, sm, span, nch, MX, MY, MA, wt, st);
+      std::shared_ptr<const Pyr> py = pyramid(sn, sm, span == 0 && kp_.lc_merge ? -1 : span, nch, MX, MY, MA, wt, st);
       lap(st.lt_pyr);
       bnb_search(*py, sx, sy, sa, T0, wt, wr, best, second, kp_.wide_min_score, kp_.wide_max_second, st);
       lap(st.lt_bnb);
@@ -2728,7 +2816,8 @@ class KeyframeMap {
   // they have not moved
   uint64_t cloud_fp(const Snap& sn, int sm, int span) const {
     const int nsub = (int)sn.starts.size();
-    const int q0 = span == 0 ? sm : std::max(0, sm - span), q1 = span == 0 ? sm : std::min(nsub - kp_.render_submaps - 2, sm + span);
+    const int q0 = span == 0 ? sm : span < 0 ? std::max(0, sm - 1) : std::max(0, sm - span),
+              q1 = span <= 0 ? sm : std::min(nsub - kp_.render_submaps - 2, sm + span);
     uint64_t h = 1469598103934665603ull;
     auto mix = [&](uint64_t v) { h = (h ^ v) * 1099511628211ull; };
     for (int q = q0; q <= q1; ++q) {

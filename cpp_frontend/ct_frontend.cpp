@@ -872,6 +872,7 @@ int main(int argc, char** argv) {
   auto now = [] { return std::chrono::steady_clock::now(); };
   auto sec = [](auto a, auto b) { return std::chrono::duration<double>(b - a).count(); };
   Pose last_d{};
+  std::deque<std::pair<Pose, double>> seed_hist;  // --odom-seed: the last scans' registered motions and intervals
   bool seed_alt = false;        // --odom-seed: the last scan's step was in doubt; its constant-velocity end pose
   Pose seed_alt_e{};
   bool seed_alt_cv_default = false;  // when this scan cannot tell: the constant-velocity guess (a catch-up not believed)
@@ -1352,19 +1353,26 @@ int main(int argc, char** argv) {
       }
     }
     last_d = comp(inv(b), e);
-    if (P.odom_seed > 0 && P.odom_prior && !weak_odom && i >= 6 && std::isfinite(out[i - 5].x)) {
-      // constant velocity: the registered motion over the last 5 scans, scaled to this scan's interval
-      const Pose m = comp(inv(out[i - 5]), b);
-      const double f = dti / std::max(d.t[i] - d.t[i - 5], 1e-3);
+    if (P.odom_seed > 0 && P.odom_prior) {
+      // constant velocity from the last 5 scans' own registered motions (b to e: relative, so a back-end correction
+      // moving the tracker between them does not enter it), scaled to this scan's interval
       const Pose st = comp(inv(b), e);
-      const bool dt_bad = std::hypot(st.x - m.x * f, st.y - m.y * f) > P.odom_seed;
-      const bool dr_bad = std::fabs(wrap(st.t - m.t * f)) > P.odom_seed_deg * M_PI / 180;
-      if (dt_bad || dr_bad) {  // the doubtful part of the step replaced by constant velocity
-        const Pose cv{dt_bad ? m.x * f : st.x, dt_bad ? m.y * f : st.y, dr_bad ? m.t * f : st.t};
-        seed_alt = true, seed_alt_e = comp(b, cv), ++n_seed_checks;
-        seed_alt_cv_default = std::hypot(st.x, st.y) > std::hypot(cv.x, cv.y) + 0.5 * P.odom_seed ||
-                              std::fabs(st.t) > std::fabs(cv.t) + 0.5 * P.odom_seed_deg * M_PI / 180;
+      if (!weak_odom && seed_hist.size() >= 5) {
+        double vx = 0, vy = 0, vt = 0, T = 0;
+        for (const auto& [h, dt] : seed_hist) vx += h.x, vy += h.y, vt += h.t, T += dt;
+        const double f = dti / std::max(T, 1e-3);
+        const Pose m{vx, vy, vt};
+        const bool dt_bad = std::hypot(st.x - m.x * f, st.y - m.y * f) > P.odom_seed;
+        const bool dr_bad = std::fabs(wrap(st.t - m.t * f)) > P.odom_seed_deg * M_PI / 180;
+        if (dt_bad || dr_bad) {  // the doubtful part of the step replaced by constant velocity
+          const Pose cv{dt_bad ? m.x * f : st.x, dt_bad ? m.y * f : st.y, dr_bad ? m.t * f : st.t};
+          seed_alt = true, seed_alt_e = comp(b, cv), ++n_seed_checks;
+          seed_alt_cv_default = std::hypot(st.x, st.y) > std::hypot(cv.x, cv.y) + 0.5 * P.odom_seed ||
+                                std::fabs(st.t) > std::fabs(cv.t) + 0.5 * P.odom_seed_deg * M_PI / 180;
+        }
       }
+      seed_hist.push_back({st, dti});
+      if (seed_hist.size() > 5) seed_hist.pop_front();
     }
     e_prev = e;
     if (!P.timing.empty()) scan_ms.push_back(1e3 * sec(c0, now()));
