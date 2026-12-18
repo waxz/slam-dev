@@ -61,5 +61,8 @@ an extractor (per scan; per submap from the gradient field), an association.
   error with and without, on the simulator (where the point map alone struggles: office_ring, corridors) and the logs.
 - **P2** `--cad backend`, then `full`: CAD loop candidates and verification, then stage C.
 
+A learned extractor (gate + per-type experts, verified by the point map) is evaluated in
+[cad_learned.md](cad_learned.md): one more extractor behind P0's interface.
+
 Evaluation: the simulator's wall metrics and ATE; the Freiburg relations; OpenLORIS (2-D laser, wheel odometry, ground
 truth) against 2DLIW-SLAM's published numbers.

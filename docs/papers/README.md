@@ -60,3 +60,4 @@ Also:
 - Macenski, Jambrecic: *SLAM Toolbox: SLAM for the dynamic world*, JOSS 2021.
 - *Comparative Benchmarking of 2D LiDAR SLAM Algorithms with ROS 2 on Raspberry Pi 5*.
 - Koide et al.: *Interactive 3D Graph SLAM for Map Correction*, RA-L 2020 (interactive_slam: the loop editor's model).
+- Daher, Chakhachiro, Asmar: *From SLAM to CAD Maps and Back Using Generative Models*, ICPR 2022 (a GAN from occupancy grid to CAD raster; IEEE, local PDF only; evaluated in [../cad_learned.md](../cad_learned.md)).
