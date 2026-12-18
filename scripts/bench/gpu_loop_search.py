@@ -34,6 +34,8 @@ ap.add_argument("--odom-dist", action="store_true",
                 help="input trajectory rebuilt with the wheel odometry's travelled distance (SLAM heading and direction)")
 ap.add_argument("--gate", type=float, nargs=2, default=[0.5, 0.02],
                 help="a loop may move the estimate by at most a + b x (path between the keyframes) m (drift bound)")
+ap.add_argument("--compare", help="write the before / after maps, trajectories, loops and the aligned ground truth here (.npz)")
+ap.add_argument("--map-vox", type=float, default=0.05, help="map voxel size for --compare (m)")
 ap.add_argument("--oracle", action="store_true", help="diagnostic: keep only accepted loops right to 20 cm by the ground truth")
 a = ap.parse_args(); dev = "cuda" if torch.cuda.is_available() else "cpu"; T0 = time.perf_counter()
 import sys
@@ -260,6 +262,29 @@ loop_u = u2[E_rob]
 print(json.dumps({"loops_inlying_after_solve_3sigma": int((loop_u < 9).sum()), "loops": int(E_rob.sum())}))
 owner = np.searchsorted(kf, np.arange(n), side="right") - 1
 Xn = compose(sol[owner], compose(inv(KX[owner]), X)); t_graph = time.perf_counter() - t2
+if a.compare:  # the maps from the same scans at the input and at the refined poses, for the viewer's comparison
+    progress("export", 0.0)
+    def cloud(T):
+        idx = np.arange(0, n, max(1, n // 1500))                                                # at most ~1500 scans
+        c, s_ = np.cos(T[idx, 2])[:, None], np.sin(T[idx, 2])[:, None]
+        W = np.stack([T[idx, None, 0] + c * P[idx, :, 0] - s_ * P[idx, :, 1], T[idx, None, 1] + s_ * P[idx, :, 0] + c * P[idx, :, 1]], -1)[ok[idx]]
+        v = np.floor(W / a.map_vox).astype(np.int64)
+        _, first, cnt = np.unique(v, axis=0, return_index=True, return_counts=True)
+        return W[first[cnt >= 2]].astype(np.float32)                                            # cells hit at least twice
+    extra = {}
+    if a.gt:
+        tg, Gt = tum(a.gt); q = (tg >= st[0]) & (tg <= st[-1]); tq = tg[q][:: max(1, q.sum() // 5000)]
+        E = np.c_[[np.interp(tq, st, Xn[:, k]) for k in range(2)]].T; Gq = np.c_[[np.interp(tq, tg, Gt[:, k]) for k in range(2)]].T
+        mb, ma = E.mean(0), Gq.mean(0); U, _, Vt = np.linalg.svd((Gq - ma).T @ (E - mb))                # ground truth onto the result
+        R = Vt.T @ np.diag([1, np.sign(np.linalg.det(Vt.T @ U.T))]) @ U.T
+        extra["gt"] = ((Gq - ma) @ R.T + mb).astype(np.float32)
+    LA_ = L[acc] if len(L) else np.zeros((0, 8))
+    lp = np.c_[KX[LA_[:, 0].astype(int), :2], KX[LA_[:, 1].astype(int), :2]] if len(LA_) else np.zeros((0, 4))
+    lq = np.c_[sol[LA_[:, 0].astype(int), :2], sol[LA_[:, 1].astype(int), :2]] if len(LA_) else np.zeros((0, 4))
+    step = max(1, n // 20000)
+    np.savez_compressed(a.compare, map_in=cloud(X_in), map_out=cloud(Xn), traj_in=X_in[::step, :2].astype(np.float32),
+                        traj_out=Xn[::step, :2].astype(np.float32), loops_in=lp.astype(np.float32),
+                        loops_out=lq.astype(np.float32), **extra)
 with open(a.out, "w") as f:
     for t, (x_, y_, h) in zip(st, Xn):
         f.write(f"{t:.6f} {x_:.6f} {y_:.6f} 0 0 0 {math.sin(h/2):.9f} {math.cos(h/2):.9f}\n")
