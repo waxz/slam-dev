@@ -97,6 +97,10 @@ def datasets(extra: dict[str, str]) -> list[dict]:
     if (m / "scans_odom_imu_bt.bin").exists():
         out.append({"name": "sim", "bin": str(m / "scans_odom_imu_bt.bin"), "data": str(m / "data.npz"), "kind": "sim",
                     "relations": None, "gt": str(m / "gt.tum")})
+    lor = Path("/mnt/disk-1/datasets/openloris")  # OpenLORIS-Scene sequences (scripts/openloris_reader.py)
+    for d in sorted(lor.glob("*/scans_odom_imu_bt.bin")) if lor.exists() else []:
+        out.append({"name": "openloris:" + d.parent.name, "bin": str(d), "data": None, "kind": "log", "relations": None,
+                    "gt": str(d.parent / "gt.tum") if (d.parent / "gt.tum").exists() else None})
     for d in sorted(SIM_DIR.glob("*/scans_odom_imu_bt.bin")) if SIM_DIR.exists() else []:
         r = d.parent
         meta = json.loads((r / "meta.json").read_text()) if (r / "meta.json").exists() else {}
@@ -396,12 +400,22 @@ class Viewer:
             run.mkdir()
             (run / "control.txt").write_text("")
             env = dict(os.environ)
+            notes: list[str] = []
             if fw == "ours":
                 exe = self.bin
                 if matcher == "ceres-p2l" or solver == "ceres":
                     exe = str(CERES_BIN)
                     env["LD_LIBRARY_PATH"] = str(CERES_LIB) + ":" + env.get("LD_LIBRARY_PATH", "")
                 argv = [exe, ds["bin"], str(run / "out.tum"), "--slam", *[a for f in flags for a in FLAGS[f]]]
+                if (ds["name"].startswith("openloris:") or ds.get("kind") == "sim") and "--odom-tau" in argv:
+                    # the odometry timing-jitter prior and its heading search suit the CARMEN logs (odometry up to 180 ms
+                    # late); with timely odometry (OpenLORIS, the simulator) they weaken a good heading prior: off
+                    i = argv.index("--odom-tau")
+                    del argv[i:i + 2]
+                    if "--rot-search" in argv:
+                        j = argv.index("--rot-search")
+                        del argv[j:j + 2]
+                    notes.append("--odom-tau / --rot-search left out (not a CARMEN log)")
                 if matcher != "ct":
                     argv += ["--matcher", matcher]
                 argv += ["--solver", solver]
@@ -424,7 +438,7 @@ class Viewer:
                 env.update(CARTO_IMU="0", CARTO_ODOM="1", CARTO_EVENTS=str(run / "events.jsonl"))
             meta = {"dataset": ds["name"], "framework": fw, "matcher": matcher, "solver": solver, "detectors": detectors, "flags": flags, "params": params, "label": label,
                     "segments": segments or None, "seg_init_run": seg_from or None, "realtime": realtime or None,
-                    "frames": frames if realtime > 0 else None,
+                    "frames": frames if realtime > 0 else None, "notes": notes,
                     "argv": argv, "started": time.strftime("%Y-%m-%d %H:%M:%S")}
             (run / "meta.json").write_text(json.dumps(meta, indent=1))
             cmd = ["systemd-run", "--user", "--scope", "--quiet", "-p", f"MemoryMax={self.mem}", "-p", "MemorySwapMax=0",

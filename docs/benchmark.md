@@ -54,6 +54,12 @@ Scan Context (planar, our implementation) alone finds far fewer loops (none on a
 search it adds 23 of about 5100 accepted loops (21 on mit-killian: 2.76 → 2.75 cm). It would matter where drift outgrows the adaptive window or for
 relocalisation, which these logs do not test. Ceres matches Gauss-Newton's accuracy with 10–20× less optimisation time.
 
+## OpenLORIS-Scene (2-D laser, wheel odometry, ground truth)
+
+cafe1-1 **4.8 cm**, cafe1-2 **5.5 cm** (trajectory error RMSE after a rigid fit; front end 5.5 / 6.6 cm, odometry
+12.0 / 34.4 cm), without `--odom-tau`. Published "cafe" numbers (2DLIW-SLAM, Cartographer, GMapping: 17.0–17.6 cm)
+use another protocol. Details, the ground truth's frame and the download: [openloris.md](openloris.md).
+
 ## Our own baseline runs
 
 ### GMapping (OpenSLAM source, `gfs_nogui`)
