@@ -1,5 +1,12 @@
 # Exhaustive loop search on the GPU, and why office_ring and hub fail (December 2026)
 
+**Fixed in the front end** (`--degen-remap`, automatic since this study, [options.md](options.md)): in a corridor the
+scan's information along its weak direction is dropped and the wheel odometry decides the forward motion. Full SLAM
+(the viewer's defaults, Ceres): office_ring 177 → **5.6 cm**, hub 94.5 → **6.2 cm**, corridor 17.0 → 15.8 cm; rooms
+0.31 → 0.32 cm and OpenLORIS cafe1-1 / cafe1-2 unchanged (4.5 / 5.4 cm). The C++ back end needed no change: its own
+loops then close the map, better than this offline pass (11 cm). Off with `--odom-tau` (the CARMEN logs, where
+forcing it costs 0.1–0.3 cm). The offline GPU search remains as a tool, in the viewer's GPU tab.
+
 Script: `scripts/bench/gpu_loop_search.py <scans.bin> <trajectory.tum> <out.tum> [--gt gt.tum]`. It runs offline on an
 exported SLAM result (the scans and our trajectory). Error is trajectory RMSE after a rigid fit, against the exact
 simulated truth.

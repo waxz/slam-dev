@@ -92,8 +92,12 @@ struct Params {
   double tol = 1e-4;         // stop when the largest step is below this
   double max_step_t = 0, max_step_r = 0;  // >0: cap each Gauss-Newton step (trust region)
   double degen_ratio = 0.15;  // >0: keep the priors stiff when the scan's translation info ratio < this
-  double degen_remap = 0;     // >0: below this translation information ratio, drop the scan's information along
-                             // the weak direction (solution remapping) so odometry alone decides there
+  // >0: below this translation information ratio, drop the scan's information along the weak direction (solution
+  // remapping) so odometry alone decides there: a corridor's forward motion comes from the wheels, not from a scan that
+  // cannot see it (left to the scan, corridors come out short, alike on every pass: office_ring 4.4 % short, 162 cm;
+  // with it 0.3 %, 14 cm; docs/gpu_loop_search.md). <0 (default): automatic, 0.05 when the odometry is timely and
+  // used (no --odom-tau, no --no-odom), 0 otherwise (the CARMEN logs' late, freezing odometry: slightly worse there).
+  double degen_remap = -1;
   double robust_prior = 3;   // >0: dynamic covariance scaling of each prior group, Phi = this
   // >0 (degrees): when the odometry's turn this scan differs from the last scan's turn by more than this, the scan is
   // also registered from a constant-turn-rate guess (the odometry's translation, the last turn), and the result whose
@@ -860,6 +864,7 @@ int main(int argc, char** argv) {
     }
     if (fg) std::fclose(fg);
   }
+  if (P.degen_remap < 0) P.degen_remap = (P.odom_prior && P.odom_tau <= 0) ? 0.05 : 0.0;
   VoxelMap omap(P);
   std::vector<Pose> oout(n, Pose{NAN, NAN, NAN});
   Pose oe_prev{};
@@ -1640,11 +1645,12 @@ int main(int argc, char** argv) {
       "{\"ms_per_scan\": %.3f, \"registered\": %d, \"corr_mean\": %.0f, \"iters_mean\": %.2f, \"voxels\": %zu, "
       "\"pre_ms\": %.3f, \"reg_ms\": %.3f, \"insert_ms\": %.3f, \"crop_ms\": %.3f, \"lines_per_scan\": %.0f, "
       "\"noise\": %.4f, \"scan_noise\": %.4f, \"fallbacks\": %d, \"gicp_scans\": %d, \"cal_scale\": %.4f, "
-      "\"cal_bias\": %.5f, \"cal_updates\": %d, \"matcher\": \"%s\", \"solver\": \"%s\"%s%s%s}\n",
+      "\"cal_bias\": %.5f, \"cal_updates\": %d, \"matcher\": \"%s\", \"solver\": \"%s\", \"degen_remap\": %.3f%s%s%s}\n",
       1e3 * el / n, n_reg, n_reg ? sum_corr / n_reg : 0.0, n_reg ? sum_iter / n_reg : 0.0, map.size(),
       1e3 * t_pre / n, 1e3 * t_reg / n, 1e3 * t_ins / n, 1e3 * t_crop / n,
       static_cast<double>(map.lines_built) / n, noise_ema, scan_noise, n_fallback, n_gicp_scans, cal_scale, cal_bias, cal_n,
-      MT->name(), P.solver == 2 ? "ceres" : P.solver == 1 ? "lm-pcg" : "gn-pcg", MT->stats().c_str(), ps.c_str(), ls.c_str());
+      MT->name(), P.solver == 2 ? "ceres" : P.solver == 1 ? "lm-pcg" : "gn-pcg", P.degen_remap, MT->stats().c_str(), ps.c_str(),
+      ls.c_str());
   if (fev) {  // the same summary as the last event; the final poses after the run's last optimisation
     std::fprintf(fev, "{\"e\":\"end\",\"el\":%.2f,\"out\":\"%s\"}\n", el, argv[2]);
     std::fclose(fev);

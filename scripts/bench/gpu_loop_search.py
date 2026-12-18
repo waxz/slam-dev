@@ -35,7 +35,10 @@ ap.add_argument("--odom-dist", action="store_true",
 ap.add_argument("--gate", type=float, nargs=2, default=[0.5, 0.02],
                 help="a loop may move the estimate by at most a + b x (path between the keyframes) m (drift bound)")
 ap.add_argument("--oracle", action="store_true", help="diagnostic: keep only accepted loops right to 20 cm by the ground truth")
-a = ap.parse_args(); dev = "cuda"; T0 = time.perf_counter()
+a = ap.parse_args(); dev = "cuda" if torch.cuda.is_available() else "cpu"; T0 = time.perf_counter()
+import sys
+def progress(stage, frac):  # for the web UI's job list: "progress <stage> <fraction>" on stderr
+    print(f"progress {stage} {frac:.3f}", file=sys.stderr, flush=True)
 RES, HALF = 0.04, 16.0; NC = int(2 * HALF / RES)
 
 with open(a.bin, "rb") as f:
@@ -92,6 +95,8 @@ kf = np.array(kf); K = len(kf)
 fine = np.zeros((K, NC, NC), np.float16); coarse = np.zeros((K, NC, NC), np.float16); Q = []
 rng = np.random.default_rng(0)
 for k, i in enumerate(kf):
+    if k % 25 == 0:
+        progress("maps", k / K)
     win = np.flatnonzero(np.abs(path - path[i]) <= a.win)[::2]
     MT = OD if a.map_traj == "odom" else X
     rel = compose(inv(MT[i])[None], MT[win])                                                  # scans in kf frame
@@ -131,6 +136,8 @@ def tf(pose, pts):  # pose (B,...,3), pts (B,M,2) broadcast
 loops = []; t1 = time.perf_counter(); BATCH = 8
 It = torch.tensor(init, dtype=torch.float32, device=dev)
 for b0 in range(0, len(J), BATCH):
+    if (b0 // BATCH) % 50 == 0:
+        progress("search", b0 / max(len(J), 1))
     jb = torch.tensor(J[b0:b0 + BATCH], device=dev); kb = torch.tensor(Kq[b0:b0 + BATCH], device=dev); B = len(jb)
     I0 = It[b0:b0 + BATCH]
     # poses: init (+) offset, as (B,NG,3)
@@ -247,7 +254,7 @@ def solve(Z, scales=(300.0, 100.0, 30.0, 10.0, 3.0), iters=8):
     u2 = (r[:, 0] ** 2 + r[:, 1] ** 2) / E_sx ** 2 + r[:, 2] ** 2 / E_st ** 2
     return Z, u2
 
-t2 = time.perf_counter()
+t2 = time.perf_counter(); progress("graph", 0.0)
 sol, u2 = solve(KX.copy())
 loop_u = u2[E_rob]
 print(json.dumps({"loops_inlying_after_solve_3sigma": int((loop_u < 9).sum()), "loops": int(E_rob.sum())}))
