@@ -49,6 +49,7 @@ default: `../ir-sim` next to this repository); the tests use them too. Every SLA
 | `cpp_frontend/` | the SLAM system (`ct_frontend.cpp`, `ct_kfmap.hpp`), Cartographer without ROS (`carto_offline.cc`), map cleaning, localisation evaluation, simulators, matcher benchmark |
 | `slam_viewer/` | live viewer and run manager (stdlib server, WebGL page) |
 | `scripts/` | readers, evaluation, simulation, plots and experiment scripts |
+| `sim_envs/` | simulator environments (walls, obstacles, routes) for `scripts/sim2d.py` |
 | `tools/analysis/` | the analysis scripts behind [docs/findings-2026-12.md](docs/findings-2026-12.md) |
 | `baselines/cartographer_ros/` | Cartographer through ROS 2 (bags, configs, replay) |
 | `tests/` | `pytest tests` |

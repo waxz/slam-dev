@@ -121,6 +121,9 @@ struct Params {
   // prediction is the last motion and its odometry prior is weak (5 cm / 0.05 rad), so the scan match decides. A robot
   // that really stands still is not affected (its scans say so); a stalled odometry no longer pins the pose
   int odom_stall = 0;
+  // 1: a frozen translation counts as a stall even while the heading updates (mit-csail); 0: only a fully frozen
+  // reading (a robot turning in place reports exactly no translation; --odom-seed judges the catch-up instead)
+  int odom_stall_xy = 0;
   // --segments a:b,c:d: only these scan ranges (inclusive) are processed, the rest skipped. Each later segment starts
   // from the pose dead-reckoned by odometry across the gap, or (--seg-init file.tum) the pose that trajectory has at
   // the segment's first scan; the pose graph gets a weak link across the gap (a short test of one place, e.g. the
@@ -708,6 +711,7 @@ int main(int argc, char** argv) {
     else if (s == "--rescue") P.rescue = nxt();
     else if (s == "--odom-tau") P.odom_tau = nxt();
     else if (s == "--odom-stall") P.odom_stall = static_cast<int>(nxt());
+    else if (s == "--odom-stall-xy") P.odom_stall_xy = static_cast<int>(nxt());
     else if (s == "--realtime") P.realtime = nxt();
     else if (s == "--realtime-all") P.realtime_mode = 1;
     else if (s == "--realtime-mode") {
@@ -1144,7 +1148,8 @@ int main(int argc, char** argv) {
     if (P.odom_stall > 0 && P.odom_prior) {
       // frozen: no translation. The heading may still update (mit-csail: the position freezes for 2-3 scans while
       // the heading turns, then catches up 0.4-0.8 m at once); then the heading increment is kept
-      const bool frozen = std::fabs(dod[i].x) < 1e-9 && std::fabs(dod[i].y) < 1e-9;
+      const bool frozen = std::fabs(dod[i].x) < 1e-9 && std::fabs(dod[i].y) < 1e-9 &&
+                          (P.odom_stall_xy || std::fabs(dod[i].t) < 1e-9);
       const bool head_live = std::fabs(dod[i].t) >= 1e-9;
       if (frozen || stall_run >= P.odom_stall) {
         weak_odom = true, ++n_stall_scans;
