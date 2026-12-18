@@ -75,27 +75,66 @@ T_RE = re.compile(rb'"t":(-?[0-9.]+)')
 NAME_RE = re.compile(r"^[A-Za-z0-9_.-]{1,80}$")
 
 
+# simulated datasets (scripts/sim2d.py): one directory each; environments saved from the viewer under _envs/
+SIM_DIR = Path(os.environ.get("SLAM_SIM_DIR", "/mnt/disk-1/datasets/slam_sim"))
+ENV_DIRS = [COMP / "sim_envs", SIM_DIR / "_envs"]
+
+
 def datasets(extra: dict[str, str]) -> list[dict]:
-    """The inputs found: Freiburg logs (relations), Stata sequence and simulation (ground-truth trajectory)."""
+    """The inputs found, each with its kind: "log" (recorded sensor data: Freiburg logs with relations, the Stata
+    sequence with a ground truth) or "sim" (simulated: a ground-truth trajectory, and the environment's walls)."""
     out = []
     fr = Path("/mnt/disk-1/datasets/freiburg")
     for d in sorted(fr.glob("*/scans_odom_imu_bt.bin")):
         rel = fr / "raw" / f"{d.parent.name}.relations"
-        out.append({"name": d.parent.name, "bin": str(d), "data": str(d.parent / "data.npz"),
+        out.append({"name": d.parent.name, "bin": str(d), "data": str(d.parent / "data.npz"), "kind": "log",
                     "relations": str(rel) if rel.exists() else None, "gt": None})
     q = Path("/mnt/disk-1/datasets/stata/seq/2012-01-27-07-37-01")
     if (q / "scans_odom_imu_bt.bin").exists():
-        out.append({"name": "stata", "bin": str(q / "scans_odom_imu_bt.bin"), "data": str(q / "data.npz"),
+        out.append({"name": "stata", "bin": str(q / "scans_odom_imu_bt.bin"), "data": str(q / "data.npz"), "kind": "log",
                     "relations": None, "gt": str(q / "gt.tum")})
     m = Path("/mnt/disk-1/datasets/stata/mapsim/rec1")
     if (m / "scans_odom_imu_bt.bin").exists():
-        out.append({"name": "sim", "bin": str(m / "scans_odom_imu_bt.bin"), "data": str(m / "data.npz"),
+        out.append({"name": "sim", "bin": str(m / "scans_odom_imu_bt.bin"), "data": str(m / "data.npz"), "kind": "sim",
                     "relations": None, "gt": str(m / "gt.tum")})
+    for d in sorted(SIM_DIR.glob("*/scans_odom_imu_bt.bin")) if SIM_DIR.exists() else []:
+        r = d.parent
+        meta = json.loads((r / "meta.json").read_text()) if (r / "meta.json").exists() else {}
+        out.append({"name": "sim:" + r.name, "bin": str(d), "data": None, "kind": "sim", "relations": None,
+                    "gt": str(r / "gt.tum") if (r / "gt.tum").exists() else None,
+                    "env": str(r / "env.json") if (r / "env.json").exists() else None, "meta": meta})
     for name, path in extra.items():  # --input name=path (e.g. a repaired log); its ground truth: the dataset's
         base = next((x for x in out if name.startswith(x["name"])), None)
-        out.append({"name": name, "bin": path, "data": base["data"] if base else None,
+        out.append({"name": name, "bin": path, "data": base["data"] if base else None, "kind": "log",
                     "relations": base["relations"] if base else None, "gt": base["gt"] if base else None})
     return out
+
+
+def gt_ate(gt_path: str, tum_path: str) -> dict:
+    """Trajectory error against a ground truth (as scripts/map_verify.tier2_gt, numpy only): the median position
+    error after aligning the first poses, and the RMSE after the best rigid fit (cm)."""
+    import numpy as np
+
+    def load(p):
+        a = np.loadtxt(p, ndmin=2)
+        a = a[np.argsort(a[:, 0])]
+        return a[:, 0], np.c_[a[:, 1], a[:, 2], np.unwrap(2 * np.arctan2(a[:, 6], a[:, 7]))]
+
+    tg, G = load(gt_path)
+    te, E = load(tum_path)
+    tq = tg[(tg >= te[0]) & (tg <= te[-1])]
+    Eq = np.c_[[np.interp(tq, te, E[:, k]) for k in range(3)]].T
+    Gq = np.c_[[np.interp(tq, tg, G[:, k]) for k in range(3)]].T
+    dth = Gq[0, 2] - Eq[0, 2]
+    c, s = np.cos(dth), np.sin(dth)
+    rel = Eq[:, :2] - Eq[0, :2]
+    Ea = Gq[0, :2] + np.c_[c * rel[:, 0] - s * rel[:, 1], s * rel[:, 0] + c * rel[:, 1]]
+    e1 = np.hypot(*(Ea - Gq[:, :2]).T)
+    ma, mb = Eq[:, :2].mean(0), Gq[:, :2].mean(0)
+    U, _, Vt = np.linalg.svd((Eq[:, :2] - ma).T @ (Gq[:, :2] - mb))
+    R = Vt.T @ np.diag([1.0, np.sign(np.linalg.det(Vt.T @ U.T))]) @ U.T
+    e2 = np.hypot(*((Eq[:, :2] - ma) @ R.T + mb - Gq[:, :2]).T)
+    return {"ate_first_cm_p50": float(np.median(e1) * 100), "ate_rigid_cm_rmse": float(np.sqrt(np.mean(e2 ** 2)) * 100)}
 
 
 class Viewer:
@@ -110,6 +149,139 @@ class Viewer:
 
     def dataset(self, name):
         return next((d for d in datasets(self.extra) if d["name"] == name), None)
+
+    # ---- the simulator (scripts/sim2d.py) ------------------------------------------------------------------------
+    @staticmethod
+    def env_path(name: str) -> Path | None:
+        if not NAME_RE.match(name):
+            return None
+        for d in reversed(ENV_DIRS):  # a saved environment overrides a built-in one of the same name
+            if (d / f"{name}.json").exists():
+                return d / f"{name}.json"
+        return None
+
+    def sim_envs(self) -> list[dict]:
+        out, seen = [], set()
+        for d in reversed(ENV_DIRS):
+            for p in sorted(d.glob("*.json")) if d.exists() else []:
+                if p.stem in seen:
+                    continue
+                seen.add(p.stem)
+                try:
+                    e = json.loads(p.read_text())
+                except ValueError:
+                    continue
+                pts = [c for w in e.get("walls", []) for c in (w[:2], w[2:])]
+                xs, ys = [p_[0] for p_ in pts], [p_[1] for p_ in pts]
+                out.append({"name": p.stem, "about": e.get("about", ""), "walls": len(e.get("walls", [])),
+                            "obstacles": len(e.get("obstacles", [])), "route": len(e.get("route", [])),
+                            "size": [round(max(xs) - min(xs), 1), round(max(ys) - min(ys), 1)] if pts else None,
+                            "saved": d != ENV_DIRS[0]})
+        return out
+
+    def sim_env(self, name: str) -> dict:
+        p = self.env_path(name)
+        if p is None:
+            raise ValueError("no such environment")
+        return json.loads(p.read_text())
+
+    def save_env(self, body: dict) -> dict:
+        name = str(body.get("name") or "")
+        if not NAME_RE.match(name):
+            raise ValueError("name: letters, digits, . _ - (at most 80)")
+        env = body.get("env") or {}
+        try:
+            walls = [[float(v) for v in w] for w in env.get("walls", [])]
+            obst = [[float(v) for v in w] for w in env.get("obstacles", [])]
+            route = [[float(v) for v in p_] for p_ in env.get("route", [])]
+        except (TypeError, ValueError):
+            raise ValueError("walls / obstacles: [x0, y0, x1, y1] numbers; route: [x, y] numbers") from None
+        if not walls or any(len(w) != 4 for w in walls + obst) or len(route) < 2 or any(len(p_) != 2 for p_ in route):
+            raise ValueError("an environment needs walls ([x0, y0, x1, y1] each) and a route of at least 2 [x, y] points")
+        d = ENV_DIRS[1]
+        d.mkdir(parents=True, exist_ok=True)
+        out = {"name": name, "about": str(env.get("about", ""))[:200], "walls": walls, "obstacles": obst, "route": route,
+               "laps": int(env.get("laps", 1) or 1)}
+        (d / f"{name}.json").write_text(json.dumps(out, indent=1))
+        return {"name": name}
+
+    def sim_defaults(self) -> dict:
+        sys.path.insert(0, str(COMP / "scripts"))
+        import sim2d
+
+        return sim2d.DEFAULTS
+
+    sim_jobs_: dict = {}
+
+    def sim_generate(self, body: dict) -> dict:
+        sys.path.insert(0, str(COMP / "scripts"))
+        import sim2d
+
+        env = str(body.get("env") or "")
+        ep = self.env_path(env)
+        if ep is None:
+            raise ValueError("no such environment")
+        name = re.sub(r"[^A-Za-z0-9_.-]", "_", str(body.get("name") or env))[:60]
+        if not name or name.startswith("_"):
+            raise ValueError("name: letters, digits, . _ -")
+        cfg = sim2d.merge(sim2d.DEFAULTS, {})
+        given = body.get("config") or {}
+        for sec in ("lidar", "robot", "odom"):  # only the known keys, as numbers
+            for k, v in (given.get(sec) or {}).items():
+                if k in cfg[sec]:
+                    cfg[sec][k] = None if v in (None, "") else float(v)
+        for k in ("seed", "laps"):
+            if given.get(k) not in (None, ""):
+                cfg[k] = int(given[k])
+        with self.lock:
+            j = self.sim_jobs_.get(name)
+            if j and j["proc"].poll() is None:
+                raise RuntimeError(f"{name}: being generated")
+            out = SIM_DIR / name
+            out.mkdir(parents=True, exist_ok=True)
+            (out / "request.json").write_text(json.dumps(cfg, indent=1))
+            cmd = ["nice", "-n", "10", sys.executable, str(COMP / "scripts" / "sim2d.py"), str(ep), str(out),
+                   "--config", str(out / "request.json")]
+            log = open(out / "sim.log", "w")
+            self.sim_jobs_[name] = {"proc": subprocess.Popen(cmd, stdout=log, stderr=subprocess.STDOUT), "started": time.time(),
+                                    "env": env}
+        return {"name": name, "dataset": "sim:" + name}
+
+    def sim_jobs(self) -> list[dict]:
+        out = []
+        for name, j in sorted(self.sim_jobs_.items(), key=lambda kv: -kv[1]["started"]):
+            rc = j["proc"].poll()
+            st = "running" if rc is None else "done" if rc == 0 else "failed"
+            meta = {}
+            if st == "done" and (SIM_DIR / name / "meta.json").exists():
+                meta = json.loads((SIM_DIR / name / "meta.json").read_text())
+            err = (SIM_DIR / name / "sim.log").read_text()[-400:] if st == "failed" else None
+            out.append({"name": name, "dataset": "sim:" + name, "env": j["env"], "status": st,
+                        "seconds": round(time.time() - j["started"], 1), "meta": meta, "error": err})
+        return out
+
+    # ---- walls (scripts/walls.py) on a finished run --------------------------------------------------------------
+    def walls(self, rid: str, snap: bool = False) -> dict:
+        if not NAME_RE.match(rid) or not (self.runs_dir / rid / "meta.json").exists():
+            raise ValueError("no such run")
+        run = self.runs_dir / rid
+        meta = json.loads((run / "meta.json").read_text())
+        ds = self.dataset(meta.get("dataset", ""))
+        tum = run / "out.tum"
+        if ds is None or not tum.exists() or tum.stat().st_size == 0:
+            raise ValueError("the run has no trajectory yet (or its dataset is gone)")
+        cmd = [sys.executable, str(COMP / "scripts" / "walls.py"), ds["bin"], str(tum), str(run / "walls")]
+        if ds.get("env") and ds.get("gt"):
+            cmd += ["--env", ds["env"], "--gt", ds["gt"]]
+        if snap:
+            cmd.append("--snap")
+        r = subprocess.run(cmd, capture_output=True, text=True, timeout=600)
+        if r.returncode != 0:
+            raise RuntimeError("walls.py: " + (r.stderr or r.stdout)[-300:])
+        out = json.loads((run / "walls" / "walls.json").read_text())
+        if ds.get("env"):
+            out["true_walls"] = json.loads(Path(ds["env"]).read_text()).get("walls", [])
+        return out
 
     def status(self, rid):
         p = self.procs.get(rid)
@@ -214,7 +386,7 @@ class Viewer:
             if len(running) >= self.max_runs:
                 raise RuntimeError(f"{len(running)} runs going (at most {self.max_runs}): stop one or wait")
             label = re.sub(r"[^A-Za-z0-9_.-]", "_", str(body.get("label") or "run"))[:40]
-            rid = time.strftime("%Y%m%d-%H%M%S") + f"-{ds['name']}-" + ("carto-" if fw == "cartographer" else "") + label
+            rid = time.strftime("%Y%m%d-%H%M%S") + "-" + ds["name"].replace(":", "-") + "-" + ("carto-" if fw == "cartographer" else "") + label
             run = self.runs_dir / rid
             run.mkdir()
             (run / "control.txt").write_text("")
@@ -364,9 +536,7 @@ class Viewer:
                                 "revisits_within_1m_pct": float(np.mean(et[lng] <= 1) * 100) if lng.any() else None,
                                 "max_cm": float(et.max() * 100), "n": int(len(et))}
         if ds and ds["gt"]:
-            from map_verify import tier2_gt, load_tum
-
-            out["ground_truth"] = tier2_gt(ds["gt"], load_tum(str(tum)))
+            out["ground_truth"] = gt_ate(ds["gt"], str(tum))
         return out
 
 
@@ -395,7 +565,7 @@ def make_handler(v: Viewer):
                     self.end_headers()
                     self.wfile.write(b)
                 elif u.path == "/api/datasets":
-                    self.send_json([{k: d[k] for k in ("name", "relations", "gt")} for d in datasets(v.extra)])
+                    self.send_json([{k: d.get(k) for k in ("name", "kind", "relations", "gt", "meta")} for d in datasets(v.extra)])
                 elif u.path == "/api/runs":
                     self.send_json(v.runs())
                 elif u.path == "/api/matchers":
