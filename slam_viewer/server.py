@@ -18,7 +18,8 @@ Two frameworks: ours (ct_frontend --slam) and Cartographer (cpp_frontend/build_c
 env "carto", official 2-D settings from cpp_frontend/carto.lua, odometry on, no IMU; CARTO_EVENTS writes the same
 event stream). Cartographer's result is carto_global.tum (scored like out.tum).
 
-API: GET /api/datasets, GET /api/runs, POST /api/start {dataset, framework: ours|cartographer, flags, params, label},
+API: GET /api/datasets, GET /api/runs, GET /api/matchers, POST /api/start {dataset, framework: ours|cartographer, matcher,
+flags, params, label},
 POST /api/param {run, key, value}, POST /api/stop {run}, GET /api/events?run=ID[&speed=S] (server-sent events: the
 file from its start, then as it grows; with speed > 0 a replay: paced by the log time, S x real time, no tail),
 GET /api/score?run=ID (relation error, or ATE against a ground-truth trajectory).
@@ -43,10 +44,25 @@ HERE = Path(__file__).resolve().parent
 COMP = HERE.parent  # the repository root
 # the run options the page offers: name -> ct_frontend arguments
 FLAGS = {"--lc-adaptive": ["--lc-adaptive"], "--lc-degenerate": ["--lc-degenerate"], "--lc-free-side": ["--lc-free-side"],
-         "--odom-check": ["--odom-check", "10"], "--fe-fix": ["--odom-tau", "0.06", "--rot-search", "1", "--rescue", "3"],
-         "--lc-pair-info": ["--lc-pair-info"], "--free-space": ["--free-space"]}
+         "--odom-check": ["--odom-check", "10"], "--fe-fix": ["--odom-tau", "0.06", "--rot-search", "1", "--rescue", "3", "--odom-stall", "2", "--odom-seed", "0.1"],
+         "--lc-bnb": ["--lc-bnb"], "--async": ["--async"],
+         "--lc-pair-info": ["--lc-pair-info"], "--free-space": ["--free-space"], "--map-opt": ["--map-opt", "3"]}
 SEG_RE = re.compile(r"^\d+:\d+(,\d+:\d+)*$")
 CARTO_BIN = COMP / "cpp_frontend" / "build_carto" / "carto_offline"
+# ct_frontend built with Ceres (-DWITH_CERES=ON in the carto env): the ceres-p2l matcher; its libraries from that env
+CERES_BIN = COMP / "cpp_frontend" / "build_ceres" / "ct_frontend"
+CERES_LIB = Path.home() / ".local/share/mamba/envs/carto/lib"
+# --matcher (cpp_frontend/matchers.hpp): name -> description
+MATCHERS = {
+    "ct": "continuous-time GICP / point-to-line with priors (default)",
+    "ct-p2l": "continuous-time, point-to-line only",
+    "ct-gicp": "continuous-time, GICP only",
+    "icp-p2l": "single-pose ICP, point-to-line, adaptive threshold (KISS-ICP)",
+    "icp-symm": "single-pose ICP, symmetric residuals (Rusinkiewicz 2019)",
+    "icp-p2c": "single-pose ICP, point-to-centroid",
+    "csm+ct": "correlative search (x, y, heading), then continuous-time refinement",
+    "ceres-p2l": "single-pose point-to-line solved by Ceres (needs build_ceres)",
+}
 T_RE = re.compile(rb'"t":(-?[0-9.]+)')
 NAME_RE = re.compile(r"^[A-Za-z0-9_.-]{1,80}$")
 
@@ -127,6 +143,13 @@ class Viewer:
             out.append({**meta, "id": r.name, "status": self.status(r.name)})
         return out
 
+    @staticmethod
+    def matcher_ok(name: str) -> bool:
+        return name != "ceres-p2l" or CERES_BIN.exists()
+
+    def matchers(self) -> list[dict]:
+        return [{"name": k, "about": v, "available": self.matcher_ok(k)} for k, v in MATCHERS.items()]
+
     def start(self, body):
         ds = self.dataset(str(body.get("dataset", "")))
         if ds is None:
@@ -154,6 +177,13 @@ class Viewer:
         if seg_from and (not NAME_RE.match(seg_from) or not (self.runs_dir / seg_from / "meta.json").exists()):
             raise ValueError("start poses: no such run")
         params = {str(k): float(v) for k, v in (body.get("params") or {}).items() if re.match(r"^[a-z_]{2,40}$", str(k))}
+        matcher = str(body.get("matcher") or "ct")
+        if fw != "ours":
+            matcher = None
+        elif matcher not in MATCHERS:
+            raise ValueError("matcher: one of " + ", ".join(MATCHERS))
+        elif not self.matcher_ok(matcher):
+            raise ValueError(f"matcher {matcher}: not built here (cpp_frontend/build_ceres, -DWITH_CERES=ON)")
         with self.lock:
             running = [k for k, p in self.procs.items() if p.poll() is None]
             if len(running) >= self.max_runs:
@@ -165,7 +195,13 @@ class Viewer:
             (run / "control.txt").write_text("")
             env = dict(os.environ)
             if fw == "ours":
-                argv = [self.bin, ds["bin"], str(run / "out.tum"), "--slam", *[a for f in flags for a in FLAGS[f]]]
+                exe = self.bin
+                if matcher == "ceres-p2l":
+                    exe = str(CERES_BIN)
+                    env["LD_LIBRARY_PATH"] = str(CERES_LIB) + ":" + env.get("LD_LIBRARY_PATH", "")
+                argv = [exe, ds["bin"], str(run / "out.tum"), "--slam", *[a for f in flags for a in FLAGS[f]]]
+                if matcher != "ct":
+                    argv += ["--matcher", matcher]
                 if realtime > 0:
                     argv += ["--realtime", f"{realtime:g}", "--realtime-mode", frames]
                 if segments:
@@ -181,7 +217,7 @@ class Viewer:
                 argv = ["micromamba", "run", "-n", "carto", str(CARTO_BIN), str(cbin), str(run / "carto"),
                         str(COMP / "cpp_frontend"), "carto.lua"]
                 env.update(CARTO_IMU="0", CARTO_ODOM="1", CARTO_EVENTS=str(run / "events.jsonl"))
-            meta = {"dataset": ds["name"], "framework": fw, "flags": flags, "params": params, "label": label,
+            meta = {"dataset": ds["name"], "framework": fw, "matcher": matcher, "flags": flags, "params": params, "label": label,
                     "segments": segments or None, "seg_init_run": seg_from or None, "realtime": realtime or None,
                     "frames": frames if realtime > 0 else None,
                     "argv": argv, "started": time.strftime("%Y-%m-%d %H:%M:%S")}
@@ -334,6 +370,8 @@ def make_handler(v: Viewer):
                     self.send_json([{k: d[k] for k in ("name", "relations", "gt")} for d in datasets(v.extra)])
                 elif u.path == "/api/runs":
                     self.send_json(v.runs())
+                elif u.path == "/api/matchers":
+                    self.send_json(v.matchers())
                 elif u.path == "/api/score":
                     self.send_json(v.score(self.run_id(q)))
                 elif u.path == "/api/events":

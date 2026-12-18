@@ -86,8 +86,10 @@
     <label><input type="checkbox" value="--lc-degenerate"> corridor matches</label>
     <label><input type="checkbox" value="--lc-free-side"> free side</label>
     <label><input type="checkbox" value="--odom-check"> odom check</label>
-    <label title="--odom-tau 0.06 --rot-search 1 --rescue 3: odometry timing jitter in the prior, heading search, rescue of lost scans"><input type="checkbox" value="--fe-fix" checked> front-end fixes</label>
+    <label title="--odom-tau 0.06 --rot-search 1 --rescue 3 --odom-stall 2 --odom-seed 0.1: odometry timing jitter in the prior, heading search, rescue of lost scans, frozen odometry not trusted"><input type="checkbox" value="--fe-fix" checked> front-end fixes</label>
     <label title="--lc-pair-info: corridor matches classified by line normals; big corridor corrections held and paired on their across-corridor offset and heading"><input type="checkbox" value="--lc-pair-info"> corridor-aware pairing</label>
+    <label title="--lc-bnb: the wide loop search by branch and bound over cached grid pyramids (about 7x faster)"><input type="checkbox" value="--lc-bnb" checked> fast loop search</label>
+    <label title="--async: loop search and optimisation on a worker thread; tracking stays real time, loops land a few keyframes later"><input type="checkbox" value="--async" checked> loop search in background</label>
   </div>
   <div class="row" title="only these scan ranges are processed (a:b,c:d); e.g. the first pass of a corridor and a later return to it">
     segments <input id="segments" placeholder="all scans (e.g. 5118:5800,10999:11600)" size="30"></div>
