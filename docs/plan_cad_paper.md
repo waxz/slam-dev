@@ -20,6 +20,15 @@ working days, rough.
 Configuration: the viewer's defaults for sims and OpenLORIS (Ceres, `--lc-adaptive --lc-bnb --async --free-space`,
 `--degen-remap` automatic); the published CARMEN settings for Freiburg.
 
+## Quick tests (done first; [quick_tests.md](quick_tests.md))
+
+- Q1, C1 stand-in: per-stretch extraction and merging. office_ring spurious 12.5 → 2.3 %, hub 37 → 19 %; witness
+  spread correlates with pose error (Spearman 0.44–0.66).
+- Q2, C2 stand-in: wall landmarks with rigid corrections per stretch. hub 6.21 → 4.45 cm (−28 %), office_ring 5.57 →
+  4.35 cm (−22 %).
+- Q3: single-scan arcs are off by 3.9 cm median and 18 cm p90 even at true poses; the map-level fit is within
+  0.06–2.1 cm.
+
 ## Phases
 
 Each phase ends at a milestone (M) with measurable checks. A phase is done only when every check holds, and the numbers
