@@ -117,7 +117,9 @@ struct KfParams {
   // --lc-bnb: the wide loop search by branch and bound over max-pooled grid pyramids (cached per submap) instead of
   // the coarse sweep on a blurred grid and its refined peaks: the best pose on the fine lattice, exhaustively
   bool lc_bnb = false;
-  double lc_bnb_cache_mb = 256;  // the cached pyramids' memory budget (least recently used dropped first)
+  double lc_bnb_cache_mb = 256;
+  int lc_bnb_levels = 7;
+  int lc_async_batch = 8;  // --async: at most this many waiting keyframes per job, the newest (0: all)  // the pyramid's depth cap: top cells 2^7 x 5 cm = 6.4 m; wider windows start from several  // the cached pyramids' memory budget (least recently used dropped first)
   double anchor_w = 1e10;  // the first submap origin is fixed (gauge)
   // --solver: the pose-graph solver. 0 gn-pcg: Gauss-Newton, each step by block-Jacobi preconditioned conjugate
   // gradients (the default without Ceres). 1 lm-pcg: Levenberg-Marquardt (Marquardt damping, steps accepted only when the robust cost
@@ -174,12 +176,12 @@ struct KfStats {
   double lt_cloud = 0, lt_grid = 0, lt_blur = 0, lt_coarse = 0, lt_refine = 0;
   double lt_pyr = 0, lt_bnb = 0;  // --lc-bnb: pyramid builds, branch and bound
   long bnb_nodes = 0, bnb_nodes2 = 0, pyr_built = 0, pyr_hits = 0;
-  double lt_bnb2 = 0;
+  double lt_bnb2 = 0, pyr_mb_max = 0;
   // tracking-thread time per keyframe stage (s): free-space insert, graph step, local map render, viewer events
   double tt_fs = 0, tt_graph = 0, tt_render = 0, tt_view = 0;
   double fs_cross_s = 0, fs_own_s = 0;
   long fs_cross_n = 0, fs_own_n = 0, fs_others = 0, fs_async_jobs = 0;  // of lt_bnb: the second (ambiguity) search
-  int map_opt_passes = 0, async_applied = 0;
+  int map_opt_passes = 0, async_applied = 0, async_skipped = 0;
   int keyframes = 0, submaps = 0, refinements = 0, renders = 0, submaps_degenerate = 0;
   // adaptive search: candidates by source, places, wide searches, big corrections held / confirmed, widest window
   int loops_src[5] = {0, 0, 0, 0, 0};  // accepted loops by candidate source (radius, overlap, place, fixed, sc)
@@ -237,7 +239,7 @@ class KeyframeMap {
         {"lc_every", &KfParams::lc_every}, {"lc_max_cand", &KfParams::lc_max_cand},
         {"lc_max_cand_adapt", &KfParams::lc_max_cand_adapt}, {"wide_recheck_kf", &KfParams::wide_recheck_kf},
         {"agree_kf", &KfParams::agree_kf}, {"lc_pair_info", &KfParams::lc_pair_info}, {"free_space", &KfParams::free_space},
-        {"fs_min_miss", &KfParams::fs_min_miss}, {"lc_merge", &KfParams::lc_merge}, {"lc_indep", &KfParams::lc_indep}, {"sc_knn", &KfParams::sc_knn}, {"sc_max_cand", &KfParams::sc_max_cand},
+        {"fs_min_miss", &KfParams::fs_min_miss}, {"lc_async_batch", &KfParams::lc_async_batch}, {"lc_bnb_levels", &KfParams::lc_bnb_levels}, {"lc_merge", &KfParams::lc_merge}, {"lc_indep", &KfParams::lc_indep}, {"sc_knn", &KfParams::sc_knn}, {"sc_max_cand", &KfParams::sc_max_cand},
         {"sc_gate", &KfParams::sc_gate}, {"solver", &KfParams::solver}, {"fs_every", &KfParams::fs_every}, {"pl_max_cand", &KfParams::pl_max_cand}, {"opt_every", &KfParams::opt_every}};
     static const std::pair<const char*, bool KfParams::*> bools[] = {
         {"lc_adapt", &KfParams::lc_adapt}, {"lc_overlap", &KfParams::lc_overlap}, {"lc_places", &KfParams::lc_places},
@@ -1161,10 +1163,15 @@ class KeyframeMap {
 
   int last_launch_ = 0;
 
-  void launch(int cur) {
+  void launch(int cur, bool all = false) {
     std::vector<int> due;
     for (int k = last_launch_ + kp_.lc_every; k <= cur; k += kp_.lc_every) due.push_back(k);
     if (due.empty() || due.back() != cur) due.push_back(cur);
+    // behind: only the newest lc_async_batch (the place the robot is now matters; older ones would land late)
+    if (!all && kp_.lc_async_batch > 0 && (int)due.size() > kp_.lc_async_batch) {
+      st_.async_skipped += (int)due.size() - kp_.lc_async_batch;
+      due.erase(due.begin(), due.end() - kp_.lc_async_batch);
+    }
     last_launch_ = cur;
     auto sn = std::make_shared<Snap>(snapshot());
     auto edges = std::make_shared<std::vector<GEdge>>(gedges_);
@@ -1221,6 +1228,7 @@ class KeyframeMap {
     st_.lt_coarse += o.st.lt_coarse, st_.lt_refine += o.st.lt_refine,
     st_.lt_pyr += o.st.lt_pyr, st_.lt_bnb += o.st.lt_bnb, st_.bnb_nodes += o.st.bnb_nodes, st_.bnb_nodes2 += o.st.bnb_nodes2, st_.lt_bnb2 += o.st.lt_bnb2, st_.pyr_built += o.st.pyr_built,
     st_.pyr_hits += o.st.pyr_hits, st_.opt_s += o.st.opt_s;
+    st_.pyr_mb_max = std::max(st_.pyr_mb_max, o.st.pyr_mb_max);
     for (int q = 0; q < 5; ++q) st_.loops_src[q] += o.st.loops_src[q];
     st_.cand_sc += o.st.cand_sc, st_.sc_queries += o.st.sc_queries;
     // the adaptive search's counters (places is counted by the tracker)
@@ -2176,7 +2184,7 @@ class KeyframeMap {
   void finish() {
     if (job_.valid()) apply(job_.get());
     if (kp_.async && kp_.graph && !kf_.empty() && (int)kf_.size() - 1 - last_launch_ >= kp_.lc_every) {
-      launch((int)kf_.size() - 1);  // the keyframes that came due while the last job ran: searched before the end
+      launch((int)kf_.size() - 1, true);  // the keyframes that came due while the last job ran: searched before the end
       apply(job_.get());
     }
     if (kp_.graph && std::any_of(gedges_.begin(), gedges_.end(), [](const GEdge& e) { return e.loop; })) {
@@ -2804,14 +2812,16 @@ class KeyframeMap {
     int nx = 0, ny = 0, nch = 1, H = 0;
     size_t bytes() const {
       size_t b = 0;
-      for (const auto& v : L) b += v.size() * sizeof(float);
+      for (const auto& v : L) b += v.size();
       return b;
     }
-    std::vector<std::vector<float>> L;  // L[h](i, j, ch) = max of the fine grid over cells [i, i + 2^h) x [j, j + 2^h)
-    inline float get(int h, int i, int j, int ch) const {
+    // L[h](i, j, ch) = max of the fine grid over cells [i, i + 2^h) x [j, j + 2^h), as bytes (likelihood x 255,
+    // rounded): the score bounds are exact for these values
+    std::vector<std::vector<uint8_t>> L;
+    inline uint8_t get(int h, int i, int j, int ch) const {
       const int pad = (1 << h) - 1, w = nx + pad, hh = ny + pad;
       i += pad, j += pad;
-      if (i < 0 || j < 0 || i >= w || j >= hh) return 0.f;
+      if (i < 0 || j < 0 || i >= w || j >= hh) return 0;
       return L[h][((size_t)j * w + i) * nch + ch];
     }
   };
@@ -2850,7 +2860,7 @@ class KeyframeMap {
     const double res = 0.05, sig = 0.05;
     // deep enough for the widest window (lc_win_t_max): one pyramid per submap serves every window size
     int H = 0;
-    while ((1 << H) < 2 * (int)std::round(std::max(wt, kp_.lc_win_t_max) / res) + 1) ++H;
+    while ((1 << H) < 2 * (int)std::round(std::max(wt, kp_.lc_win_t_max) / res) + 1 && H < kp_.lc_bnb_levels) ++H;
     const PyrKey key{sm, span, nch, H, cloud_fp(sn, sm, span)};
     {
       std::lock_guard<std::mutex> lk(pyr_mu_);
@@ -2871,8 +2881,8 @@ class KeyframeMap {
     P->nx = (int)std::ceil((x1 - x0 + 2 * m) / res) + 1, P->ny = (int)std::ceil((y1 - y0 + 2 * m) / res) + 1;
     const int nx = P->nx, ny = P->ny;
     P->L.resize(H + 1);
-    std::vector<float>& g = P->L[0];
-    g.assign((size_t)nx * ny * nch, 0.f);
+    std::vector<uint8_t>& g = P->L[0];
+    g.assign((size_t)nx * ny * nch, 0);
     const int R = (int)std::ceil(3 * sig / res);
     for (size_t i = 0; i < MX.size(); ++i) {  // the same Gaussian likelihood grid as the sweeps use
       const int ci = (int)std::floor((MX[i] - P->x0) / res), cj = (int)std::floor((MY[i] - P->y0) / res);
@@ -2887,32 +2897,33 @@ class KeyframeMap {
           const int ii = ci + di, jj = cj + dj;
           if (ii < 0 || jj < 0 || ii >= nx || jj >= ny) continue;
           const double cx = P->x0 + (ii + 0.5) * res - MX[i], cy = P->y0 + (jj + 0.5) * res - MY[i];
-          const float v = (float)std::exp(-0.5 * (cx * cx + cy * cy) / (sig * sig));
+          const uint8_t v = (uint8_t)std::lround(255.0 * std::exp(-0.5 * (cx * cx + cy * cy) / (sig * sig)));
           for (int q = 0; q < ncs; ++q) {
-            float& cell = g[((size_t)jj * nx + ii) * nch + cs[q]];
+            uint8_t& cell = g[((size_t)jj * nx + ii) * nch + cs[q]];
             cell = std::max(cell, v);
           }
         }
     }
     for (int h = 1; h <= H; ++h) {  // L[h](i) = max(L[h-1](i), L[h-1](i + 2^(h-1))), in x then in y
       const int half = 1 << (h - 1), pad = (1 << h) - 1, w = nx + pad, hh = ny + pad, padp = half - 1, hp = ny + padp;
-      std::vector<float> tx((size_t)w * hp * nch);  // x pass: rows of level h-1
+      std::vector<uint8_t> tx((size_t)w * hp * nch);  // x pass: rows of level h-1
       for (int j = -padp; j < ny; ++j)
         for (int i = -pad; i < nx; ++i)
           for (int c = 0; c < nch; ++c)
             tx[((size_t)(j + padp) * w + (i + pad)) * nch + c] = std::max(P->get(h - 1, i, j, c), P->get(h - 1, i + half, j, c));
       auto gx = [&](int i, int j, int c) {
         j += padp;
-        return (j < 0 || j >= hp) ? 0.f : tx[((size_t)j * w + (i + pad)) * nch + c];
+        return (j < 0 || j >= hp) ? (uint8_t)0 : tx[((size_t)j * w + (i + pad)) * nch + c];
       };
-      std::vector<float>& Lh = P->L[h];
-      Lh.assign((size_t)w * hh * nch, 0.f);
+      std::vector<uint8_t>& Lh = P->L[h];
+      Lh.assign((size_t)w * hh * nch, 0);
       for (int j = -pad; j < ny; ++j)
         for (int i = -pad; i < nx; ++i)
           for (int c = 0; c < nch; ++c)
             Lh[((size_t)(j + pad) * w + (i + pad)) * nch + c] = std::max(gx(i, j, c), gx(i, j + half, c));
     }
     ++st.pyr_built;
+    st.pyr_mb_max = std::max(st.pyr_mb_max, P->bytes() / 1048576.0);
     std::lock_guard<std::mutex> lk(pyr_mu_);
     pyr_cache_.emplace_front(key, P);
     size_t total = 0;
@@ -2945,17 +2956,20 @@ class KeyframeMap {
     }
     struct Node { float s; int a, ix, iy, h; };
     long nodes = 0;
-    auto bound = [&](int a, int ix, int iy, int h) {
-      ++nodes;
+    auto bound = [&](int a, int ix, int iy, int h, long& cnt) {
+      ++cnt;
       const int* I = &ci[(size_t)a * M];
       const int* J = &cj[(size_t)a * M];
       const int* C = &cc[(size_t)a * M];
-      double sum = 0;
+      long sum = 0;
       for (int k = 0; k < M; ++k) sum += py.get(h, I[k] + ix, J[k] + iy, C[k]);
-      return (float)(sum / M);
+      return (float)(sum / (255.0 * M));
     };
     const int H = py.H;
     // excl: the second search skips the zone around the best; a region wholly inside it is pruned
+    // the search: start cells bounded in parallel, then each explored depth-first by one thread (OpenMP); a region is
+    // pruned only when its bound is strictly below the best so far, and equal scores go to the smaller (heading, x,
+    // y) index, so the result does not depend on the threads' order
     auto search = [&](float thr, bool excl, int ba, int bx, int by, float stop_above) {
       Node out{-1.f, 0, 0, 0, 0};
       const int za = (int)std::floor(0.087 / str), zt = (int)std::floor(0.5 / res);
@@ -2972,39 +2986,58 @@ class KeyframeMap {
           for (int iy = -nt; iy <= nt; iy += 1 << H) {
             Node n{0.f, a, ix, iy, H};
             if (excl && inside(n)) continue;
-            n.s = bound(a, ix, iy, H);
             top.push_back(n);
           }
-      std::sort(top.begin(), top.end(), [](const Node& x, const Node& y) { return x.s > y.s; });
-      float best_s = thr;
-      bool done = false;
-      std::function<void(const Node&)> go = [&](const Node& n) {
-        if (done || n.s <= best_s) return;
-        if (n.h == 0) {
-          if (n.ix > nt || n.iy > nt) return;
-          if (excl && inside(n)) return;
-          best_s = n.s, out = n;
-          if (best_s > stop_above) done = true;
-          return;
-        }
-        const int half = 1 << (n.h - 1);
-        Node ch[4];
-        int m = 0;
-        for (int dx = 0; dx < 2; ++dx)
-          for (int dy = 0; dy < 2; ++dy) {
-            Node c{0.f, n.a, n.ix + dx * half, n.iy + dy * half, n.h - 1};
-            if (c.ix > nt || c.iy > nt) continue;
-            if (excl && inside(c)) continue;
-            c.s = bound(c.a, c.ix, c.iy, c.h);
-            ch[m++] = c;
-          }
-        std::sort(ch, ch + m, [](const Node& x, const Node& y) { return x.s > y.s; });
-        for (int k = 0; k < m && !done; ++k) go(ch[k]);
+      long cnt0 = 0;
+#pragma omp parallel for schedule(static) reduction(+ : cnt0) if (kp_.omp)
+      for (long t = 0; t < (long)top.size(); ++t) top[t].s = bound(top[t].a, top[t].ix, top[t].iy, H, cnt0);
+      nodes += cnt0;
+      std::sort(top.begin(), top.end(), [](const Node& x, const Node& y) {
+        return x.s > y.s || (x.s == y.s && std::tie(x.a, x.ix, x.iy) < std::tie(y.a, y.ix, y.iy));
+      });
+      std::atomic<float> best_s(thr);
+      std::atomic<bool> done(false);
+      std::mutex mu;
+      auto better = [](const Node& x, const Node& y) {
+        return x.s > y.s || (x.s == y.s && std::tie(x.a, x.ix, x.iy) < std::tie(y.a, y.ix, y.iy));
       };
-      for (const Node& n : top) {
-        if (done || n.s <= best_s) break;
-        go(n);
+      long cnt1 = 0;
+#pragma omp parallel for schedule(dynamic, 1) reduction(+ : cnt1) if (kp_.omp)
+      for (long t = 0; t < (long)top.size(); ++t) {
+        if (done.load(std::memory_order_relaxed) || top[t].s < best_s.load(std::memory_order_relaxed)) continue;
+        long cnt = 0;
+        std::function<void(const Node&)> go = [&](const Node& n) {
+          if (done.load(std::memory_order_relaxed) || n.s < best_s.load(std::memory_order_relaxed)) return;
+          if (n.h == 0) {
+            if (n.ix > nt || n.iy > nt) return;
+            if (excl && inside(n)) return;
+            std::lock_guard<std::mutex> lk(mu);
+            if (out.s < 0 || better(n, out)) {
+              out = n;
+              if (n.s > best_s.load()) best_s.store(n.s);
+              if (n.s > stop_above) done.store(true);
+            }
+            return;
+          }
+          const int half = 1 << (n.h - 1);
+          Node ch[4];
+          int m = 0;
+          for (int dx = 0; dx < 2; ++dx)
+            for (int dy = 0; dy < 2; ++dy) {
+              Node c{0.f, n.a, n.ix + dx * half, n.iy + dy * half, n.h - 1};
+              if (c.ix > nt || c.iy > nt) continue;
+              if (excl && inside(c)) continue;
+              c.s = bound(c.a, c.ix, c.iy, c.h, cnt);
+              ch[m++] = c;
+            }
+          std::sort(ch, ch + m, [&](const Node& x, const Node& y) { return better(x, y); });
+          for (int k = 0; k < m; ++k) go(ch[k]);
+        };
+        go(top[t]);
+        cnt1 += cnt;
       }
+      nodes += cnt1;
+      if (out.s >= 0 && out.s <= thr) out.s = -1.f;  // only a pose above the threshold counts
       return out;
     };
     const auto t0 = std::chrono::steady_clock::now();
@@ -3029,7 +3062,7 @@ class KeyframeMap {
       float bf = -1;
       for (int a = 0; a < NA; ++a)
         for (int ix = -nt; ix <= nt; ++ix)
-          for (int iy = -nt; iy <= nt; ++iy) bf = std::max(bf, bound(a, ix, iy, 0));
+          for (int iy = -nt; iy <= nt; ++iy) bf = std::max(bf, bound(a, ix, iy, 0, nodes));
       static long n_chk = 0, n_bad = 0;
       ++n_chk;
       if (std::fabs(bf - b.s) > 1e-5f) ++n_bad, std::fprintf(stderr, "bnb check: brute force %.6f, bnb %.6f\n", bf, b.s);

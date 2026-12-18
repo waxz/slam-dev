@@ -38,7 +38,9 @@
 #include <thread>
 #include <vector>
 #include <functional>
+#include <atomic>
 #include <list>
+#include <tuple>
 #include <mutex>
 #ifdef CT_WITH_CERES
 #include <ceres/ceres.h>
@@ -1534,9 +1536,9 @@ int main(int argc, char** argv) {
       std::snprintf(kb, sizeof(kb),
                     ", \"loop_checks\": %d, \"loop_cands\": %d, \"loops\": %d, \"rej_score\": %d, \"rej_ambiguous\": %d, "
                     "\"rej_degenerate\": %d, \"rej_inlier\": %d, \"rej_consistency\": %d, \"optimisations\": %d, "
-                    "\"loop_s\": %.2f, \"opt_s\": %.2f, \"max_opt_correction_cm\": %.1f, \"async_applied\": %d",
+                    "\"loop_s\": %.2f, \"opt_s\": %.2f, \"max_opt_correction_cm\": %.1f, \"async_applied\": %d, \"async_skipped\": %d",
                     K.loop_checks, K.loop_cands, K.loops, K.rej_score, K.rej_ambiguous, K.rej_degenerate, K.rej_inlier,
-                    K.rej_consistency, K.optimisations, K.loop_s, K.opt_s, K.max_opt_correction * 100, K.async_applied);
+                    K.rej_consistency, K.optimisations, K.loop_s, K.opt_s, K.max_opt_correction * 100, K.async_applied, K.async_skipped);
       ls += kb;
       std::snprintf(kb, sizeof(kb), ", \"loops_by_source\": {\"radius\": %d, \"overlap\": %d, \"place\": %d, \"fixed\": %d, \"sc\": %d}, "
                     "\"sc_queries\": %d, \"cand_sc\": %d", K.loops_src[0], K.loops_src[1], K.loops_src[2], K.loops_src[3],
@@ -1553,8 +1555,8 @@ int main(int argc, char** argv) {
       ls += kb;
       if (P.lc_bnb) {
         std::snprintf(kb, sizeof(kb), ", \"bnb\": {\"pyramid_s\": %.2f, \"search_s\": %.2f, \"second_s\": %.2f, \"nodes\": %ld, \"nodes_second\": %ld, "
-                      "\"built\": %ld, \"cached\": %ld}",
-                      K.lt_pyr, K.lt_bnb, K.lt_bnb2, K.bnb_nodes, K.bnb_nodes2, K.pyr_built, K.pyr_hits);
+                      "\"built\": %ld, \"cached\": %ld, \"pyramid_mb_max\": %.1f}",
+                      K.lt_pyr, K.lt_bnb, K.lt_bnb2, K.bnb_nodes, K.bnb_nodes2, K.pyr_built, K.pyr_hits, K.pyr_mb_max);
         ls += kb;
       }
       if (P.lc_adapt || P.lc_overlap || P.lc_places || P.lc_sc) {
