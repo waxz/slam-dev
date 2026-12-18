@@ -63,6 +63,14 @@ MATCHERS = {
     "csm+ct": "correlative search (x, y, heading), then continuous-time refinement",
     "ceres-p2l": "single-pose point-to-line solved by Ceres (needs build_ceres)",
 }
+# --solver (ct_kfmap.hpp): the pose-graph solver
+SOLVERS = {
+    "ceres": "Ceres, sparse Cholesky: same accuracy, 10-20x faster optimisation (default; needs build_ceres)",
+    "gn-pcg": "Gauss-Newton, preconditioned conjugate gradients",
+    "lm-pcg": "Levenberg-Marquardt on the same linear solver",
+}
+# --lc-detectors: loop candidate sources
+DETECTORS = ["radius", "overlap", "place", "sc"]
 T_RE = re.compile(rb'"t":(-?[0-9.]+)')
 NAME_RE = re.compile(r"^[A-Za-z0-9_.-]{1,80}$")
 
@@ -150,6 +158,10 @@ class Viewer:
     def matchers(self) -> list[dict]:
         return [{"name": k, "about": v, "available": self.matcher_ok(k)} for k, v in MATCHERS.items()]
 
+    def backends(self) -> dict:
+        return {"solvers": [{"name": k, "about": v, "available": k != "ceres" or CERES_BIN.exists()} for k, v in SOLVERS.items()],
+                "detectors": DETECTORS}
+
     def start(self, body):
         ds = self.dataset(str(body.get("dataset", "")))
         if ds is None:
@@ -184,6 +196,19 @@ class Viewer:
             raise ValueError("matcher: one of " + ", ".join(MATCHERS))
         elif not self.matcher_ok(matcher):
             raise ValueError(f"matcher {matcher}: not built here (cpp_frontend/build_ceres, -DWITH_CERES=ON)")
+        default_solver = "ceres" if CERES_BIN.exists() else "gn-pcg"
+        solver = str(body.get("solver") or default_solver) if fw == "ours" else None
+        if solver is not None and solver not in SOLVERS:
+            raise ValueError("solver: one of " + ", ".join(SOLVERS))
+        if solver == "ceres" and not CERES_BIN.exists():
+            raise ValueError("solver ceres: not built here (cpp_frontend/build_ceres, -DWITH_CERES=ON)")
+        detectors = body.get("detectors")
+        if fw != "ours" or detectors is None:
+            detectors = None
+        else:
+            detectors = [d for d in detectors if d in DETECTORS]
+            if not detectors:
+                raise ValueError("detectors: at least one of " + ", ".join(DETECTORS))
         with self.lock:
             running = [k for k, p in self.procs.items() if p.poll() is None]
             if len(running) >= self.max_runs:
@@ -196,12 +221,15 @@ class Viewer:
             env = dict(os.environ)
             if fw == "ours":
                 exe = self.bin
-                if matcher == "ceres-p2l":
+                if matcher == "ceres-p2l" or solver == "ceres":
                     exe = str(CERES_BIN)
                     env["LD_LIBRARY_PATH"] = str(CERES_LIB) + ":" + env.get("LD_LIBRARY_PATH", "")
                 argv = [exe, ds["bin"], str(run / "out.tum"), "--slam", *[a for f in flags for a in FLAGS[f]]]
                 if matcher != "ct":
                     argv += ["--matcher", matcher]
+                argv += ["--solver", solver]
+                if detectors is not None:
+                    argv += ["--lc-detectors", ",".join(detectors)]
                 if realtime > 0:
                     argv += ["--realtime", f"{realtime:g}", "--realtime-mode", frames]
                 if segments:
@@ -217,7 +245,7 @@ class Viewer:
                 argv = ["micromamba", "run", "-n", "carto", str(CARTO_BIN), str(cbin), str(run / "carto"),
                         str(COMP / "cpp_frontend"), "carto.lua"]
                 env.update(CARTO_IMU="0", CARTO_ODOM="1", CARTO_EVENTS=str(run / "events.jsonl"))
-            meta = {"dataset": ds["name"], "framework": fw, "matcher": matcher, "flags": flags, "params": params, "label": label,
+            meta = {"dataset": ds["name"], "framework": fw, "matcher": matcher, "solver": solver, "detectors": detectors, "flags": flags, "params": params, "label": label,
                     "segments": segments or None, "seg_init_run": seg_from or None, "realtime": realtime or None,
                     "frames": frames if realtime > 0 else None,
                     "argv": argv, "started": time.strftime("%Y-%m-%d %H:%M:%S")}
@@ -372,6 +400,8 @@ def make_handler(v: Viewer):
                     self.send_json(v.runs())
                 elif u.path == "/api/matchers":
                     self.send_json(v.matchers())
+                elif u.path == "/api/backends":
+                    self.send_json(v.backends())
                 elif u.path == "/api/score":
                     self.send_json(v.score(self.run_id(q)))
                 elif u.path == "/api/events":
