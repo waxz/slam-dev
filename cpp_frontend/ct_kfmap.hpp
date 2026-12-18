@@ -76,6 +76,14 @@ struct KfParams {
   int lc_max_cand_adapt = 4, wide_recheck_kf = 15;  // a submap is searched with a wide window at most every N keyframes
   double ov_dist = 3.0, ov_min = 0.3, ov_cell = 0.5;  // overlap: trajectory within ov_dist, or this fraction on the footprint
   double pl_turn = 0.6, pl_turn_dist = 4.0, pl_gap = 3.0, pl_open = 4.0;  // places: a turn within dist; spacing; openings
+  // loop candidate detectors (--lc-detectors): radius (submap origins within the uncertainty-scaled radius), overlap,
+  // place (lc_overlap / lc_places above), sc: Scan Context (Kim and Kim, IROS 2018), our own implementation for planar
+  // scans: a binary ring x sector occupancy of the last sc_back metres of path within sc_rmax, retrieved by ring key
+  // (rotation invariant), aligned by sector key, scored by 1 - mean column cosine; candidates below sc_thr are
+  // verified like a place (a wide search around the matched keyframe's pose turned by the descriptor's yaw)
+  bool lc_radius_src = true, lc_sc = false;
+  double sc_rmax = 12.0, sc_back = 8.0, sc_thr = 0.35, sc_win_t = 3.0, sc_win_r = 0.21;
+  int sc_knn = 10, sc_max_cand = 2, sc_gate = 1;
   double pl_min_sim = 0.6, pl_win_t = 2.5, pl_win_r = 0.17;  // place candidates: descriptor score; window around the place
   int pl_max_cand = 3;
   double big_t = 0.6, big_r = 0.087;          // a correction beyond these needs a second agreeing match
@@ -104,6 +112,15 @@ struct KfParams {
   bool lc_bnb = false;
   double lc_bnb_cache_mb = 256;  // the cached pyramids' memory budget (least recently used dropped first)
   double anchor_w = 1e10;  // the first submap origin is fixed (gauge)
+  // --solver: the pose-graph solver. 0 gn-pcg: Gauss-Newton, each step by block-Jacobi preconditioned conjugate
+  // gradients (the default without Ceres). 1 lm-pcg: Levenberg-Marquardt (Marquardt damping, steps accepted only when the robust cost
+  // falls) on the same linear solver. 2 ceres: Ceres, sparse Cholesky or CGNR (built with -DWITH_CERES=ON; then the default).
+  // All three minimise the same graph: edges with their information, Cauchy-weighted untrusted loops, unary factors
+#ifdef CT_WITH_CERES
+  int solver = 2;  // the default where Ceres is built in
+#else
+  int solver = 0;
+#endif
   bool async = false;  // loop search + optimisation on a worker thread (non-deterministic timing; off = reproducible)
   bool omp = true;     // OpenMP in the correlative loop search
   int map_opt = 0;         // >0: map optimisation passes after the run (multi-view alignment against all keyframes)
@@ -151,11 +168,12 @@ struct KfStats {
   // tracking-thread time per keyframe stage (s): free-space insert, graph step, local map render, viewer events
   double tt_fs = 0, tt_graph = 0, tt_render = 0, tt_view = 0;
   double fs_cross_s = 0, fs_own_s = 0;
-  long fs_cross_n = 0, fs_own_n = 0, fs_others = 0;  // of lt_bnb: the second (ambiguity) search
+  long fs_cross_n = 0, fs_own_n = 0, fs_others = 0, fs_async_jobs = 0;  // of lt_bnb: the second (ambiguity) search
   int map_opt_passes = 0, async_applied = 0;
   int keyframes = 0, submaps = 0, refinements = 0, renders = 0, submaps_degenerate = 0;
   // adaptive search: candidates by source, places, wide searches, big corrections held / confirmed, widest window
-  int cand_radius = 0, cand_overlap = 0, cand_place = 0, places = 0, wide_checks = 0, big_held = 0, big_confirmed = 0,
+  int loops_src[5] = {0, 0, 0, 0, 0};  // accepted loops by candidate source (radius, overlap, place, fixed, sc)
+  int cand_radius = 0, cand_overlap = 0, cand_place = 0, cand_sc = 0, sc_queries = 0, places = 0, wide_checks = 0, big_held = 0, big_confirmed = 0,
       big_expired = 0, big_rej_nb = 0, degen_hidden = 0, degen_kept = 0, ridge_kept = 0, rej_degen_big = 0;
   double max_win_t = 0, max_win_r = 0, max_big_t = 0, max_big_r = 0;
   double refine_s = 0, render_s = 0, max_correction = 0;
@@ -177,6 +195,7 @@ class KeyframeMap {
   void set_events(FILE* f) { ev_ = f; }
   void viewer_final() {  // after finish(): every submap (the last one too) and the final poses
     if (!ev_) return;
+    fs_wait();
     if (kp_.free_space) fs_global();  // the final poses: every submap judged on all its neighbours' grids
     // every submap re-sent: optimisation (loops, --map-opt) moved keyframes inside closed submaps since they were sent
     for (int sm = 0; sm < ev_closed_; ++sm) ev_submap(sm);
@@ -201,15 +220,19 @@ class KeyframeMap {
         {"pl_min_sim", &KfParams::pl_min_sim}, {"pl_win_t", &KfParams::pl_win_t}, {"pl_win_r", &KfParams::pl_win_r},
         {"lc_degen_scale", &KfParams::lc_degen_scale}, {"lc_sig_t", &KfParams::lc_sig_t},
         {"lc_sig_r", &KfParams::lc_sig_r}, {"lc_cauchy", &KfParams::lc_cauchy}, {"g_sig_turn", &KfParams::g_sig_turn},
-        {"lc_bnb_cache_mb", &KfParams::lc_bnb_cache_mb}};
+        {"lc_bnb_cache_mb", &KfParams::lc_bnb_cache_mb},
+        {"sc_rmax", &KfParams::sc_rmax}, {"sc_back", &KfParams::sc_back}, {"sc_thr", &KfParams::sc_thr},
+        {"sc_win_t", &KfParams::sc_win_t}, {"sc_win_r", &KfParams::sc_win_r}};
     static const std::pair<const char*, int KfParams::*> ints[] = {
         {"lc_every", &KfParams::lc_every}, {"lc_max_cand", &KfParams::lc_max_cand},
         {"lc_max_cand_adapt", &KfParams::lc_max_cand_adapt}, {"wide_recheck_kf", &KfParams::wide_recheck_kf},
         {"agree_kf", &KfParams::agree_kf}, {"lc_pair_info", &KfParams::lc_pair_info}, {"free_space", &KfParams::free_space},
-        {"fs_min_miss", &KfParams::fs_min_miss}, {"fs_every", &KfParams::fs_every}, {"pl_max_cand", &KfParams::pl_max_cand}, {"opt_every", &KfParams::opt_every}};
+        {"fs_min_miss", &KfParams::fs_min_miss}, {"sc_knn", &KfParams::sc_knn}, {"sc_max_cand", &KfParams::sc_max_cand},
+        {"sc_gate", &KfParams::sc_gate}, {"solver", &KfParams::solver}, {"fs_every", &KfParams::fs_every}, {"pl_max_cand", &KfParams::pl_max_cand}, {"opt_every", &KfParams::opt_every}};
     static const std::pair<const char*, bool KfParams::*> bools[] = {
         {"lc_adapt", &KfParams::lc_adapt}, {"lc_overlap", &KfParams::lc_overlap}, {"lc_places", &KfParams::lc_places},
-        {"lc_keep_degen", &KfParams::lc_keep_degen}, {"lc_free_side", &KfParams::lc_free_side}, {"lc_bnb", &KfParams::lc_bnb}};
+        {"lc_keep_degen", &KfParams::lc_keep_degen}, {"lc_free_side", &KfParams::lc_free_side}, {"lc_bnb", &KfParams::lc_bnb},
+        {"lc_radius_src", &KfParams::lc_radius_src}, {"lc_sc", &KfParams::lc_sc}};
     for (const auto& [n, m] : dbl)
       if (k == n) { kp_.*m = v; return true; }
     for (const auto& [n, m] : ints)
@@ -415,6 +438,117 @@ class KeyframeMap {
   }
   // submap sm's points judged: on its own grid (cross false), or on every overlapping submap's grid together (true)
   // at the current poses. Returns whether any point changed.
+  // ---- --async --free-space: the cross judgement of closed submaps on a worker thread
+  // Inputs are taken when a job starts: the keyframe poses (copied), the keyframes and the closed submaps' grids (by
+  // pointer: a closed submap's grid and a keyframe's points no longer change). The worker computes the ghost flags;
+  // the tracking thread writes them when the job is done (the loop worker reads snapshot copies of them).
+  struct FsJob {
+    std::vector<int> sms;
+    std::vector<Pose> P;
+    std::vector<const KfRec*> K;
+    std::vector<int> starts;
+    std::vector<const FsGrid*> G;
+    std::vector<std::array<double, 4>> box;
+  };
+  struct FsOut {
+    std::vector<std::pair<int, std::vector<uint8_t>>> gh;  // keyframe, its flags
+    std::vector<int> sms;
+    double s = 0;
+    long others = 0;
+  };
+  std::future<FsOut> fs_job_;
+  std::set<int> fs_queue_;
+
+  FsOut fs_judge(const FsJob& J) const {
+    const auto t0 = std::chrono::steady_clock::now();
+    FsOut out;
+    out.sms = J.sms;
+    const int nsub = (int)J.G.size();
+    auto wbox = [&](int q) {
+      const std::array<double, 4>& b = J.box[q];
+      const Pose& O = J.P[J.starts[q]];
+      const double c = std::cos(O.t), s = std::sin(O.t);
+      std::array<double, 4> w{1e18, 1e18, -1e18, -1e18};
+      for (double x : {b[0], b[2]})
+        for (double y : {b[1], b[3]}) {
+          const double X = O.x + c * x - s * y, Y = O.y + s * x + c * y;
+          w[0] = std::min(w[0], X), w[1] = std::min(w[1], Y), w[2] = std::max(w[2], X), w[3] = std::max(w[3], Y);
+        }
+      return w;
+    };
+    for (int sm : J.sms) {
+      const int o = J.starts[sm], end = J.starts[sm + 1];
+      const Pose& B = J.P[o];
+      const auto bb = wbox(sm);
+      std::vector<int> others;
+      std::vector<Pose> to_other;
+      for (int q = 0; q < nsub; ++q) {
+        if (q == sm || J.G[q]->empty()) continue;
+        const Pose& A = J.P[J.starts[q]];
+        if (std::hypot(A.x - B.x, A.y - B.y) > kp_.fs_cross_r) continue;
+        const auto qb = wbox(q);
+        const double m = kp_.fs_res;
+        if (!(qb[0] <= bb[2] + m && bb[0] <= qb[2] + m && qb[1] <= bb[3] + m && bb[1] <= qb[3] + m)) continue;
+        others.push_back(q), to_other.push_back(comp(inv(A), B));
+      }
+      out.others += (long)others.size();
+      const Pose io = inv(B);
+      for (int k = o; k < end; ++k) {
+        const KfRec& K = *J.K[k];
+        const Pose T = comp(io, J.P[k]);
+        const double c = std::cos(T.t), s = std::sin(T.t);
+        std::vector<uint8_t> v(K.px.size(), 0);
+        for (size_t j = 0; j < K.px.size(); ++j) {
+          const double x = T.x + c * K.px[j] - s * K.py[j], y = T.y + s * K.px[j] + c * K.py[j];
+          uint32_t hits = 0, misses = 0;
+          auto f = J.G[sm]->find(fs_key(fs_cell(x), fs_cell(y)));
+          if (f != J.G[sm]->end()) hits += f->second & 0xffff, misses += f->second >> 16;
+          for (size_t q = 0; q < others.size(); ++q) {
+            const Pose& U = to_other[q];
+            const double cu = std::cos(U.t), su = std::sin(U.t);
+            const double ox = U.x + cu * x - su * y, oy = U.y + su * x + cu * y;
+            const std::array<double, 4>& qb = J.box[others[q]];
+            if (ox < qb[0] - kp_.fs_res || oy < qb[1] - kp_.fs_res || ox > qb[2] + kp_.fs_res || oy > qb[3] + kp_.fs_res) continue;
+            auto g = J.G[others[q]]->find(fs_key(fs_cell(ox), fs_cell(oy)));
+            if (g != J.G[others[q]]->end()) hits += g->second & 0xffff, misses += g->second >> 16;
+          }
+          v[j] = fs_ghost(hits, misses) ? 1 : 0;
+        }
+        out.gh.emplace_back(k, std::move(v));
+      }
+    }
+    out.s = std::chrono::duration<double>(std::chrono::steady_clock::now() - t0).count();
+    return out;
+  }
+
+  void fs_launch(int closed) {
+    FsJob J;
+    J.sms.assign(fs_queue_.begin(), fs_queue_.end());
+    fs_queue_.clear();
+    const int nsub = std::min(closed, (int)fs_.size());
+    J.sms.erase(std::remove_if(J.sms.begin(), J.sms.end(), [&](int sm) { return sm >= nsub; }), J.sms.end());
+    if (J.sms.empty()) return;
+    J.P.reserve(kf_.size()), J.K.reserve(kf_.size());
+    for (const KfRec& k : kf_) J.P.push_back(k.pose), J.K.push_back(&k);
+    J.starts.assign(starts_.begin(), starts_.begin() + nsub + 1);  // the closed submaps and where the open one starts
+    for (int q = 0; q < nsub; ++q) J.G.push_back(&fs_[q]), J.box.push_back(fs_box_[q]);
+    fs_job_ = std::async(std::launch::async, [this, J = std::move(J)]() { return fs_judge(J); });
+  }
+
+  void fs_apply(FsOut o, int closed) {
+    std::set<int> changed;
+    for (auto& [k, v] : o.gh) {
+      if (k >= (int)kf_.size() || kf_[k].gh.size() != v.size()) continue;
+      if (kf_[k].gh != v) kf_[k].gh = std::move(v), changed.insert(kf_[k].submap);
+    }
+    for (int sm : changed)
+      if (sm < closed && sm < ev_closed_) ev_submap(sm);
+    st_.fs_cross_s += o.s, st_.fs_cross_n += (long)o.sms.size(), st_.fs_others += o.others, st_.fs_async_jobs++;
+  }
+  void fs_wait() {  // the end of the run: the last job applied before the final (synchronous) judgement
+    if (fs_job_.valid()) fs_apply(fs_job_.get(), (int)starts_.size() - 1);
+  }
+
   // a submap's grid box in the world (axis-aligned around its corners at the current origin pose)
   std::array<double, 4> fs_world_box(int sm) const {
     const std::array<double, 4>& b = fs_box_[sm];
@@ -1004,11 +1138,13 @@ class KeyframeMap {
     st_.lt_coarse += o.st.lt_coarse, st_.lt_refine += o.st.lt_refine,
     st_.lt_pyr += o.st.lt_pyr, st_.lt_bnb += o.st.lt_bnb, st_.bnb_nodes += o.st.bnb_nodes, st_.bnb_nodes2 += o.st.bnb_nodes2, st_.lt_bnb2 += o.st.lt_bnb2, st_.pyr_built += o.st.pyr_built,
     st_.pyr_hits += o.st.pyr_hits, st_.opt_s += o.st.opt_s;
+    for (int q = 0; q < 5; ++q) st_.loops_src[q] += o.st.loops_src[q];
+    st_.cand_sc += o.st.cand_sc, st_.sc_queries += o.st.sc_queries;
     st_.max_opt_correction = std::max(st_.max_opt_correction, o.st.max_opt_correction);
     st_.async_applied++;
   }
 
-  bool adaptive() const { return kp_.lc_adapt || kp_.lc_overlap || kp_.lc_places; }
+  bool adaptive() const { return kp_.lc_adapt || kp_.lc_overlap || kp_.lc_places || kp_.lc_sc || !kp_.lc_radius_src; }
 
   // ---- adaptive search ---------------------------------------------------------------------------------------------
   // relative uncertainty (translation, heading sigma) between keyframes a and b along the chain: the front end's
@@ -1244,6 +1380,115 @@ class KeyframeMap {
     bool wide;
   };
 
+  // ---- Scan Context (planar): descriptors cached per keyframe (the worker owns the cache, as with places)
+  static constexpr int kScR = 20, kScS = 60;
+  struct ScDesc {
+    std::array<uint8_t, kScR * kScS> d{};
+    std::array<float, kScR> ring{};
+    std::array<float, kScS> sec{};
+    int n = 0;
+  };
+  ScDesc sc_desc(const Snap& sn, int k) const {
+    ScDesc D;
+    const double p0 = sn.K[k]->path;
+    int a = k;
+    while (a > 0 && p0 - sn.K[a - 1]->path <= kp_.sc_back) --a;
+    const Pose ik = inv(sn.P[k]);
+    for (int j = a; j <= k; ++j) {
+      const Pose T = comp(ik, sn.P[j]);
+      const double c = std::cos(T.t), s = std::sin(T.t);
+      const KfRec& R = *sn.K[j];
+      for (size_t i = 0; i < R.px.size(); i += 2) {
+        const double x = T.x + c * R.px[i] - s * R.py[i], y = T.y + s * R.px[i] + c * R.py[i], r = std::hypot(x, y);
+        if (r < 0.3 || r >= kp_.sc_rmax) continue;
+        const int ring = std::min(kScR - 1, (int)(r / kp_.sc_rmax * kScR));
+        const int sec = (int)((std::atan2(y, x) + M_PI) / (2 * M_PI) * kScS) % kScS;
+        uint8_t& b = D.d[ring * kScS + sec];
+        D.n += !b, b = 1;
+      }
+    }
+    for (int r = 0; r < kScR; ++r)
+      for (int a2 = 0; a2 < kScS; ++a2) D.ring[r] += D.d[r * kScS + a2] / (float)kScS, D.sec[a2] += D.d[r * kScS + a2] / (float)kScR;
+    return D;
+  }
+  // 1 - mean cosine of the columns (sectors) both have, the query's turned by sh sectors
+  static double sc_dist(const ScDesc& q, const ScDesc& d, int sh) {
+    double sum = 0;
+    int nc = 0;
+    for (int a = 0; a < kScS; ++a) {
+      const int qa = (a + sh) % kScS;
+      double dot = 0, nq = 0, nd = 0;
+      for (int r = 0; r < kScR; ++r) {
+        const double u = q.d[r * kScS + qa], v = d.d[r * kScS + a];
+        dot += u * v, nq += u * u, nd += v * v;
+      }
+      if (nq == 0 || nd == 0) continue;
+      sum += dot / std::sqrt(nq * nd), ++nc;
+    }
+    return nc ? 1.0 - sum / nc : 2.0;
+  }
+  void sc_candidates(const Snap& sn, int cur, const std::vector<double>& UT, const std::vector<double>& UR,
+                     std::vector<Cand>& out, KfStats& st) const {
+    if ((int)sc_db_.size() < (int)sn.K.size()) sc_db_.resize(sn.K.size()), sc_ok_.resize(sn.K.size(), 0);
+    const int nsub = (int)sn.starts.size();
+    const ScDesc q = sc_desc(sn, cur);
+    if (q.n < 30) return;
+    st.sc_queries++;
+    // ring-key nearest neighbours among eligible keyframes of closed submaps
+    std::vector<std::pair<double, int>> nn;
+    for (int m = 0; m < cur; ++m) {
+      const int sm = sn.K[m]->submap;
+      if (sm >= nsub - kp_.render_submaps - 1 || !eligible(sn, sm, cur)) continue;
+      if (!sc_ok_[m]) sc_db_[m] = sc_desc(sn, m), sc_ok_[m] = 1;
+      if (sc_db_[m].n < 30) continue;
+      double d2 = 0;
+      for (int r = 0; r < kScR; ++r) d2 += (q.ring[r] - sc_db_[m].ring[r]) * (q.ring[r] - sc_db_[m].ring[r]);
+      nn.push_back({d2, m});
+    }
+    if ((int)nn.size() > kp_.sc_knn) std::partial_sort(nn.begin(), nn.begin() + kp_.sc_knn, nn.end()), nn.resize(kp_.sc_knn);
+    std::vector<Cand> got;
+    for (const auto& [d2, m] : nn) {
+      const ScDesc& D = sc_db_[m];
+      int best_sh = 0;
+      double bk = 1e18;
+      for (int sh = 0; sh < kScS; ++sh) {  // sector-key alignment
+        double e = 0;
+        for (int a = 0; a < kScS; ++a) e += (q.sec[(a + sh) % kScS] - D.sec[a]) * (q.sec[(a + sh) % kScS] - D.sec[a]);
+        if (e < bk) bk = e, best_sh = sh;
+      }
+      double dist = 2;
+      int sh_best = best_sh;
+      for (int dsh = -3; dsh <= 3; ++dsh) {
+        const int sh = (best_sh + dsh + kScS) % kScS;
+        const double dd = sc_dist(q, D, sh);
+        if (dd < dist) dist = dd, sh_best = sh;
+      }
+      if (dist > kp_.sc_thr) continue;
+      const double rot = wrap(-sh_best * 2 * M_PI / kScS);
+      const Pose target = comp(sn.P[m], Pose{0, 0, rot});
+      const int sm = sn.K[m]->submap;
+      if (kp_.sc_gate) {  // plausible given the uncertainty between the matched keyframe and now?
+        double ut = UT[sm], ur = UR[sm];
+        const KfRec& A = *sn.K[sn.starts[sm]];
+        const KfRec& B = *sn.K[m];
+        const double r2 = std::max(B.uth - A.uth, 0.0), l = B.path - A.path;
+        ur = std::sqrt(ur * ur + r2), ut = std::sqrt(ut * ut + std::max(B.ucum - A.ucum, 0.0) + l * l * r2 / 3.0);
+        const Pose& KP = sn.P[cur];
+        if (std::hypot(target.x - KP.x, target.y - KP.y) > kp_.u_k * ut + kp_.sc_win_t + 1.0 ||
+            std::fabs(wrap(target.t - KP.t)) > kp_.u_k * ur + kp_.sc_win_r + 0.17)
+          continue;
+      }
+      if (cur - last_wide_[sm] < kp_.wide_recheck_kf) continue;
+      bool dup = false;
+      for (const Cand& g : got) dup |= g.sm == sm;
+      if (dup) continue;
+      got.push_back({sm, comp(inv(sn.P[sn.starts[sm]]), target), kp_.sc_win_t, kp_.sc_win_r, 4, dist, true});
+    }
+    std::sort(got.begin(), got.end(), [](const Cand& a, const Cand& b) { return a.key < b.key; });
+    if ((int)got.size() > kp_.sc_max_cand) got.resize(kp_.sc_max_cand);
+    out.insert(out.end(), got.begin(), got.end());
+  }
+
   void search_adaptive(const Snap& sn, int cur, std::vector<GEdge>& found, KfStats& st, VoxelMap& scratch) const {
     const auto t0 = std::chrono::steady_clock::now();
     st.loop_checks++;
@@ -1269,7 +1514,7 @@ class KeyframeMap {
     }
     std::vector<Cand> est, pl;
     std::vector<double> UT, UR;
-    if (kp_.lc_adapt || kp_.lc_places) submap_unc(sn, cur, UT, UR);
+    if (kp_.lc_adapt || kp_.lc_places || kp_.lc_sc) submap_unc(sn, cur, UT, UR);
     for (int sm = 0; sm < nsub - kp_.render_submaps - 1; ++sm) {  // closed submaps not in the local map
       const int o = sn.starts[sm];
       if (!eligible(sn, sm, cur)) continue;
@@ -1282,7 +1527,7 @@ class KeyframeMap {
       const double d = std::hypot(KP.x - sn.P[o].x, KP.y - sn.P[o].y);
       int src = -1;
       double key = d;
-      if (d < radius) src = 0;
+      if (kp_.lc_radius_src && d < radius) src = 0;
       if (kp_.lc_overlap && d < radius + 60.0) {
         // the trajectory passes near the submap's keyframes, or the current scans fall on its footprint
         const int end = sm + 1 < nsub ? sn.starts[sm + 1] : (int)sn.K.size();
@@ -1341,6 +1586,7 @@ class KeyframeMap {
       std::sort(pl.begin(), pl.end(), [](const Cand& a, const Cand& b) { return a.key < b.key; });
       if ((int)pl.size() > kp_.pl_max_cand) pl.resize(kp_.pl_max_cand);
     }
+    if (kp_.lc_sc) sc_candidates(sn, cur, UT, UR, pl, st);
     std::vector<Cand> all = est;
     for (const Cand& c : pl) {  // a place candidate for a submap already searched around the same pose is redundant
       bool dup = false;
@@ -1349,12 +1595,18 @@ class KeyframeMap {
       if (!dup) all.push_back(c);
     }
     for (const Cand& c : all) {
+      struct Acc {  // the loops this candidate added, by its source (counted however the body ends)
+        std::vector<GEdge>& f;
+        size_t n0;
+        int* by;
+        ~Acc() { by[0] += (int)(f.size() - n0); }
+      } acc{found, found.size(), &st.loops_src[c.src < 0 || c.src > 4 ? 3 : c.src]};
       st.loop_cands++;
-      (c.src == 0 ? st.cand_radius : c.src == 1 ? st.cand_overlap : st.cand_place)++;
+      (c.src == 0 ? st.cand_radius : c.src == 1 ? st.cand_overlap : c.src == 4 ? st.cand_sc : st.cand_place)++;
       if (c.wide) st.wide_checks++, last_wide_[c.sm] = cur;
       st.max_win_t = std::max(st.max_win_t, c.wt), st.max_win_r = std::max(st.max_win_r, c.wr);
       GEdge e;
-      if (!match_at(sn, c.sm, c.src == 2 ? 1 : 0, cur, c.T0, c.wt, c.wr, c.wide, QX, QY, e, st, scratch, QA)) continue;
+      if (!match_at(sn, c.sm, c.src == 2 || c.src == 4 ? 1 : 0, cur, c.T0, c.wt, c.wr, c.wide, QX, QY, e, st, scratch, QA)) continue;
       // the correction it implies for the query keyframe: small ones are loops as before; big ones wait for a second
       Pose target = comp(sn.P[e.a], e.z);
       double dt = std::hypot(target.x - KP.x, target.y - KP.y);
@@ -1876,6 +2128,10 @@ class KeyframeMap {
  private:
   // sparse Gauss-Newton on all keyframe poses: block-Jacobi preconditioned conjugate gradient, first keyframe fixed
   void optimise(int iters, std::vector<Pose>& X, const std::vector<GEdge>& E, KfStats& st) const {
+    if (kp_.solver == 1) return optimise_lm(iters, X, E, st);
+#ifdef CT_WITH_CERES
+    if (kp_.solver == 2) return optimise_ceres(iters, X, E, st);
+#endif
     const auto t0 = std::chrono::steady_clock::now();
     const int n = (int)X.size(), D = 3 * n;
     std::vector<std::array<double, 9>> diag(n);
@@ -2015,6 +2271,262 @@ class KeyframeMap {
     st.opt_s += std::chrono::duration<double>(std::chrono::steady_clock::now() - t0).count();
   }
 
+  // ---- the graph model every solver shares: one edge's residual (in a's frame), its information (Cauchy-scaled for
+  // untrusted loops: iteratively reweighted, as the Gauss-Newton solver does), Jacobians with respect to a and b
+  void edge_model(const GEdge& e, const std::vector<Pose>& X, double res[3], double W[3][3], double Ja[3][3],
+                  double Jb[3][3], double* robust_cost = nullptr) const {
+    const Pose& A = X[e.a];
+    const Pose& B = X[e.b];
+    const double c = std::cos(A.t), s = std::sin(A.t), dx = B.x - A.x, dy = B.y - A.y;
+    res[0] = c * dx + s * dy - e.z.x, res[1] = -s * dx + c * dy - e.z.y, res[2] = wrap(B.t - A.t - e.z.t);
+    for (int i = 0; i < 3; ++i)
+      for (int j = 0; j < 3; ++j) W[i][j] = e.full ? e.W[3 * i + j] : (i != j ? 0 : i < 2 ? e.wt : e.wr);
+    double chi2 = 0;
+    for (int i = 0; i < 3; ++i)
+      for (int j = 0; j < 3; ++j) chi2 += res[i] * W[i][j] * res[j];
+    if (e.loop && !e.trusted) {
+      const double c2 = kp_.lc_cauchy * kp_.lc_cauchy;
+      if (robust_cost) *robust_cost += c2 * std::log1p(chi2 / c2);
+      const double sc = 1.0 / (1.0 + chi2 / c2);
+      for (int i = 0; i < 3; ++i)
+        for (int j = 0; j < 3; ++j) W[i][j] *= sc;
+    } else if (robust_cost) {
+      *robust_cost += chi2;
+    }
+    const double J1[3][3] = {{-c, -s, -s * dx + c * dy}, {s, -c, -c * dx - s * dy}, {0, 0, -1}};
+    const double J2[3][3] = {{c, s, 0}, {-s, c, 0}, {0, 0, 1}};
+    std::memcpy(Ja, J1, sizeof(J1)), std::memcpy(Jb, J2, sizeof(J2));
+  }
+  double graph_cost(const std::vector<Pose>& X, const std::vector<GEdge>& E, const Pose& X0) const {
+    double cost = 0, res[3], W[3][3], Ja[3][3], Jb[3][3];
+    const int n = (int)X.size();
+    for (const GEdge& e : E)
+      if (e.a < n && e.b < n) edge_model(e, X, res, W, Ja, Jb, &cost);
+    if (use_unary_)
+      for (int k = 0; k < n; ++k) {
+        if (k >= (int)unary_has_.size() || !unary_has_[k]) continue;
+        const double r[3] = {X[k].x - unary_obs_[k].x, X[k].y - unary_obs_[k].y, wrap(X[k].t - unary_obs_[k].t)};
+        for (int a = 0; a < 3; ++a)
+          for (int b = 0; b < 3; ++b) cost += r[a] * unary_info_[k][3 * a + b] * r[b];
+      }
+    const double d0[3] = {X[0].x - X0.x, X[0].y - X0.y, wrap(X[0].t - X0.t)};
+    cost += kp_.anchor_w * (d0[0] * d0[0] + d0[1] * d0[1] + d0[2] * d0[2]);
+    return cost;
+  }
+
+  // Levenberg-Marquardt on the shared model: normal equations as Gauss-Newton builds them, Marquardt damping
+  // (lambda x the diagonal), solved by block-Jacobi PCG; a step is kept only when the robust cost falls
+  void optimise_lm(int iters, std::vector<Pose>& X, const std::vector<GEdge>& E, KfStats& st) const {
+    const auto t0 = std::chrono::steady_clock::now();
+    const int n = (int)X.size(), D = 3 * n;
+    const std::vector<Pose> before = X;
+    const Pose X0 = X[0];
+    std::vector<std::array<double, 9>> diag(n), dg(n), pinv(n);
+    std::unordered_map<int64_t, std::array<double, 9>> off;
+    std::vector<double> g(D), x(D), r(D), z(D), p(D), q(D);
+    double lambda = 1e-4, cost = graph_cost(X, E, X0);
+    for (int it = 0; it < iters; ++it) {
+      for (auto& b : diag) b.fill(0.0);
+      off.clear();
+      std::fill(g.begin(), g.end(), 0.0);
+      double res[3], W[3][3], Ja[3][3], Jb[3][3];
+      for (const GEdge& e : E) {
+        if (e.a >= n || e.b >= n) continue;
+        edge_model(e, X, res, W, Ja, Jb);
+        const bool ab = e.a < e.b;
+        auto& blk = off[(int64_t)std::min(e.a, e.b) * n + std::max(e.a, e.b)];
+        double WJa[3][3] = {}, WJb[3][3] = {}, Wr[3] = {};
+        for (int i2 = 0; i2 < 3; ++i2)
+          for (int k2 = 0; k2 < 3; ++k2) {
+            Wr[i2] += W[i2][k2] * res[k2];
+            for (int j2 = 0; j2 < 3; ++j2) WJa[i2][j2] += W[i2][k2] * Ja[k2][j2], WJb[i2][j2] += W[i2][k2] * Jb[k2][j2];
+          }
+        for (int kk = 0; kk < 3; ++kk)
+          for (int p1 = 0; p1 < 3; ++p1) {
+            g[3 * e.a + p1] += Ja[kk][p1] * Wr[kk];
+            g[3 * e.b + p1] += Jb[kk][p1] * Wr[kk];
+            for (int m = 0; m < 3; ++m) {
+              diag[e.a][3 * p1 + m] += Ja[kk][p1] * WJa[kk][m];
+              diag[e.b][3 * p1 + m] += Jb[kk][p1] * WJb[kk][m];
+              if (ab) blk[3 * p1 + m] += Ja[kk][p1] * WJb[kk][m];
+              else blk[3 * p1 + m] += Jb[kk][p1] * WJa[kk][m];
+            }
+          }
+      }
+      if (use_unary_)
+        for (int k = 0; k < n; ++k) {
+          if (k >= (int)unary_has_.size() || !unary_has_[k]) continue;
+          const double rr[3] = {X[k].x - unary_obs_[k].x, X[k].y - unary_obs_[k].y, wrap(X[k].t - unary_obs_[k].t)};
+          for (int a = 0; a < 3; ++a)
+            for (int b = 0; b < 3; ++b) diag[k][3 * a + b] += unary_info_[k][3 * a + b], g[3 * k + a] += unary_info_[k][3 * a + b] * rr[b];
+        }
+      {
+        const double d0[3] = {X[0].x - X0.x, X[0].y - X0.y, wrap(X[0].t - X0.t)};
+        for (int p1 = 0; p1 < 3; ++p1) diag[0][3 * p1 + p1] += kp_.anchor_w, g[p1] += kp_.anchor_w * d0[p1];
+      }
+      bool accepted = false;
+      for (int tries = 0; tries < 6 && !accepted; ++tries) {
+        for (int k = 0; k < n; ++k) {
+          dg[k] = diag[k];
+          for (int p1 = 0; p1 < 3; ++p1) dg[k][3 * p1 + p1] += lambda * diag[k][3 * p1 + p1] + 1e-9;
+          const auto& m = dg[k];
+          const double a = m[0], b = m[1], c2 = m[2], d = m[3], ee = m[4], f = m[5], gg = m[6], h = m[7], i = m[8];
+          const double A = ee * i - f * h, B = -(d * i - f * gg), C = d * h - ee * gg, det = a * A + b * B + c2 * C;
+          const double id = std::fabs(det) > 1e-300 ? 1.0 / det : 0.0;
+          pinv[k] = {A * id, -(b * i - c2 * h) * id, (b * f - c2 * ee) * id, B * id, (a * i - c2 * gg) * id,
+                     -(a * f - c2 * d) * id, C * id, -(a * h - b * gg) * id, (a * ee - b * d) * id};
+        }
+        auto matvec = [&](const std::vector<double>& v, std::vector<double>& out) {
+          for (int k = 0; k < n; ++k)
+            for (int p1 = 0; p1 < 3; ++p1) {
+              double sum = 0;
+              for (int m = 0; m < 3; ++m) sum += dg[k][3 * p1 + m] * v[3 * k + m];
+              out[3 * k + p1] = sum;
+            }
+          for (const auto& [key, blk] : off) {
+            const int a = (int)(key / n), b = (int)(key % n);
+            for (int p1 = 0; p1 < 3; ++p1)
+              for (int m = 0; m < 3; ++m) out[3 * a + p1] += blk[3 * p1 + m] * v[3 * b + m], out[3 * b + m] += blk[3 * p1 + m] * v[3 * a + p1];
+          }
+        };
+        auto prec = [&](const std::vector<double>& v, std::vector<double>& out) {
+          for (int k = 0; k < n; ++k)
+            for (int p1 = 0; p1 < 3; ++p1) {
+              double sum = 0;
+              for (int m = 0; m < 3; ++m) sum += pinv[k][3 * p1 + m] * v[3 * k + m];
+              out[3 * k + p1] = sum;
+            }
+        };
+        std::fill(x.begin(), x.end(), 0.0);
+        for (int k = 0; k < D; ++k) r[k] = -g[k];
+        prec(r, z);
+        p = z;
+        double rz = 0, r0 = 0;
+        for (int k = 0; k < D; ++k) rz += r[k] * z[k], r0 += r[k] * r[k];
+        for (int cg = 0; cg < 500 && r0 > 0; ++cg) {
+          matvec(p, q);
+          double pq = 0;
+          for (int k = 0; k < D; ++k) pq += p[k] * q[k];
+          if (pq <= 0) break;
+          const double alpha = rz / pq;
+          double rr2 = 0;
+          for (int k = 0; k < D; ++k) x[k] += alpha * p[k], r[k] -= alpha * q[k], rr2 += r[k] * r[k];
+          if (rr2 < 1e-16 * r0) break;
+          prec(r, z);
+          double rz2 = 0;
+          for (int k = 0; k < D; ++k) rz2 += r[k] * z[k];
+          const double beta = rz2 / rz;
+          rz = rz2;
+          for (int k = 0; k < D; ++k) p[k] = z[k] + beta * p[k];
+        }
+        std::vector<Pose> Y(X);
+        for (int k = 0; k < n; ++k) Y[k] = {X[k].x + x[3 * k], X[k].y + x[3 * k + 1], wrap(X[k].t + x[3 * k + 2])};
+        const double c1 = graph_cost(Y, E, X0);
+        if (c1 < cost) X.swap(Y), cost = c1, lambda = std::max(lambda / 3, 1e-9), accepted = true;
+        else lambda *= 4;
+      }
+      if (!accepted) break;
+      double mx = 0;
+      for (int k = 0; k < D; ++k) mx = std::max(mx, std::fabs(x[k]));
+      if (mx < 1e-5) break;
+    }
+    double mc = 0;
+    for (int k = 0; k < n; ++k) mc = std::max(mc, std::hypot(X[k].x - before[k].x, X[k].y - before[k].y));
+    st.max_opt_correction = std::max(st.max_opt_correction, mc);
+    st.optimisations++;
+    st.opt_s += std::chrono::duration<double>(std::chrono::steady_clock::now() - t0).count();
+  }
+
+#ifdef CT_WITH_CERES
+  // Ceres on the shared model: whitened residuals (W = L L^T), Cauchy loss on untrusted loops, the first pose fixed
+  struct CeEdge {
+    Pose z;
+    double L[9];  // the information's Cholesky factor, upper (residual' = L^T res)
+    template <typename T>
+    bool operator()(const T* a, const T* b, T* out) const {
+      const T c = ceres::cos(a[2]), s = ceres::sin(a[2]), dx = b[0] - a[0], dy = b[1] - a[1];
+      T r[3] = {c * dx + s * dy - T(z.x), -s * dx + c * dy - T(z.y), b[2] - a[2] - T(z.t)};
+      r[2] = r[2] - T(2 * M_PI) * ceres::floor((r[2] + T(M_PI)) / T(2 * M_PI));
+      for (int i = 0; i < 3; ++i) {
+        out[i] = T(0);
+        for (int j = 0; j < 3; ++j) out[i] += T(L[3 * i + j]) * r[j];
+      }
+      return true;
+    }
+  };
+  struct CeUnary {
+    Pose o;
+    double L[9];
+    template <typename T>
+    bool operator()(const T* x, T* out) const {
+      T r[3] = {x[0] - T(o.x), x[1] - T(o.y), x[2] - T(o.t)};
+      r[2] = r[2] - T(2 * M_PI) * ceres::floor((r[2] + T(M_PI)) / T(2 * M_PI));
+      for (int i = 0; i < 3; ++i) {
+        out[i] = T(0);
+        for (int j = 0; j < 3; ++j) out[i] += T(L[3 * i + j]) * r[j];
+      }
+      return true;
+    }
+  };
+  static bool chol3(const double W[9], double L[9]) {  // W = U^T U, U upper: the residual is whitened by U
+    const double u00 = W[0] > 0 ? std::sqrt(W[0]) : 0;
+    if (u00 <= 0) return false;
+    const double u01 = W[1] / u00, u02 = W[2] / u00, d11 = W[4] - u01 * u01;
+    if (d11 <= 0) return false;
+    const double u11 = std::sqrt(d11), u12 = (W[5] - u01 * u02) / u11, d22 = W[8] - u02 * u02 - u12 * u12;
+    if (d22 <= 0) return false;
+    const double L2[9] = {u00, u01, u02, 0, u11, u12, 0, 0, std::sqrt(d22)};
+    std::memcpy(L, L2, sizeof(L2));
+    return true;
+  }
+  void optimise_ceres(int iters, std::vector<Pose>& X, const std::vector<GEdge>& E, KfStats& st) const {
+    const auto t0 = std::chrono::steady_clock::now();
+    const int n = (int)X.size();
+    const std::vector<Pose> before = X;
+    std::vector<std::array<double, 3>> v(n);
+    for (int k = 0; k < n; ++k) v[k] = {X[k].x, X[k].y, X[k].t};
+    ceres::Problem::Options po;
+    po.loss_function_ownership = ceres::TAKE_OWNERSHIP;
+    ceres::Problem prob(po);
+    for (const GEdge& e : E) {
+      if (e.a >= n || e.b >= n) continue;
+      double W[9];
+      for (int i = 0; i < 3; ++i)
+        for (int j = 0; j < 3; ++j) W[3 * i + j] = e.full ? e.W[3 * i + j] : (i != j ? 0 : i < 2 ? e.wt : e.wr);
+      CeEdge* f = new CeEdge{e.z, {}};
+      if (!chol3(W, f->L)) {  // a degenerate (corridor) information: regularised a little
+        for (int i = 0; i < 3; ++i) W[4 * i] += 1e-6;
+        if (!chol3(W, f->L)) { delete f; continue; }
+      }
+      ceres::LossFunction* loss = e.loop && !e.trusted ? new ceres::CauchyLoss(kp_.lc_cauchy) : nullptr;
+      prob.AddResidualBlock(new ceres::AutoDiffCostFunction<CeEdge, 3, 3, 3>(f), loss, v[e.a].data(), v[e.b].data());
+    }
+    if (use_unary_)
+      for (int k = 0; k < n; ++k) {
+        if (k >= (int)unary_has_.size() || !unary_has_[k]) continue;
+        CeUnary* f = new CeUnary{unary_obs_[k], {}};
+        if (!chol3(unary_info_[k].data(), f->L)) { delete f; continue; }
+        prob.AddResidualBlock(new ceres::AutoDiffCostFunction<CeUnary, 3, 3>(f), nullptr, v[k].data());
+      }
+    if (prob.HasParameterBlock(v[0].data())) prob.SetParameterBlockConstant(v[0].data());
+    ceres::Solver::Options opt;
+    opt.linear_solver_type = ceres::IsSparseLinearAlgebraLibraryTypeAvailable(ceres::SUITE_SPARSE) ||
+                                     ceres::IsSparseLinearAlgebraLibraryTypeAvailable(ceres::EIGEN_SPARSE)
+                                 ? ceres::SPARSE_NORMAL_CHOLESKY
+                                 : ceres::CGNR;
+    opt.max_num_iterations = iters;
+    opt.num_threads = 1;
+    ceres::Solver::Summary sum;
+    ceres::Solve(opt, &prob, &sum);
+    for (int k = 0; k < n; ++k) X[k] = {v[k][0], v[k][1], wrap(v[k][2])};
+    double mc = 0;
+    for (int k = 0; k < n; ++k) mc = std::max(mc, std::hypot(X[k].x - before[k].x, X[k].y - before[k].y));
+    st.max_opt_correction = std::max(st.max_opt_correction, mc);
+    st.optimisations++;
+    st.opt_s += std::chrono::duration<double>(std::chrono::steady_clock::now() - t0).count();
+  }
+#endif
+
   KfParams kp_;
   const Params& fp_;
   VoxelMap vm_, tmp_;
@@ -2022,7 +2534,7 @@ class KeyframeMap {
   std::deque<KfRec> kf_;
   KfStats st_;
   int sub_first_ = 0, prev_first_ = 0, run_ = 0;
-  std::vector<FsGrid> fs_;               // --free-space: each submap's grid
+  std::deque<FsGrid> fs_;                // --free-space: each submap's grid (a deque: the worker holds pointers)
   std::vector<std::array<double, 4>> fs_box_;  // its cells' bounding box in the submap's frame (x0, y0, x1, y1)
   std::vector<int64_t> fs_miss_, fs_hit_;  // scratch
   std::set<int> fs_dirty_;               // submaps whose points changed since they were last sent
@@ -2105,7 +2617,26 @@ class KeyframeMap {
   }
   void viewer_tick() {
     const int closed = (int)starts_.size() - 1;  // submaps before the open one
-    if (kp_.free_space && ev_closed_ < closed) {  // a submap closed: it and its neighbours judged on all their grids
+    if (kp_.free_space && kp_.async) {  // the cross judgement on the worker: queued here, applied when done
+      if (fs_job_.valid() && fs_job_.wait_for(std::chrono::seconds(0)) == std::future_status::ready)
+        fs_apply(fs_job_.get(), closed);
+      if (ev_closed_ < closed) {
+        for (int sm = ev_closed_; sm < closed; ++sm) fs_queue_.insert(sm);
+        for (int sm = 0; sm < ev_closed_; ++sm)
+          for (int q = ev_closed_; q < closed; ++q)
+            if (std::hypot(kf_[starts_[sm]].pose.x - kf_[starts_[q]].pose.x, kf_[starts_[sm]].pose.y - kf_[starts_[q]].pose.y) <=
+                    kp_.fs_cross_r && fs_overlap(sm, q)) {
+              fs_queue_.insert(sm);
+              break;
+            }
+      }
+      if (st_.optimisations > ev_opts_seen_) fs_pending_ = true;
+      if (fs_pending_ && (int)kf_.size() - fs_global_kf_ >= kp_.fs_every) {
+        for (int sm = 0; sm < closed; ++sm) fs_queue_.insert(sm);
+        fs_pending_ = false, fs_global_kf_ = (int)kf_.size();
+      }
+      if (!fs_job_.valid() && !fs_queue_.empty()) fs_launch(closed);
+    } else if (kp_.free_space && ev_closed_ < closed) {  // a submap closed: it and its neighbours judged on all their grids
       for (int sm = ev_closed_; sm < closed; ++sm) fs_classify(sm, true);
       // an earlier submap cleaned by the new one(s): only those within fs_cross_r of one can change
       for (int sm = 0; sm < ev_closed_; ++sm) {
@@ -2118,8 +2649,8 @@ class KeyframeMap {
     }
     for (; ev_closed_ < closed; ++ev_closed_) ev_submap(ev_closed_);
     if (kf_.size() % 20 == 0 && !starts_.empty()) ev_submap((int)starts_.size() - 1);  // the open one, as it grows
-    if (st_.optimisations > ev_opts_seen_) fs_pending_ = kp_.free_space;
-    if (fs_pending_ && (int)kf_.size() - fs_global_kf_ >= kp_.fs_every) {
+    if (!kp_.async && st_.optimisations > ev_opts_seen_) fs_pending_ = kp_.free_space;
+    if (!kp_.async && fs_pending_ && (int)kf_.size() - fs_global_kf_ >= kp_.fs_every) {
       // the poses changed: the global judgement again (rate-limited), changed submaps re-sent
       fs_global();
       for (int sm : fs_dirty_)
@@ -2139,7 +2670,7 @@ class KeyframeMap {
   // search); w: the search window (m, rad); i, t: the keyframe's scan and time
   void ev_loop(const char* kind, const Snap& sn, int cur, const GEdge& e, int src, double wt, double wr) const {
     if (!ev_) return;
-    static const char* SRC[] = {"radius", "overlap", "place", "fixed"};
+    static const char* SRC[] = {"radius", "overlap", "place", "fixed", "sc"};
     const Pose& P = sn.P[cur];
     const Pose& O = sn.P[e.a];
     const Pose q = comp(O, e.z);
@@ -2150,7 +2681,7 @@ class KeyframeMap {
                  "\"o\":[%.3f,%.3f,%.4f],\"oi\":%d,\"sm\":%d,\"src\":\"%s\",\"w\":[%.2f,%.3f],\"dg\":%d,\"ax\":%.4f,"
                  "\"H\":[%.4g,%.4g,%.4g,%.4g,%.4g,%.4g],\"tr\":%.4f,\"trn\":%.4f}\n",
                  kind, sn.K[cur]->scan, sn.K[cur]->t, P.x, P.y, P.t, q.x, q.y, q.t, O.x, O.y, O.t, sn.K[e.a]->scan, sm,
-                 SRC[src < 0 || src > 3 ? 3 : src], wt, wr, (int)e.degen, e.axis, e.Hraw[0], e.Hraw[1], e.Hraw[2], e.Hraw[4],
+                 SRC[src < 0 || src > 4 ? 3 : src], wt, wr, (int)e.degen, e.axis, e.Hraw[0], e.Hraw[1], e.Hraw[2], e.Hraw[4],
                  e.Hraw[5], e.Hraw[8], e.tr, e.trn);
     ev_out(buf);
   }
@@ -2410,6 +2941,8 @@ class KeyframeMap {
   mutable std::vector<std::vector<int64_t>> footprint_;        // per submap: occupied cells (sorted), its frame
   mutable std::vector<std::array<uint8_t, 720>> place_desc_;   // per place: descriptor (both sides), when known
   mutable std::vector<uint8_t> place_desc_ok_;
+  mutable std::vector<ScDesc> sc_db_;  // --lc-detectors sc: per keyframe descriptor, when computed
+  mutable std::vector<uint8_t> sc_ok_;
   std::vector<int> starts_;  // first keyframe of every submap
   bool sub_degen_ = false;
 };

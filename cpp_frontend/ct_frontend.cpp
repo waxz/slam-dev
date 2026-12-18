@@ -171,10 +171,16 @@ struct Params {
   // --slam adaptive loop search (ct_kfmap.hpp KfParams): windows and radius grow with the uncertainty; overlap and
   // place (intersection) triggers; big corrections confirmed by a second match. --lc-adaptive: all three
   bool lc_adapt = false, lc_overlap = false, lc_places = false;
+  bool lc_radius_src = true, lc_sc = false;  // --lc-detectors (radius, sc; overlap and place above)
   double lc_unc[3] = {0.012, 0.05, 3.0};           // heading random walk rad/sqrt(m), per-turn rad/rad, k sigma
   double lc_max[3] = {40.0, 12.0, 0.7};            // radius, window translation, window rotation at most
   bool lc_keep_degen = false;                      // --lc-degenerate: keep corridor matches (Hessian-weighted)
   bool lc_free_side = false;                       // --lc-free-side: walls match only from the side they were seen
+#ifdef CT_WITH_CERES
+  int solver = 2;                                  // --solver gn-pcg|lm-pcg|ceres (ct_kfmap.hpp); ceres where built in
+#else
+  int solver = 0;                                  // --solver gn-pcg|lm-pcg|ceres (ct_kfmap.hpp)
+#endif
   bool lc_bnb = false;                             // --lc-bnb: the wide loop search by branch and bound (ct_kfmap.hpp)
   // the live viewer (slam_viewer): events as JSON lines; a control file re-read while running (lines "name value");
   // --kp name=value: a keyframe-map parameter at the start (the same names)
@@ -772,6 +778,22 @@ int main(int argc, char** argv) {
     else if (s == "--lc-degenerate") P.lc_keep_degen = true;
     else if (s == "--lc-free-side") P.lc_free_side = true;
     else if (s == "--lc-bnb") P.lc_bnb = true;
+    else if (s == "--lc-detectors") {  // radius,overlap,place,sc
+      const std::string v = std::string(",") + argv[++a] + ",";
+      auto has = [&](const char* k) { return v.find(std::string(",") + k + ",") != std::string::npos; };
+      P.lc_radius_src = has("radius"), P.lc_overlap = has("overlap"), P.lc_places = has("place"), P.lc_sc = has("sc");
+    }
+    else if (s == "--solver") {
+      const std::string v = argv[++a];
+      P.solver = v == "gn-pcg" ? 0 : v == "lm-pcg" ? 1 : v == "ceres" ? 2 : -1;
+#ifndef CT_WITH_CERES
+      if (P.solver == 2) P.solver = -2;
+#endif
+      if (P.solver < 0) {
+        std::fprintf(stderr, P.solver == -2 ? "--solver ceres: build with -DWITH_CERES=ON\n" : "--solver: gn-pcg, lm-pcg or ceres\n");
+        return 2;
+      }
+    }
     else if (s == "--lc-pair-info") P.kp_set.push_back({"lc_pair_info", 1.0});
     else if (s == "--free-space") P.kp_set.push_back({"free_space", 1.0});
     else if (s == "--events") P.events = argv[++a];
@@ -880,6 +902,8 @@ int main(int argc, char** argv) {
   KP.lc_adapt = P.lc_adapt;
   KP.lc_overlap = P.lc_overlap;
   KP.lc_places = P.lc_places;
+  KP.lc_radius_src = P.lc_radius_src;
+  KP.lc_sc = P.lc_sc;
   KP.u_th_rw = P.lc_unc[0];
   KP.u_th_turn = P.lc_unc[1];
   KP.u_k = P.lc_unc[2];
@@ -889,6 +913,7 @@ int main(int argc, char** argv) {
   KP.lc_keep_degen = P.lc_keep_degen;
   KP.lc_free_side = P.lc_free_side;
   KP.lc_bnb = P.lc_bnb;
+  KP.solver = P.solver;
   KP.lc_degen_scale = P.lc_degen_scale;
   KeyframeMap kmap(KP, P);
   for (const auto& [k, v] : P.kp_set)
@@ -1505,11 +1530,15 @@ int main(int argc, char** argv) {
                     K.loop_checks, K.loop_cands, K.loops, K.rej_score, K.rej_ambiguous, K.rej_degenerate, K.rej_inlier,
                     K.rej_consistency, K.optimisations, K.loop_s, K.opt_s, K.max_opt_correction * 100, K.async_applied);
       ls += kb;
+      std::snprintf(kb, sizeof(kb), ", \"loops_by_source\": {\"radius\": %d, \"overlap\": %d, \"place\": %d, \"fixed\": %d, \"sc\": %d}, "
+                    "\"sc_queries\": %d, \"cand_sc\": %d", K.loops_src[0], K.loops_src[1], K.loops_src[2], K.loops_src[3],
+                    K.loops_src[4], K.sc_queries, K.cand_sc);
+      ls += kb;
       std::snprintf(kb, sizeof(kb), ", \"keyframe_time_s\": {\"free_space\": %.2f, \"graph\": %.2f, \"render\": %.2f, \"viewer\": %.2f}",
                     K.tt_fs, K.tt_graph, K.tt_render, K.tt_view);
       ls += kb;
-      std::snprintf(kb, sizeof(kb), ", \"fs_classify\": {\"own_s\": %.2f, \"own_n\": %ld, \"cross_s\": %.2f, \"cross_n\": %ld, \"others\": %ld}",
-                    K.fs_own_s, K.fs_own_n, K.fs_cross_s, K.fs_cross_n, K.fs_others);
+      std::snprintf(kb, sizeof(kb), ", \"fs_classify\": {\"own_s\": %.2f, \"own_n\": %ld, \"cross_s\": %.2f, \"cross_n\": %ld, \"others\": %ld, \"async_jobs\": %ld}",
+                    K.fs_own_s, K.fs_own_n, K.fs_cross_s, K.fs_cross_n, K.fs_others, K.fs_async_jobs);
       ls += kb;
       std::snprintf(kb, sizeof(kb), ", \"loop_time_s\": {\"cloud\": %.2f, \"grid\": %.2f, \"blur\": %.2f, \"coarse\": %.2f, "
                     "\"refine\": %.2f}", K.lt_cloud, K.lt_grid, K.lt_blur, K.lt_coarse, K.lt_refine);
@@ -1520,7 +1549,7 @@ int main(int argc, char** argv) {
                       K.lt_pyr, K.lt_bnb, K.lt_bnb2, K.bnb_nodes, K.bnb_nodes2, K.pyr_built, K.pyr_hits);
         ls += kb;
       }
-      if (P.lc_adapt || P.lc_overlap || P.lc_places) {
+      if (P.lc_adapt || P.lc_overlap || P.lc_places || P.lc_sc) {
         std::snprintf(kb, sizeof(kb),
                       ", \"cand_radius\": %d, \"cand_overlap\": %d, \"cand_place\": %d, \"places\": %d, \"wide_checks\": %d, "
                       "\"big_held\": %d, \"big_confirmed\": %d, \"big_expired\": %d, \"big_rej_nb\": %d, \"max_win_t\": %.2f, "
@@ -1596,11 +1625,11 @@ int main(int argc, char** argv) {
       "{\"ms_per_scan\": %.3f, \"registered\": %d, \"corr_mean\": %.0f, \"iters_mean\": %.2f, \"voxels\": %zu, "
       "\"pre_ms\": %.3f, \"reg_ms\": %.3f, \"insert_ms\": %.3f, \"crop_ms\": %.3f, \"lines_per_scan\": %.0f, "
       "\"noise\": %.4f, \"scan_noise\": %.4f, \"fallbacks\": %d, \"gicp_scans\": %d, \"cal_scale\": %.4f, "
-      "\"cal_bias\": %.5f, \"cal_updates\": %d, \"matcher\": \"%s\"%s%s%s}\n",
+      "\"cal_bias\": %.5f, \"cal_updates\": %d, \"matcher\": \"%s\", \"solver\": \"%s\"%s%s%s}\n",
       1e3 * el / n, n_reg, n_reg ? sum_corr / n_reg : 0.0, n_reg ? sum_iter / n_reg : 0.0, map.size(),
       1e3 * t_pre / n, 1e3 * t_reg / n, 1e3 * t_ins / n, 1e3 * t_crop / n,
       static_cast<double>(map.lines_built) / n, noise_ema, scan_noise, n_fallback, n_gicp_scans, cal_scale, cal_bias, cal_n,
-      MT->name(), MT->stats().c_str(), ps.c_str(), ls.c_str());
+      MT->name(), P.solver == 2 ? "ceres" : P.solver == 1 ? "lm-pcg" : "gn-pcg", MT->stats().c_str(), ps.c_str(), ls.c_str());
   if (fev) {  // the same summary as the last event; the final poses after the run's last optimisation
     std::fprintf(fev, "{\"e\":\"end\",\"el\":%.2f,\"out\":\"%s\"}\n", el, argv[2]);
     std::fclose(fev);

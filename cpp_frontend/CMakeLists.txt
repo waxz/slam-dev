@@ -13,9 +13,15 @@ find_package(Threads REQUIRED)
 add_executable(ct_frontend ct_frontend.cpp)
 target_link_libraries(ct_frontend PRIVATE OpenMP::OpenMP_CXX Threads::Threads)
 target_compile_options(ct_frontend PRIVATE -Wall -Wextra)
-# --matcher ceres-p2l (matchers.hpp): build where Ceres is installed, e.g. in the Cartographer conda env,
+# Build where Ceres is installed, e.g. in the Cartographer conda env,
 #   micromamba run -n carto cmake -S . -B build_ceres -DWITH_CERES=ON && cmake --build build_ceres --target ct_frontend
-option(WITH_CERES "add the Ceres point-to-line matcher to ct_frontend" OFF)
+# Ceres: the default pose-graph solver (--solver ceres) and the ceres-p2l matcher. On when Ceres is found
+# (e.g. in the Cartographer conda env); -DWITH_CERES=OFF forces the plain build (--solver gn-pcg by default)
+if(NOT DEFINED WITH_CERES)
+  find_package(Ceres QUIET)
+  set(WITH_CERES ${Ceres_FOUND})
+endif()
+option(WITH_CERES "build ct_frontend with Ceres (default solver, ceres-p2l matcher)" OFF)
 if(WITH_CERES)
   find_package(Ceres REQUIRED)
   target_compile_definitions(ct_frontend PRIVATE CT_WITH_CERES)
