@@ -7,6 +7,12 @@ scan's information along its weak direction is dropped and the wheel odometry de
 loops then close the map, better than this offline pass (11 cm). Off with `--odom-tau` (the CARMEN logs, where
 forcing it costs 0.1–0.3 cm). The offline GPU search remains as a tool, in the viewer's GPU tab.
 
+**On the fixed SLAM output it makes things worse** (same settings): rooms 0.32 → 1.09 cm, hub 6.2 → 11.5 cm (254 wrong
+loops), office_ring 5.6 → 105 cm (1,152 wrong loops), corridor unchanged (no loop accepted). With an accurate input the
+drift gate (0.5 m + 2 % of the path) is far looser than the trajectory's error, so repeated structure (doors at a fixed
+spacing) gets through, and loops measured on 4 cm fields are noisier than the trajectory. Use it as a diagnostic, not as
+a correction; the online back end is better.
+
 Script: `scripts/bench/gpu_loop_search.py <scans.bin> <trajectory.tum> <out.tum> [--gt gt.tum]`. It runs offline on an
 exported SLAM result (the scans and our trajectory). Error is trajectory RMSE after a rigid fit, against the exact
 simulated truth.

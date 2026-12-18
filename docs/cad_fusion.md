@@ -66,3 +66,42 @@ A learned extractor (gate + per-type experts, verified by the point map) is eval
 
 Evaluation: the simulator's wall metrics and ATE; the Freiburg relations; OpenLORIS (2-D laser, wheel odometry, ground
 truth) against 2DLIW-SLAM's published numbers.
+
+## Where it stands (December 2026) and the order from here
+
+Walls (`scripts/walls.py --mode field`) from the fixed SLAM's maps against the same extraction at the true poses (sim;
+coverage and precision of the true walls, length-weighted, 5 cm tolerance):
+
+| world | SLAM error | coverage SLAM / true poses | precision SLAM / true poses | spurious | offset (cm) |
+|---|---|---|---|---|---|
+| rooms | 0.3 cm | 88.5 / 88.4 % | 76.0 / 75.7 % | 0 % (24 % on clutter: boxes, columns) | 1.3 / 1.4 |
+| corridor | 15.8 cm | 88.3 / 96.7 % | 83.4 / 100 % | 16.6 % | 1.5 / 0.9 |
+| office_ring | 5.6 cm | 77.1 / 87.1 % | 86.3 / 98.3 % | 12.5 % (4.4 % thicker than 8 cm) | 2.2 / 1.3 |
+| hub | 6.2 cm | 73.4 / 98.9 % | 62.8 / 100 % | 37.2 % | 2.7 / 1.3 |
+
+- **The extractor is not the bottleneck.** At the true poses it finds the walls (87–99 % coverage, 98–100 % precision,
+  arcs to 0.05 cm).
+- **Consistency is.** At the SLAM poses, a residual warp of a few centimetres splits one wall into offset copies (the
+  spurious 12–37 %) and costs coverage. A CAD map is only as consistent as the poses it is drawn from.
+- **Clutter is the second gap.** In rooms, a quarter of the extracted length lies on boxes and columns.
+
+Order (each step measured on these four worlds, then on OpenLORIS and a Freiburg log without a plan, by
+self-consistency):
+
+1. **Exact segmentation in `walls.py`.** Dynamic programming over line and arc pieces replaces the greedy split, which
+   got the number of walls right 47 % of the time on clean chains; see [cad_optimizers.md](cad_optimizers.md). Cheap.
+2. **One wall, one primitive: association across submaps** (offline, Python first). Per-submap primitives in their
+   submap frames; the same wall seen in several submaps merged into one global primitive. Copies that disagree beyond
+   their thickness are reported (a consistency map) instead of drawn twice. Target: spurious → near 0 without losing
+   coverage.
+3. **Stage C: primitives as landmarks in the pose graph** (C++, Ceres). Keyframes observe the walls they see
+   (point-to-line, point-to-arc), so one wall seen from many places pulls their poses together. This is where the CAD
+   map gives back to SLAM: the residual warp (5–6 cm here) should fall, and with it the duplicates. Gate: trajectory
+   error and precision on the four worlds, the Freiburg relations unchanged or better.
+4. **P0 live layer** (`--cad viz`): steps 1–2 run per submap on a worker thread and are streamed to both viewers.
+   It can run alongside 2–3; it needs no new science.
+5. **Structure against clutter**: per-primitive classification (geometric first: free space on both sides,
+   length, junctions; then the learned gate of [cad_learned.md](cad_learned.md), trained on simulator labels). Target:
+   rooms precision 76 → 95 %.
+6. **Front-end fused residuals (P1 of this design)**: last. The corridor's along-axis gap is handled by the odometry now
+   (`--degen-remap`), and a wall cannot see along itself either.
