@@ -1,6 +1,6 @@
 import sys, math, numpy as np
 import matplotlib; matplotlib.use("Agg"); import matplotlib.pyplot as plt
-sys.path.insert(0, "/mnt/disk-1/dev/ir-sim/usage/27_slam_comparison")
+sys.path.insert(0, str(__import__("pathlib").Path(__file__).resolve().parents[2] / "scripts"))
 import eval_relations as ER
 z = np.load("/mnt/disk-1/datasets/freiburg/aces/data.npz"); t, S, ang = z["t"], z["scans"], z["angles"]
 _, E = ER.load_tum("/mnt/disk-1/datasets/slam_runs/20261218-022617-aces-fefix_gt03/out.tum")

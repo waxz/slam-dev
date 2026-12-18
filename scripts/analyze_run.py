@@ -34,7 +34,7 @@ from scipy.ndimage import distance_transform_edt
 
 HERE = Path(__file__).resolve().parent
 sys.path.insert(0, str(HERE))
-sys.path.insert(0, str(HERE / "beam_ekf"))
+sys.path.insert(0, str(HERE.parent / "legacy" / "beam_ekf"))
 from ate_compare import ates  # noqa: E402
 from evaluate import load_tum  # noqa: E402
 from map_metrics import evaluate_map, first_pose_align, interp_traj  # noqa: E402

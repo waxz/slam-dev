@@ -18,7 +18,7 @@ import sys
 
 import numpy as np
 
-sys.path.insert(0, "/mnt/disk-1/dev/ir-sim/usage/27_slam_comparison")
+sys.path.insert(0, str(__import__("pathlib").Path(__file__).resolve().parents[2] / "scripts"))
 import eval_relations as ER  # noqa: E402
 
 ev_path, ref_path = sys.argv[1], sys.argv[2]

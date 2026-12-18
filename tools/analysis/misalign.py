@@ -4,7 +4,7 @@ to the other passes' (an offset = the passes were merged with the wrong relative
 import sys
 import numpy as np
 from scipy.spatial import cKDTree
-sys.path.insert(0, "/mnt/disk-1/dev/ir-sim/usage/27_slam_comparison")
+sys.path.insert(0, str(__import__("pathlib").Path(__file__).resolve().parents[2] / "scripts"))
 from map_verify import load_tum, pose_at
 
 D = "/mnt/disk-1/datasets/freiburg/" + (sys.argv[3] if len(sys.argv) > 3 else "mit-csail")

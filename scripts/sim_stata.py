@@ -10,6 +10,7 @@ per-scan ``imu`` array (mean gyro z, acc x, acc y) the older exporters read.
 
 from __future__ import annotations
 
+import os
 import numpy as np
 
 # lidar (UTM-30LX as recorded): 1040 beams, -130 deg + 0.25 deg steps, 17.36 us per beam (18 ms sweep), 20 Hz
@@ -141,7 +142,7 @@ def simulate(duration, dt, seed, wp, segs):
     import sys
     from pathlib import Path
 
-    sys.path.insert(0, str(Path(__file__).resolve().parents[2] / "irsim_devices" / "src"))
+    sys.path.insert(0, str(Path(os.environ.get("IRSIM_ROOT", Path(__file__).resolve().parents[2] / "ir-sim")) / "irsim_devices" / "src"))
     from irsim_devices.estimation import DiffEncoderOdometry, ImuEncoderOdometry
 
     rng = np.random.default_rng(seed)

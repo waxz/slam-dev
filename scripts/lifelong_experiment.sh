@@ -5,12 +5,12 @@
 set -euo pipefail
 cd "$(dirname "$0")"
 WORLD=$1; TRAJ=$2; REF=$3; M=$4; L=$M/ll
-P=${PYTHON:-../../.venv/bin/python}; F=cpp_frontend/build/ct_frontend
+P=${PYTHON:-python3}; F=../cpp_frontend/build/ct_frontend
 mkdir -p "$L"
 if [ "${SKIP_GEN:-0}" != 1 ]; then  # SKIP_GEN=1: reuse the changed-world recordings
 for r in 2 3; do $P map_sim.py "$WORLD" "$TRAJ" "$REF" "$L/chg$r" --seed $r --changes 30 --change-seed 100 > /dev/null & done; wait
 $P -c "
-import sys; sys.path.insert(0,'cpp_frontend'); import run_cpp
+import sys; sys.path.insert(0,'../cpp_frontend'); import run_cpp
 from pathlib import Path
 for r in ('chg2','chg3'): run_cpp.export(Path('$L/'+r),'odom_imu')"
 fi

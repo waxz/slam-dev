@@ -9,7 +9,7 @@ matplotlib.use("Agg")
 import matplotlib.pyplot as plt
 import numpy as np
 
-sys.path.insert(0, str(Path(__file__).parent / "cartographer"))
+sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "baselines" / "cartographer_ros"))
 sys.path.insert(0, str(Path(__file__).parent))
 import pose_graph_replay as pr
 from evaluate import load_tum

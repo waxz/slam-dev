@@ -16,7 +16,7 @@
 set -uo pipefail
 cd "$(dirname "$0")"
 
-P=../../.venv/bin/python
+P=${PYTHON:-python3}
 D=/mnt/disk-1/datasets/freiburg
 Q=/mnt/disk-1/datasets/stata/seq/2012-01-27-07-37-01
 M=/mnt/disk-1/datasets/stata/mapsim

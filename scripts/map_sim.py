@@ -19,6 +19,7 @@ construction; the world contains the map's own errors (it is the map, not the bu
 
 from __future__ import annotations
 
+import os
 import argparse
 import json
 import subprocess
@@ -29,7 +30,7 @@ import numpy as np
 
 HERE = Path(__file__).resolve().parent
 sys.path.insert(0, str(HERE))
-sys.path.insert(0, str(HERE.parents[1] / "irsim_devices" / "src"))
+sys.path.insert(0, str(Path(os.environ.get("IRSIM_ROOT", HERE.parents[1] / "ir-sim")) / "irsim_devices" / "src"))
 import sim_stata as ss  # noqa: E402
 
 BIN = HERE / "cpp_frontend" / "build" / "map_sim"

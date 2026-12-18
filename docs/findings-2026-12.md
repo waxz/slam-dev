@@ -1,4 +1,4 @@
-# Results, December 2026
+# Findings, December 2026
 
 What was measured in this round, with the numbers. Scores are Kümmerle et al.'s Eq. 4 on the Freiburg relations (mean
 translation norm / absolute rotation of the relative-pose error over all relations), the same metric the published
@@ -6,21 +6,8 @@ results use.
 
 ## Against published results
 
-One configuration for every log (`--slam --lc-adaptive --odom-tau 0.06 --rot-search 1 --rescue 3`, killian also
-`--lc-degenerate --lc-free-side --kp g_sig_turn=0.03`, aces also `g_sig_turn=0.03`):
-
-| log | graph mapping [K09] | Cartographer [H16] | ours |
-|---|---|---|---|
-| aces | 4.4 cm / 0.40° | 3.75 cm / 0.37° | **3.56 cm / 0.32°** |
-| intel | 3.1 cm / 1.3° | 2.29 cm / 0.45° | **1.59 cm / 0.24°** |
-| mit-killian | 5.0 cm / 0.50° | 3.95 cm / 0.35° | **2.73 cm / 0.32°** |
-| fr079 | 5.6 cm / 0.60° | 4.52 cm / 0.54° | **4.14 cm / 0.45°** |
-| mit-csail (original odometry) | **0.4 cm / 0.05°** | 3.19 cm / 0.37° | 19.9 cm / 1.85° |
-| mit-csail (repaired odometry) | – | – | 3.3 cm / 0.37° (not comparable: changed input) |
-
-Caveats: the settings were developed on these logs (not held out); Cartographer's numbers come from its authors' tuning;
-one deterministic run per log. Our own Cartographer runs (official settings) do not reproduce its paper: intel's
-timestamps (1479 scans under 1 ms apart) break its pose extrapolator.
+See [benchmark.md](benchmark.md): with one configuration the mean relation error is below the published Cartographer
+and graph mapping results on four of the five logs; graph mapping keeps mit-csail.
 
 ## The front end
 
@@ -49,6 +36,20 @@ timestamps (1479 scans under 1 ms apart) break its pose extrapolator.
 - **Interactive loop editor** (viser-webui example, `--dump-graph`): accept / reject / pair events, manual ICP loops
   between submaps, re-optimised at once. A never-closed corner (286 cm between passes) is repaired by one manual loop at
   a junction (5.0 cm); a corridor-only loop recovers heading but not the along-corridor offset (167 cm).
+
+## Odometry freezes (mit-csail)
+
+- mit-csail's odometry freezes while the robot moves (catch-ups up to 0.94 m / 86° after 1.1 s); elsewhere freezes are
+  stops. `--odom-stall` gives frozen increments and their catch-ups a weak prior: the front end's worst short-term
+  heading error 70° → 3.9°. The remaining failure was one wrong big loop confirmed by two matches sliding 8 m along a
+  corridor; with corridor matches and the free-side check mit-csail scores 2.97 cm (from 19.9 cm).
+
+## Baselines
+
+- **GMapping** (OpenSLAM, fr079): 124.7 cm near its defaults, 49.6 cm tuned, 4.58 cm with our front end's poses as
+  odometry, which is how the published RBPF results were made (scan-matching preprocessing).
+- **Cartographer** (`carto_offline`): not reproducible here (intel's timestamp bursts; NaN reaching its grids; its
+  local SLAM weaker than ours on fr079). Details in [benchmark.md](benchmark.md).
 
 ## Maps
 

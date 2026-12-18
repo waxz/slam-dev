@@ -1,5 +1,5 @@
 import sys, numpy as np
-sys.path.insert(0, "/mnt/disk-1/dev/ir-sim/usage/27_slam_comparison")
+sys.path.insert(0, str(__import__("pathlib").Path(__file__).resolve().parents[2] / "scripts"))
 import eval_relations as ER
 z = np.load("/mnt/disk-1/datasets/freiburg/aces/data.npz"); t = z["t"]; t0 = t[0]
 R = np.load("relocal.npy"); g = (R[:, 1] > 40) & (R[:, 2] < 0.04); R = R[g]; idx = R[:, 0].astype(int)

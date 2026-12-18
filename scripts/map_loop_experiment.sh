@@ -6,10 +6,10 @@
 set -euo pipefail
 cd "$(dirname "$0")"
 WORLD=$1; TRAJ=$2; REF=$3; M=$4
-P=${PYTHON:-../../.venv/bin/python}; F=cpp_frontend/build
+P=${PYTHON:-python3}; F=../cpp_frontend/build
 for r in 1 2; do $P map_sim.py "$WORLD" "$TRAJ" "$REF" "$M/rec$r" --seed $r > /dev/null & done; wait
 $P -c "
-import sys; sys.path.insert(0,'cpp_frontend'); import run_cpp
+import sys; sys.path.insert(0,'../cpp_frontend'); import run_cpp
 from pathlib import Path
 for r in ('rec1','rec2'): run_cpp.export(Path('$M/'+r),'odom_imu')"
 A=$M/rec1/scans_odom_imu_bt.bin; B=$M/rec2/scans_odom_imu_bt.bin
@@ -20,7 +20,7 @@ wait
 $P eval_loc.py "$M/rec1" "$M/A_front.tum:A_front_end" "$M/A_slam.tum:A_slam" "$M/A_slam_mo.tum:A_slam_mapopt" \
   | grep -v '^{' | sed 's/^/mapping A: /'
 mkpts() {  # map points = the recording's non-test scans placed at a trajectory
-  $P cpp_frontend/bench_prep.py "$M/rec1" "$M/$1.bin" --traj "$2" --all > /dev/null
+  $P ../cpp_frontend/bench_prep.py "$M/rec1" "$M/$1.bin" --traj "$2" --all > /dev/null
   $P -c "import map_sim; map_sim.world_points(map_sim.load_bench('$M/$1.bin')).tofile('$M/$1.f32')"
 }
 mkpts map_front "$M/A_front.tum"; mkpts map_slam "$M/A_slam.tum"; mkpts map_slam_mo "$M/A_slam_mo.tum"

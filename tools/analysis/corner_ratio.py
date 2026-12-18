@@ -4,7 +4,7 @@ where the match put it, the translation information ratio computed (a) GICP-regu
 import json, sys
 import numpy as np
 from scipy.spatial import cKDTree
-sys.path.insert(0, "/mnt/disk-1/dev/ir-sim/usage/27_slam_comparison")
+sys.path.insert(0, str(__import__("pathlib").Path(__file__).resolve().parents[2] / "scripts"))
 import eval_relations as ER
 
 f, ref = sys.argv[1], sys.argv[2]; T0, T1 = float(sys.argv[3]), float(sys.argv[4])

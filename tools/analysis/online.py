@@ -1,5 +1,5 @@
 import sys, numpy as np
-sys.path.insert(0, "/mnt/disk-1/dev/ir-sim/usage/27_slam_comparison")
+sys.path.insert(0, str(__import__("pathlib").Path(__file__).resolve().parents[2] / "scripts"))
 import eval_relations as ER
 B = "/mnt/disk-1/datasets/slam_runs/20261218-014836-aces-run/"
 tf, Ef = ER.load_tum(B + "out.tum"); to, Eo = ER.load_tum(B + "out.tum.online.tum")

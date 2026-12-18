@@ -23,10 +23,10 @@ from pathlib import Path
 
 import numpy as np
 
-sys.path.insert(
-    0, str(Path(__file__).resolve().parents[1] / "26active_localization_poc")
-)
-sys.path.insert(0, str(Path(__file__).resolve().parents[2] / "irsim_devices" / "src"))
+# the simulator's sensor and odometry models come from ir-sim (IRSIM_ROOT: its checkout; default: next to this repo)
+IRSIM_ROOT = Path(os.environ.get("IRSIM_ROOT", Path(__file__).resolve().parents[2] / "ir-sim"))
+sys.path.insert(0, str(IRSIM_ROOT / "usage" / "26active_localization_poc"))
+sys.path.insert(0, str(IRSIM_ROOT / "irsim_devices" / "src"))
 from irsim_devices.estimation import (
     DiffEncoderOdometry,
     ImuEncoderOdometry,

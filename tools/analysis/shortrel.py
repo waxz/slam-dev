@@ -1,5 +1,5 @@
 import sys, numpy as np
-sys.path.insert(0, "/mnt/disk-1/dev/ir-sim/usage/27_slam_comparison")
+sys.path.insert(0, str(__import__("pathlib").Path(__file__).resolve().parents[2] / "scripts"))
 import eval_relations as ER
 rel, files = sys.argv[1], sys.argv[2:]
 R = np.loadtxt(rel, ndmin=2); w = lambda a: (a + np.pi) % (2 * np.pi) - np.pi

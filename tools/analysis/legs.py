@@ -1,6 +1,6 @@
 import sys
 import numpy as np
-sys.path.insert(0, "/mnt/disk-1/dev/ir-sim/usage/27_slam_comparison")
+sys.path.insert(0, str(__import__("pathlib").Path(__file__).resolve().parents[2] / "scripts"))
 import eval_relations as ER
 from map_verify import load_tum, pose_at
 T = load_tum("mit-csail_repaired_adaptive.tum")

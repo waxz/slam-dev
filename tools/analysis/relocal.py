@@ -2,7 +2,7 @@
 that window at their final poses."""
 import sys, numpy as np
 from scipy.spatial import cKDTree
-sys.path.insert(0, "/mnt/disk-1/dev/ir-sim/usage/27_slam_comparison")
+sys.path.insert(0, str(__import__("pathlib").Path(__file__).resolve().parents[2] / "scripts"))
 import eval_relations as ER
 B = "/mnt/disk-1/datasets/slam_runs/20261218-014836-aces-run/"
 z = np.load("/mnt/disk-1/datasets/freiburg/aces/data.npz"); t, S, ang = z["t"], z["scans"], z["angles"]

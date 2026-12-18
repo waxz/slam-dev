@@ -1,5 +1,5 @@
 import sys, json, numpy as np
-sys.path.insert(0, "/mnt/disk-1/dev/ir-sim/usage/27_slam_comparison")
+sys.path.insert(0, str(__import__("pathlib").Path(__file__).resolve().parents[2] / "scripts"))
 import eval_relations as ER
 A = "work/adapt/"
 tr, Er = ER.load_tum(A + "mit-killian_qc_degen_side.tum"); t0 = tr[0]

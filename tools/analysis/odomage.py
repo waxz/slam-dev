@@ -1,7 +1,7 @@
 """Per FLASER: the age of its embedded odometry (which ODOM message it is) and the odometry re-interpolated at the
 laser stamp from the ODOM stream. Heading increments vs the reference (final SLAM run) in fast turns."""
 import sys, numpy as np
-sys.path.insert(0, "/mnt/disk-1/dev/ir-sim/usage/27_slam_comparison")
+sys.path.insert(0, str(__import__("pathlib").Path(__file__).resolve().parents[2] / "scripts"))
 import eval_relations as ER
 ds = sys.argv[1]; ref = sys.argv[2] if len(sys.argv) > 2 else None
 od, fl = [], []

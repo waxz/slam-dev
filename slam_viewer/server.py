@@ -40,7 +40,7 @@ from pathlib import Path
 from urllib.parse import parse_qs, urlparse
 
 HERE = Path(__file__).resolve().parent
-COMP = HERE.parent  # usage/27_slam_comparison
+COMP = HERE.parent  # the repository root
 # the run options the page offers: name -> ct_frontend arguments
 FLAGS = {"--lc-adaptive": ["--lc-adaptive"], "--lc-degenerate": ["--lc-degenerate"], "--lc-free-side": ["--lc-free-side"],
          "--odom-check": ["--odom-check", "10"], "--fe-fix": ["--odom-tau", "0.06", "--rot-search", "1", "--rescue", "3"],
@@ -269,7 +269,7 @@ class Viewer:
         tum = run / ("carto_global.tum" if meta.get("framework") == "cartographer" else "out.tum")
         if not tum.exists() or tum.stat().st_size == 0:
             raise ValueError("no trajectory yet")
-        sys.path.insert(0, str(COMP))
+        sys.path.insert(0, str(COMP / "scripts"))
         import numpy as np
 
         out = {}

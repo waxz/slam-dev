@@ -1,0 +1,87 @@
+# Benchmark: the Freiburg logs
+
+## Method
+
+- **Data.** The five classic 2-D logs with manually verified relations (Kümmerle et al. 2009): intel, aces, mit-killian,
+  mit-csail, fr079. Each CARMEN log is read with `scripts/freiburg_reader.py` and exported with `cpp_frontend/run_cpp.py`
+  (`export`); the relations come with the logs.
+- **Metric.** Eq. 4 of Kümmerle et al.: for each relation (i, j), the error δᵢⱼ ⊖ δ*ᵢⱼ between the estimated and the true
+  relative pose, split into translation (norm, m) and rotation (absolute, deg), averaged over all relations. This is the
+  metric the published results use, on the same relation files. `scripts/eval_relations.py`;
+  `tools/analysis/compare.py` prints the comparison tables (with standard deviations, squared errors and maxima).
+- **Configuration.** One for every log:
+  `--slam --lc-adaptive --lc-degenerate --lc-free-side --odom-tau 0.06 --rot-search 1 --rescue 3 --odom-stall 2
+  --kp g_sig_turn=0.03` (see [options.md](options.md)). Deterministic: one run per log.
+
+## Results
+
+Translation (cm) / rotation (deg), mean over all relations; the worst relation in brackets where known.
+
+| log | relations | ours | Cartographer [H16] | graph mapping [K09] | RBPF, 50 particles [K09] | scan matching [K09] |
+|---|---|---|---|---|---|---|
+| intel | 2984 | **1.50 / 0.26** (9.7 cm) | 2.29 / 0.45 | 3.1 / 1.3 (22.9 cm) | 7.0 / 3.0 | 22.0 / 1.7 |
+| aces | 1279 | **3.51 / 0.32** (37.1 cm) | 3.75 / 0.37 | 4.4 / 0.40 (34.7 cm) | 6.0 / 1.2 | 17.3 / 1.2 |
+| mit-killian | 4677 | **2.74 / 0.32** (76.4 cm) | 3.95 / 0.35 | 5.0 / 0.50 (76.5 cm) | 12.2 / 0.8 | 165 / 2.3 |
+| mit-csail | 1172 | 2.97 / 0.37 (56.8 cm) | 3.19 / 0.37 | **0.4 / 0.05** (9.6 cm) | 4.9 / 0.6 | 10.6 / 1.4 |
+| fr079 | 1685 | **4.33 / 0.47** (22.2 cm) | 4.52 / 0.54 | 5.6 / 0.60 (45.9 cm) | 6.1 / 0.6 | 25.8 / 1.7 |
+
+[K09] Kümmerle, Steder, Dornhege, Ruhnke, Grisetti, Stachniss, Kleiner: *On Measuring the Accuracy of SLAM Algorithms*,
+Autonomous Robots 27(4), 2009, Tables 1–2. Their graph mapping and RBPF used scan matching as a preprocessing step to
+improve the odometry (Table 1, footnote 1). [H16] Hess, Kohler, Rapp, Andor: *Real-Time Loop Closure in 2D LIDAR SLAM*,
+ICRA 2016, Table II; tuned per data set by its authors ("various algorithmic parameters needed to be adapted").
+
+## Caveats
+
+- **Not a held-out test.** Our settings were developed while looking at these logs and their relations.
+- **Their tuning, not ours.** The published baselines were configured by their authors; we did not re-run them under
+  equal conditions (see below for our own runs).
+- **Speed.** Cartographer reports 7–40× real time; ours runs at 1–6× real time on a desktop CPU with synchronous loop
+  search. Worst cycles (100–600 ms) come from the loop search and the optimiser in the tracking thread.
+
+## Our own baseline runs
+
+### GMapping (OpenSLAM source, `gfs_nogui`)
+
+fr079, 50 particles; the best particle's path at every scan (`tools/analysis/gmap2tum.py`: the filter's pose at each
+update, odometry in between):
+
+| odometry fed to GMapping | settings | result |
+|---|---|---|
+| the log's wheel odometry | near the defaults (updates every 1 m / 0.5 rad) | 124.7 cm / 6.05° |
+| the log's wheel odometry | updates every 0.2 m / 0.1 rad, low motion noise | 49.6 cm / 1.32° |
+| our front end's scan-matched poses (`tools/analysis/clf_with_odom.py`) | as above | **4.58 cm / 0.94°** |
+
+With scan-matched odometry, as the published RBPF used, GMapping is at the published level (6.1 cm); with the raw
+wheel odometry it does not close the loops. The gap is the odometry, not the filter.
+
+### Cartographer (`carto_offline`, official 2-D settings)
+
+Not reproducible here: (1) intel's log has 1479 scans stamped under 1 ms after the previous one (the logger wrote in
+bursts) and Cartographer's pose extrapolator divides by that interval (spinning heading); `CARTO_MIN_DT` spaces the
+stamps and helps, but not enough. (2) On every log NaN values reach its probability grids (most with odometry on); the
+fast correlative matcher's `non_ascending_maxima_` check then aborts. (3) Its local SLAM is weaker than ours on fr079
+(best variant, odometry + online correlative matching: 0.71° / 5.4 cm short-term against our 0.43° / 2.8 cm); the logs'
+odometry timing jitter (turn rates up to 379°/s on aces) feeds its extrapolator. Use the published numbers.
+
+## Why mit-csail was failing, and the fix
+
+With the same SLAM on its original odometry mit-csail scored 19.9 cm. Its odometry freezes while the robot moves
+(catch-ups of up to 0.94 m and 86° after a 1.1 s freeze); on the other logs freezes happen only when the robot stops.
+The front end trusted the frozen readings (the robot "not moving") and then the whole missed motion at once. With
+`--odom-stall 2` a frozen increment and its catch-up get a weak prior (the scan match decides): the front end's worst
+short-term heading error goes from 70° to 3.9°. A wrong big loop then remained (two matches sliding 8 m along a corridor
+agreed with each other); corridor matches and the free-side check prevent it: **2.97 cm**. Graph mapping's 0.4 cm on this
+log stays out of reach.
+
+## Reproduce
+
+```
+for ds in intel aces mit-killian mit-csail fr079; do
+  cpp_frontend/build/ct_frontend data/$ds/scans_odom_imu_bt.bin $ds.tum --slam --lc-adaptive --lc-degenerate \
+      --lc-free-side --odom-tau 0.06 --rot-search 1 --rescue 3 --odom-stall 2 --kp g_sig_turn=0.03
+done
+python tools/analysis/compare.py "ours:intel=intel.tum" "ours:aces=aces.tum" "ours:mit-killian=mit-killian.tum" \
+    "ours:mit-csail=mit-csail.tum" "ours:fr079=fr079.tum"
+```
+
+`compare.py` expects the relation files under `/mnt/disk-1/datasets/freiburg/raw/` (edit `RAW` at its top).

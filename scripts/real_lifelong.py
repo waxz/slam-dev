@@ -29,7 +29,7 @@ import matplotlib.pyplot as plt
 import numpy as np
 
 HERE = Path(__file__).resolve().parent
-sys.path.insert(0, str(HERE / "cpp_frontend"))
+sys.path.insert(0, str(HERE.parent / "cpp_frontend"))
 import run_cpp  # noqa: E402
 
 FE = HERE / "cpp_frontend" / "build" / "ct_frontend"
