@@ -165,6 +165,39 @@ not built from. The setup:
   (2–32 %, all maps; four-fold symmetry and repeated rooms). Loop closure should therefore keep the point map, or
   points and primitives together (the fused design), and use the CAD map for verification and refinement.
 
+## Q6: the common "raster envelope" recipe against our extraction
+
+The recipe often suggested for 2-D lidar to CAD:
+1. occupancy grid (5 cm, cells hit twice);
+2. morphological closing;
+3. the outline of the occupied area;
+4. Douglas–Peucker (5 cm);
+5. optionally Manhattan snapping (walls within 10° turned onto the axes).
+
+It is scored against the true plan like ours (`scripts/bench/q6_envelope_vs_field.py`).
+
+| world, poses | method | segments | coverage | precision | spurious | offset | arcs |
+|---|---|---|---|---|---|---|---|
+| rooms, true | envelope / + snap | 120 | 92.5 % | 58.8 / 63.4 % | 28.7 / 23.9 % | 3.6 cm | — |
+| | **ours** | 38 | 88.4 % | **75.7 %** | **0 %** | **1.4 cm** | — |
+| office_ring, true | envelope / + snap | 106 | 56.9 % | 41.0 / 44.9 % | 57.5 / 53.5 % | 3.2 cm | — |
+| | **ours** | 29 | **87.1 %** | **98.3 %** | **0 %** | **1.3 cm** | — |
+| hub, true | envelope / + snap | 81 | 91.2 % | 60.1 / 64.3 % | 39.9 / 35.7 % | 3.7 cm | 0 |
+| | **ours** | 20 | **98.9 %** | **100 %** | **0 %** | **1.3 cm** | **4** |
+| hub, SLAM | envelope / + snap | 138 | 52.6 % | 29.0 / 30.8 % | 71.0 / 69.2 % | 3.0 cm | 0 |
+| | **ours** | 32 | **73.4 %** | **62.8 %** | **37.2 %** | **2.7 cm** | **4** |
+
+- **An outline is not a wall.** Every wall gives two boundary lines, its two faces, half a thickness plus a cell away
+  from the centre. Hence three to four times the segments, a 3–4 cm offset, and 40–60 % precision even at the true
+  poses. Our ridge is the wall's centre, to sub-cell accuracy (1.3 cm).
+- **No curves.** Douglas–Peucker turns the round hub into a polyline (0 arcs); Manhattan snapping gains only 3–4 points
+  and would break oblique or curved walls.
+- **Closing seals what a drawing needs.** It is meant to close small gaps, but doors are openings in a CAD drawing, and
+  closing also merges clutter into walls.
+- **It is fast** (0.1–0.3 s against 1–2 s for a whole map), but speed was never the gap.
+- **Useful pieces:** flood-filling the free space gives room polygons (gap 8), and DXF layers (outer walls,
+  partitions, obstacles).
+
 ## What changes in the plan
 
 - **C1: extraction per submap, then merge.** Q1 shows this, not a better whole-map extractor, is the way to clean the map.
