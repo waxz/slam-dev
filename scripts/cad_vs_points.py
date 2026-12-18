@@ -39,7 +39,18 @@ def one(out: Path, name: str, scans: str, traj: str, extra=()):
     ax[0].scatter(Ps[:, 0], Ps[:, 1], s=0.15, c="#374151", linewidths=0)
     ax[0].set_title(f"point map: {len(P):,} points, {len(P) * 8 / 1e6:.1f} MB")
     ax[1].add_collection(LineCollection(S, colors="#111827", linewidths=1.6))
-    ax[1].set_title(f"CAD map: {len(S)} walls, {J['length_m']:.0f} m, {len(S) * 16 / 1e3:.1f} kB")
+    # CAD knowledge: virtual lines (collinear walls) through their gaps; doors green, occluded grey, blocked orange
+    gcol = {"door": "#16a34a", "opening": "#bbf7d0", "occluded": "#9ca3af", "blocked": "#f59e0b"}
+    ngap = {"door": 0, "opening": 0, "occluded": 0, "blocked": 0}
+    for v in J.get("virtual_lines", []):
+        t = np.radians(v["theta_deg"]); dk = np.array([np.cos(t), np.sin(t)]); nk = np.array([np.sin(t), -np.cos(t)])
+        for g in v["gaps"]:
+            a_, b_ = nk * v["rho"] + dk * g["u0"], nk * v["rho"] + dk * g["u1"]
+            ax[1].plot([a_[0], b_[0]], [a_[1], b_[1]], color=gcol[g["type"]], lw=2.2 if g["type"] == "door" else 1.0,
+                       ls="-" if g["type"] == "door" else ":")
+            ngap[g["type"]] += 1
+    ax[1].set_title(f"CAD map: {len(S)} walls, {J['length_m']:.0f} m, {len(S) * 16 / 1e3:.1f} kB; "
+                    f"{len(J.get('virtual_lines', []))} virtual lines, doors {ngap['door']} (green)")
     for k, lab in enumerate(LABELS):
         m = L[::step] == k
         ax[2].scatter(Ps[m, 0], Ps[m, 1], s=0.15, c=COLS[lab], linewidths=0, label=f"{lab} {100 * (L == k).mean():.0f} %")
@@ -67,7 +78,9 @@ def one(out: Path, name: str, scans: str, traj: str, extra=()):
     return {"name": name, "points": int(len(P)), "points_MB": round(len(P) * 8 / 1e6, 2), "walls": len(S),
             "wall_length_m": round(J["length_m"], 1), "cad_kB": round(len(S) * 16 / 1e3, 2),
             "labels_pct": {lab: round(100 * float((L == k).mean()), 1) for k, lab in enumerate(LABELS)},
-            "snapped_ends": J.get("snapped_ends"), "cad_cv_s": round(t_cad, 2)}
+            "snapped_ends": J.get("snapped_ends"), "cad_cv_s": round(t_cad, 2),
+            "directions": len(J.get("directions_deg", [])), "perpendicular_pairs": J.get("perpendicular_pairs"),
+            "virtual_lines": len(J.get("virtual_lines", [])), "gaps": J.get("gaps")}
 
 
 def main():

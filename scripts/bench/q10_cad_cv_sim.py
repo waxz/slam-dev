@@ -30,4 +30,6 @@ S5 = [s_["p0"] + s_["p1"] for s_ in segs if s_["len"] >= 0.5]
 L = J["labels"]; n = sum(L.values())
 print(f"  cad_cv (C++)  segments={m['segments']} coverage_pct={m.get('coverage_pct')} precision_pct={m.get('precision_pct')} on_clutter_pct={m.get('on_clutter_pct')} spurious_pct={m.get('spurious_pct')} offset_cm_mean={m.get('offset_cm_mean')}  [{t1-t0:.1f} s; images {J['t_images_s']} s, hough {J['t_hough_s']} s]")
 print(f"  arcs={m.get('arcs')} arc_centre_err_cm={m.get('arc_centre_err_cm')} arc_radius_err_cm={m.get('arc_radius_err_cm')} | circles {J.get('circles')}, gap-merged {J.get('gap_merged')}, thick walls {J.get('thick_walls')}, snapped ends {J.get('snapped_ends')} | wall ends meeting another wall within 10 cm: {100*ends_closed(S5,0.10):.0f} % (plan {100*ends_closed(gw,0.10):.0f} %)")
+VL = J.get("virtual_lines", [])
+print(f"  constraints: directions {len(J.get('directions_deg', []))}, perpendicular pairs {J.get('perpendicular_pairs')}, virtual lines {len(VL)} (walls in them {sum(len(v['walls']) for v in VL)}), gaps {J.get('gaps')}")
 print("  labels:", {k_: f"{100*v/n:.1f} %" for k_, v in L.items()}, "islands", J["islands"])

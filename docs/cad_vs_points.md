@@ -29,6 +29,10 @@ The CAD maps are also exported as DXF and SVG next to the figures.
 
 Sizes: points as two float32 each, walls as four float32 each.
 
+The CAD panel also shows the CAD knowledge ([quick_tests.md](quick_tests.md), Q13). Virtual lines (collinear walls
+sharing one line) are drawn through their gaps: doors green, openings light green, occluded grey dotted, blocked
+orange. The summary records directions, perpendicular pairs, virtual lines and gap counts.
+
 **What the figures show.**
 - **The structure is captured in kilobytes.** 65–81 % of all points lie on an extracted wall, and the walls take 770 to
   9,700 times less storage than the points.

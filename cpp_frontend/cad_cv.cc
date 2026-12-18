@@ -50,7 +50,9 @@
 
 namespace {
 struct Pose { double x, y, t; };
-struct Seg { cv::Point2d n; double rho, u0, u1, rms = 0, thick = 0, half = 0; int support = 0, faces = 1, chunk = -1, wit = 1; };  // half: faces at rho +- half
+struct Seg { cv::Point2d n; double rho, u0, u1, rms = 0, thick = 0, half = 0; int support = 0, faces = 1, chunk = -1, wit = 1, dir_id = -1, vline = -1; };
+struct Gap { double u0, u1; int type; };  // 0 door (seen through, <= 2.5 m), 1 occluded (never seen), 2 blocked (other hits), 3 opening (seen through, wider: a junction, an open side)
+struct VLine { double theta, rho; std::vector<int> walls; std::vector<Gap> gaps; };  // half: faces at rho +- half
 struct Arc { cv::Point2d c; double r = 0, rms = 0; std::vector<std::pair<double, double>> runs; int support = 0; };  // runs: radians
 
 double wrap(double a) { return std::atan2(std::sin(a), std::cos(a)); }
@@ -97,7 +99,8 @@ int main(int argc, char** argv) {
     return 2;
   }
   double RES = 0.05, RMAX = 15, MARGIN = 0.25, ISL_AREA = 2.5;
-  bool png = false, THICK = false, ARCS = false;
+  bool png = false, THICK = false, ARCS = false, CONSTRAIN = true;
+  double C_ANG = 2.0, C_OFF = 0.05;  // constraint tolerances: degrees (parallel, perpendicular), metres (collinear)
   double CHUNK = 0;  // > 0: walls extracted per stretch of CHUNK m of path, then associated and merged across stretches
   for (int a = 4; a < argc; ++a) {
     std::string s = argv[a];
@@ -108,6 +111,9 @@ int main(int argc, char** argv) {
     else if (s == "--png") png = true;
     else if (s == "--thick") THICK = true;
     else if (s == "--arcs") ARCS = true;
+    else if (s == "--no-constraints") CONSTRAIN = false;
+    else if (s == "--c-ang") C_ANG = std::atof(argv[++a]);
+    else if (s == "--c-off") C_OFF = std::atof(argv[++a]);
     else if (s == "--chunk") CHUNK = std::atof(argv[++a]);
   }
   auto T0 = std::chrono::steady_clock::now();
@@ -778,6 +784,137 @@ int main(int argc, char** argv) {
       }
     }
   }
+  // ---- CAD constraints (applied only where a relation already nearly holds, like a CAD snap):
+  //   parallel: directions within C_ANG share one exact direction (length-weighted clusters);
+  //   perpendicular: clusters within C_ANG of 90 deg apart are made exactly perpendicular;
+  //   collinear: walls on one direction with offsets within C_OFF share one infinite line (a "virtual line"), however far
+  //   apart (a corridor wall split by doors); each wall's offset is refitted to its own points with the direction fixed;
+  //   the gaps between a virtual line's walls are classified: door (seen through), occluded (never seen), blocked.
+  std::vector<VLine> vlines;
+  std::vector<double> dir_theta;
+  int n_parallel = 0, n_perp = 0;
+  auto wallPoints = [&](const Seg& w, double band) {
+    std::vector<cv::Point2d> Q;
+    const cv::Point2d d = dirOf(w), A = ptOf(w, w.u0), B = ptOf(w, w.u1);
+    const int x0 = std::max(0, cx(std::min(A.x, B.x)) - 2), x1 = std::min(NX - 1, cx(std::max(A.x, B.x)) + 2);
+    const int y0 = std::max(0, cy(std::min(A.y, B.y)) - 2), y1 = std::min(NY - 1, cy(std::max(A.y, B.y)) + 2);
+    for (int y = y0; y <= y1; ++y)
+      for (int x = x0; x <= x1; ++x)
+        for (int k : grid[size_t(y) * NX + x]) {
+          const double u = d.dot(pts[k]);
+          if (u >= w.u0 && u <= w.u1 && std::fabs(w.n.dot(pts[k]) - w.rho) < band) Q.push_back(pts[k]);
+        }
+    return Q;
+  };
+  if (CONSTRAIN && !walls.empty()) {
+    const double tol = C_ANG * CV_PI / 180;
+    // 1. direction clusters (angles mod pi, length-weighted), greedy from the longest wall
+    std::vector<size_t> order(walls.size());
+    std::iota(order.begin(), order.end(), 0);
+    std::sort(order.begin(), order.end(), [&](size_t a, size_t b) { return walls[a].u1 - walls[a].u0 > walls[b].u1 - walls[b].u0; });
+    auto ang = [&](const Seg& w) { double t = std::atan2(dirOf(w).y, dirOf(w).x); t = std::fmod(t + CV_PI, CV_PI); return t; };
+    auto adiff = [](double a, double b) { double d = std::fmod(std::fabs(a - b), CV_PI); return std::min(d, CV_PI - d); };
+    for (size_t o : order) {
+      Seg& w = walls[o];
+      const double t = ang(w);
+      int best = -1;
+      for (size_t k = 0; k < dir_theta.size(); ++k) if (adiff(t, dir_theta[k]) <= tol) { best = int(k); break; }
+      if (best < 0) best = int(dir_theta.size()), dir_theta.push_back(t);
+      w.dir_id = best;
+    }
+    // weighted circular mean per cluster (angles doubled: mod pi)
+    std::vector<double> sx(dir_theta.size(), 0), sy(dir_theta.size(), 0);
+    for (const Seg& w : walls) { const double t = ang(w), L = w.u1 - w.u0; sx[w.dir_id] += L * std::cos(2 * t), sy[w.dir_id] += L * std::sin(2 * t); }
+    for (size_t k = 0; k < dir_theta.size(); ++k) dir_theta[k] = std::fmod(0.5 * std::atan2(sy[k], sx[k]) + CV_PI, CV_PI);
+    // 2. perpendicular pairs: the weaker cluster set exactly 90 deg from the stronger
+    std::vector<double> wsum(dir_theta.size(), 0);
+    for (const Seg& w : walls) wsum[w.dir_id] += w.u1 - w.u0;
+    std::vector<size_t> dorder(dir_theta.size());
+    std::iota(dorder.begin(), dorder.end(), 0);
+    std::sort(dorder.begin(), dorder.end(), [&](size_t a, size_t b) { return wsum[a] > wsum[b]; });
+    std::vector<char> fixedd(dir_theta.size(), 0);
+    for (size_t i = 0; i < dorder.size(); ++i) {
+      const size_t a = dorder[i];
+      for (size_t j = i + 1; j < dorder.size(); ++j) {
+        const size_t b = dorder[j];
+        if (fixedd[b]) continue;
+        if (std::fabs(adiff(dir_theta[a], dir_theta[b]) - CV_PI / 2) <= tol) {
+          dir_theta[b] = std::fmod(dir_theta[a] + CV_PI / 2, CV_PI), fixedd[b] = 1, ++n_perp;
+        }
+      }
+      fixedd[a] = 1;
+    }
+    // 3. each wall onto its cluster's direction; offset refitted to its points (direction fixed)
+    for (Seg& w : walls) {
+      const std::vector<cv::Point2d> Q = wallPoints(w, 0.05);
+      const double t = dir_theta[w.dir_id];
+      cv::Point2d d(std::cos(t), std::sin(t));
+      if (d.dot(dirOf(w)) < 0) d = -d;
+      const cv::Point2d A = ptOf(w, w.u0), B = ptOf(w, w.u1);
+      const cv::Point2d nn(d.y, -d.x);
+      double rho = 0;
+      if (Q.size() >= 5) { for (auto& q : Q) rho += nn.dot(q); rho /= Q.size(); }
+      else rho = nn.dot(0.5 * (A + B));
+      w.n = nn, w.rho = rho, w.u0 = std::min(d.dot(A), d.dot(B)), w.u1 = std::max(d.dot(A), d.dot(B));
+      w.support = std::max(w.support, int(Q.size()));
+      if (adiff(ang(w), t) < 1e-9) ++n_parallel;
+    }
+    // 4. collinear groups per direction: offsets within C_OFF (single linkage on the sorted offsets)
+    for (size_t k = 0; k < dir_theta.size(); ++k) {
+      std::vector<int> ids;
+      for (size_t i = 0; i < walls.size(); ++i) if (walls[i].dir_id == int(k)) ids.push_back(int(i));
+      // a common orientation for the offsets
+      const cv::Point2d nk(std::sin(dir_theta[k]), -std::cos(dir_theta[k]));
+      auto off = [&](int i) { return walls[i].n.dot(nk) > 0 ? walls[i].rho : -walls[i].rho; };
+      std::sort(ids.begin(), ids.end(), [&](int a, int b) { return off(a) < off(b); });
+      for (size_t s0 = 0; s0 < ids.size();) {
+        size_t e = s0 + 1;
+        while (e < ids.size() && off(ids[e]) - off(ids[e - 1]) <= C_OFF) ++e;
+        if (e - s0 >= 2) {
+          double num = 0, den = 0;
+          for (size_t m = s0; m < e; ++m) { const double wgt = std::max(1, walls[ids[m]].support); num += wgt * off(ids[m]), den += wgt; }
+          const double rho_k = num / den;
+          VLine vl;
+          vl.theta = dir_theta[k], vl.rho = rho_k;
+          for (size_t m = s0; m < e; ++m) {
+            Seg& w = walls[ids[m]];
+            const double sgn = w.n.dot(nk) > 0 ? 1.0 : -1.0;
+            const cv::Point2d d = dirOf(w), A = ptOf(w, w.u0), B = ptOf(w, w.u1);
+            w.rho = sgn * rho_k;
+            w.u0 = std::min(d.dot(A), d.dot(B)), w.u1 = std::max(d.dot(A), d.dot(B));
+            w.vline = int(vlines.size()), vl.walls.push_back(ids[m]);
+          }
+          // gaps along the virtual line, in the line's own coordinate
+          const cv::Point2d dk(-nk.y, nk.x);
+          std::vector<std::pair<double, double>> iv;
+          for (int i : vl.walls) {
+            const Seg& w = walls[i];
+            const double a0 = dk.dot(ptOf(w, w.u0)), a1 = dk.dot(ptOf(w, w.u1));
+            iv.push_back({std::min(a0, a1), std::max(a0, a1)});
+          }
+          std::sort(iv.begin(), iv.end());
+          double reach = iv[0].second;
+          for (size_t i = 1; i < iv.size(); ++i) {
+            if (iv[i].first > reach + 0.05) {
+              int nf = 0, nh = 0, ns = 0;
+              for (double u = reach; u <= iv[i].first; u += RES, ++ns) {
+                const cv::Point2d q = nk * rho_k + dk * u;
+                const int ix = cx(q.x), iy = cy(q.y);
+                if (ix < 0 || iy < 0 || ix >= NX || iy >= NY) continue;
+                nf += F.at<uchar>(iy, ix) != 0, nh += HIT.at<uchar>(iy, ix) != 0;
+              }
+              const double glen = iv[i].first - reach;
+              const int type = ns && nf > 0.5 * ns ? (glen <= 2.5 ? 0 : 3) : (ns && nh > 0.3 * ns ? 2 : 1);
+              vl.gaps.push_back({reach, iv[i].first, type});
+            }
+            reach = std::max(reach, iv[i].second);
+          }
+          vlines.push_back(vl);
+        }
+        s0 = e;
+      }
+    }
+  }
   // ---- endpoint snapping: an end within 0.35 m of another wall's line (at > 20 deg), near that wall's extent, moves to
   // the intersection (L corners, T junctions)
   int n_snap = 0;
@@ -846,9 +983,9 @@ int main(int argc, char** argv) {
       cv::Point2d dir(-w.n.y, w.n.x), A = w.n * w.rho + dir * w.u0, B = w.n * w.rho + dir * w.u1;
       total += w.u1 - w.u0;
       char b[600];
-      std::snprintf(b, sizeof b, "%s{\"p0\": [%.4f, %.4f], \"p1\": [%.4f, %.4f], \"len\": %.4f, \"angle\": %.6f, \"rms\": %.4f, \"thickness\": %.4f, \"support\": %d, \"faces\": %d, \"face_offset\": %.4f, \"normal\": [%.6f, %.6f], \"witnesses\": %d}",
+      std::snprintf(b, sizeof b, "%s{\"p0\": [%.4f, %.4f], \"p1\": [%.4f, %.4f], \"len\": %.4f, \"angle\": %.6f, \"rms\": %.4f, \"thickness\": %.4f, \"support\": %d, \"faces\": %d, \"face_offset\": %.4f, \"normal\": [%.6f, %.6f], \"witnesses\": %d, \"direction\": %d, \"vline\": %d}",
                     i ? ", " : "", A.x, A.y, B.x, B.y, w.u1 - w.u0, std::atan2(dir.y, dir.x), w.rms, w.thick, w.support, w.faces,
-                    w.half, w.n.x, w.n.y, w.wit);
+                    w.half, w.n.x, w.n.y, w.wit, w.dir_id, w.vline);
       f << b;
     }
     f << "], \"arcs\": [";
@@ -860,7 +997,24 @@ int main(int argc, char** argv) {
                       na++ ? ", " : "", a.c.x, a.c.y, a.r, rn.first * 180 / CV_PI, rn.second * 180 / CV_PI, (rn.second - rn.first) * a.r, a.rms, 4 * a.rms, a.support);
         f << ab;
       }
-    f << "], \"chunks\": " << n_chunks << ", \"circles\": " << arcs.size() << ", \"gap_merged\": " << n_gap_merged << ", \"thick_walls\": " << n_thick << ", \"snapped_ends\": " << n_snap << ", \"t_arcs_s\": " << t_arcs;
+    f << "], \"directions_deg\": [";
+    for (size_t k = 0; k < dir_theta.size(); ++k) f << (k ? ", " : "") << dir_theta[k] * 180 / CV_PI;
+    f << "], \"perpendicular_pairs\": " << n_perp << ", \"virtual_lines\": [";
+    int nd = 0, no = 0, nb = 0, nop = 0;
+    for (size_t v = 0; v < vlines.size(); ++v) {
+      f << (v ? ", " : "") << "{\"theta_deg\": " << vlines[v].theta * 180 / CV_PI << ", \"rho\": " << vlines[v].rho << ", \"walls\": [";
+      for (size_t i = 0; i < vlines[v].walls.size(); ++i) f << (i ? ", " : "") << vlines[v].walls[i];
+      f << "], \"gaps\": [";
+      for (size_t g = 0; g < vlines[v].gaps.size(); ++g) {
+        const Gap& G = vlines[v].gaps[g];
+        static const char* GT[4] = {"door", "occluded", "blocked", "opening"};
+        f << (g ? ", " : "") << "{\"u0\": " << G.u0 << ", \"u1\": " << G.u1 << ", \"type\": \"" << GT[G.type] << "\"}";
+        (G.type == 0 ? nd : G.type == 1 ? no : G.type == 2 ? nb : nop)++;
+      }
+      f << "]}";
+    }
+    f << "], \"gaps\": {\"door\": " << nd << ", \"opening\": " << nop << ", \"occluded\": " << no << ", \"blocked\": " << nb << "}";
+    f << ", \"chunks\": " << n_chunks << ", \"circles\": " << arcs.size() << ", \"gap_merged\": " << n_gap_merged << ", \"thick_walls\": " << n_thick << ", \"snapped_ends\": " << n_snap << ", \"t_arcs_s\": " << t_arcs;
     char b[600];
     std::snprintf(b, sizeof b, ", \"n_walls\": %zu, \"length_m\": %.2f, \"hough_detections\": %zu, \"points\": %zu, "
                   "\"labels\": {\"other\": %zu, \"structure\": %zu, \"clutter\": %zu, \"transient\": %zu}, \"islands\": %d, "

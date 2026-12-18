@@ -460,6 +460,62 @@ SLAM poses (precision / coverage / spurious; wall ends meeting another wall, wit
   - whole map: 431 walls, 747 m, 526 ends snapped, 1.0 s;
   - per stretch: 373 walls, 668 m, 108 walls seen by at least 2 stretches, 1.8 s.
 
+## Q13: CAD knowledge as constraints (parallel, perpendicular, collinear "virtual lines", gaps)
+
+`cad_cv` now applies constraints after the point refinement and before endpoint snapping, only where a relation already
+nearly holds, as a CAD snap does (`--no-constraints` turns them off; `--c-ang 2`, `--c-off 0.05`):
+
+1. **Parallel:** directions within 2° share one exact direction (length-weighted clusters).
+2. **Perpendicular:** direction clusters within 2° of 90° apart are made exactly perpendicular.
+3. **Collinear "virtual lines":** walls on one direction whose offsets agree within 5 cm share one infinite line,
+   however far apart. A corridor wall split by doors becomes one line with gaps. Each wall's offset is refitted to its
+   own points with the direction fixed, then the group shares the weighted offset.
+4. **Gaps on a virtual line are classified:**
+   - door: seen through, up to 2.5 m;
+   - opening: seen through, wider (junctions, open sides);
+   - occluded: never seen;
+   - blocked: hits that are not the wall.
+5. **Coincident corners:** endpoint snapping runs on the constrained lines.
+
+The JSON lists the directions, the perpendicular pairs, and each virtual line with its walls and gaps.
+
+**Sims** (`scripts/bench/q10_cad_cv_sim.py`; precision / coverage / spurious):
+
+| world | true poses, off → on | SLAM poses, off → on |
+|---|---|---|
+| rooms | 79.9 / 92.3 / 0.1 → identical | 80.0 / 93.1 / 0.1 → identical |
+| office_ring | 98.4 / 91.0 / 0.6 → identical | 90.3 / 93.2 / 8.9 → **92.1 / 94.5 / 7.1** |
+| hub | 99.2 / 96.7 / 0.8 → identical | 61.6 / 65.3 / 38.4 → **68.3 / 69.5 / 31.7** |
+| corridor | 100 / 98.2 / 0 → identical | 84.6 / 87.0 / 15.4 → 84.5 / 87.0 / 15.5 |
+
+- **The constraints never distort:** at the true poses nothing changes.
+- **They pull warped walls back where the relations are strong:** hub +6.7 points of precision, office_ring +1.8.
+
+**Doors against the plans** (`scripts/bench/q13_doors.py`; true poses):
+
+| world | doorways in the plan | found | false |
+|---|---|---|---|
+| rooms | 3 | 3 | 0 |
+| hub | 4 | 4 | 0 |
+| corridor | 3 | 3 | 0 |
+| office_ring | 15 | 6 | 0 |
+
+office_ring's other doors are in short office walls that form no virtual line.
+
+**Real data.**
+- **Café (cafe1-1's walls localizing cafe1-2):** neutral to positive. Loop closure 96 → 98 %; tracking 5.2 / 17.9 →
+  5.3 / 17.9 cm; ATE 7.6 → 7.8 cm.
+- **Virtual lines and gaps on the seven real runs** (figures in [cad_vs_points.md](cad_vs_points.md): doors green,
+  openings light green, occluded grey, blocked orange):
+  - mit-csail: 28 lines, 11 doors, 6 openings;
+  - intel: 35 lines, 5 doors, 9 openings;
+  - aces: 30 lines, 9 doors, 21 openings;
+  - mit-killian: 110 lines, 76 doors, 47 openings;
+  - fr079: 27 lines, 7 doors, 8 openings;
+  - the café: 8 and 2 lines.
+- Real maps have many small direction clusters (40–59), from short and oblique pieces. Constraints act only within
+  2°, so they stay safe; a "dominant directions only" mode is an option.
+
 ## What changes in the plan
 
 - **C1: extraction per submap, then merge.** Q1 shows this, not a better whole-map extractor, is the way to clean the map.

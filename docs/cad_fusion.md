@@ -66,6 +66,21 @@ DRAWING (on demand): junctions snapped (two walls → one corner); the walls' AR
    DXF / SVG with layers (outer walls, partitions, arcs, doors, clutter, unverified)
 ```
 
+## CAD knowledge (constraints, Q13)
+
+The drawing is a set of primitives plus their relations, as in a CAD tool. Relations are applied only where they already
+nearly hold:
+- parallel (within 2°);
+- perpendicular (within 2° of 90°);
+- collinear virtual lines (offsets within 5 cm, any distance apart): a corridor wall split by doors is one line with
+  gaps;
+- gaps classified as door, opening, occluded or blocked;
+- coincident corners.
+
+At the true poses they change nothing. At the SLAM poses they pull warped walls back (hub precision +6.7 points). The
+doors they find match the plans with no false doors. Later these relations become soft factors in the graph (stage C):
+a virtual line is one landmark seen through many doors.
+
 ## Rules
 
 1. **Local extraction, global merging.** A primitive is fitted in its submap's frame at a known pose version. When the
