@@ -19,6 +19,8 @@ default output does not change when an option is added to the code. The benchmar
 | `--lc-pair-info` | corridor classification from line normals (not the regularised GICP information); big corridor corrections paired on their across-corridor offset and heading | a corner confirmed 80 s earlier; whole-log check pending |
 | `--kp g_sig_turn=0.03` | chain edges' heading sigma grows with the turning between keyframes: heading corrections land in turns, not in straight corridors | aces live heading change across a spin +6.6° → −2.0° |
 | `--free-space` | laser beams clear ghost points (people, misplaced scans) per submap and across overlapping submaps at the current poses | aces 3.56 → 3.43 cm, 46 k ghost points removed |
+| `--lc-bnb` | the wide loop search by branch and bound over max-pooled grid pyramids (cached per submap, `--kp lc_bnb_cache_mb=256`), started at the minimum acceptance score; the ambiguity test searches exhaustively outside 0.5 m / 5° of the best | same accuracy on all five logs; loop search 1.2–10× faster (mit-csail 1622 → 166 s) |
+| `--async` | loop search (fixed or adaptive) and optimisation on a worker thread; results applied at a later keyframe. Not reproducible (timing-dependent): for live runs, not for scoring | mit-csail repaired, live 10×: 1.5 s → 2 ms per cycle, 2.83 cm |
 | `--kp name=value` | any loop-closure parameter (`KfParams` in `ct_kfmap.hpp`); `--control FILE` changes them while running | |
 
 ## Front end
@@ -28,7 +30,9 @@ default output does not change when an option is added to the code. The benchmar
 | `--odom-tau 0.06` | the odometry prior's heading sigma includes timing jitter: 60 ms × turn rate (CARMEN logs carry odometry 50–180 ms stale) | |
 | `--rot-search 1` | when that sigma exceeds 1°, a 1-D correlative heading search seeds the registration | |
 | `--rescue 3` | a scan whose residual scale exceeds 3× the running noise is re-registered from rotated seeds | the three together: killian 6.40 → 2.87 cm; failed scans 58 → 8 |
-| `--odom-stall 2` | a frozen odometry increment and the catch-up after ≥ 2 frozen ones get a weak prior (the scan match decides), heading search ±30° | mit-csail (with the loop options) 19.9 → 2.97 cm |
+| `--odom-stall 2` | a frozen odometry increment (no translation; a heading that still updates is kept) and the catch-up after ≥ 2 frozen ones get a weak prior (the scan match decides), heading search ±30° | mit-csail (with the loop options) 19.9 → 2.97 cm |
+| `--odom-seed 0.1` | when the odometry step differs from the constant-velocity step by more than 0.1 m (or `--odom-seed-deg` 15°), the next scan is registered from both end poses and its fit to the map (share of points within 3 cm) decides; a tie does not believe a sudden speed-up | catches odometry catch-ups the freeze test misses; mit-csail front end without `--odom-stall` 155 cm → 7.2 cm; full SLAM mit-csail 2.97 → 2.83 cm |
+| `--matcher NAME` | the scan matcher (`cpp_frontend/matchers.hpp`): `ct` (default), `ct-p2l`, `ct-gicp`, `icp-p2l`, `icp-symm`, `icp-p2c`, `csm+ct` (`--csm-win/--csm-deg/--csm-step/--csm-gain`), `ceres-p2l` (built with `-DWITH_CERES=ON`) | front end only: `ct` best on four logs; `csm+ct` best on mit-csail (5.7 cm against 7.2) at 20× the cost |
 | `--shadow-filter DEG`, `--graze-min DEG` | mixed-pixel (scan shadows) and grazing-return filters | no accuracy gain; not used |
 
 ## Running and inspecting

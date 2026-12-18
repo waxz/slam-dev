@@ -37,6 +37,12 @@
 #include <unordered_set>
 #include <thread>
 #include <vector>
+#include <functional>
+#include <list>
+#include <mutex>
+#ifdef CT_WITH_CERES
+#include <ceres/ceres.h>
+#endif
 
 namespace {
 
@@ -74,6 +80,9 @@ struct Params {
   bool deskew = true;      // false: every beam at b (rigid scan)
   bool odom_prior = true;  // false: constant-velocity prediction, weak prior
   int stride = 1;          // use every stride-th beam for registration
+  std::string matcher = "ct";  // --matcher: the scan matcher (matchers.hpp)
+  // csm+ct: search window half-widths (m, deg), coarse step (m), and the score gain over the prediction needed to move
+  double csm_win = 0.3, csm_deg = 4, csm_step = 0.05, csm_gain = 1.05;
   bool adaptive = false;   // line test l0 - sigma^2 < planar_a * l1, sigma from the residuals
   double planar_a = 0.10;
   double noise_scale = 1.0;  // sigma^2 used in the line test = (noise_scale * robust scale)^2
@@ -88,6 +97,14 @@ struct Params {
   // also registered from a constant-turn-rate guess (the odometry's translation, the last turn), and the result whose
   // scan residual (kappa) is lower is kept: a glitched odometry turn starts the match outside its basin otherwise
   double odom_check = 0;
+  // >0 (metres): the same for translation. When the odometry's step differs from the last scan's step by more than
+  // this (an acceleration the robot cannot make in one scan: a stalled odometry's catch-up, a glitch), the scan is also
+  // registered from the constant-velocity guess (the last step, the odometry's turn) with a weak prior, and the result
+  // with the lower scan residual (kappa) is kept. In a corridor the map barely constrains the along-axis position, so
+  // a wrong odometry step would otherwise be taken as it is
+  double odom_seed = 0;
+  double odom_seed_deg = 15;  // --odom-seed-deg: the same for the heading step (degrees)
+  bool verbose_seed = false;  // --odom-seed-log: one stderr line per check
   // >0: rescue. A scan whose robust residual scale (kappa) exceeds this many times the running noise has lost its
   // basin (typically a fast turn whose odometry increment is several degrees off: the prediction lands beyond the
   // correspondence gate). It is registered again from rotated seeds (rescue_deg steps, both signs) and the lowest-kappa
@@ -97,7 +114,7 @@ struct Params {
   // last odometry message, 50-180 ms old on aces), so its heading error grows with the turn RATE: the prior's heading
   // sigma becomes sqrt((a + b |dth|)^2 + (odom_tau |dth| / dt)^2)
   double odom_tau = 0;
-  // >0: odometry stalls. A frozen odometry increment (exactly no motion) and the first increment after a run of at
+  // >0: odometry stalls. A frozen odometry increment (exactly no translation; a heading that still updates is kept) and the first increment after a run of at
   // least odom_stall frozen ones (the catch-up: the motion of the whole stall at once) are not trusted: that scan's
   // prediction is the last motion and its odometry prior is weak (5 cm / 0.05 rad), so the scan match decides. A robot
   // that really stands still is not affected (its scans say so); a stalled odometry no longer pins the pose
@@ -158,6 +175,7 @@ struct Params {
   double lc_max[3] = {40.0, 12.0, 0.7};            // radius, window translation, window rotation at most
   bool lc_keep_degen = false;                      // --lc-degenerate: keep corridor matches (Hessian-weighted)
   bool lc_free_side = false;                       // --lc-free-side: walls match only from the side they were seen
+  bool lc_bnb = false;                             // --lc-bnb: the wide loop search by branch and bound (ct_kfmap.hpp)
   // the live viewer (slam_viewer): events as JSON lines; a control file re-read while running (lines "name value");
   // --kp name=value: a keyframe-map parameter at the start (the same names)
   std::string events, control;
@@ -362,6 +380,7 @@ bool load(const char* path, Data& d) {
 struct RegOut {
   Pose b, e;
   double kappa = 0.1, chi2 = 0, eig_min = 0, eig_max = 0, tratio = 1, boost = 0;
+  double inl = 0;       // share of the scan's points within 3 cm of the map, last iteration (seed comparison)
   double tratio_n = 1;  // the same ratio from the matched lines' normals only (no GICP regularisation; diagnosis)
   double H[3][3] = {};  // scan information (whole-scan pose), last iteration
   int ncorr = 0, it = 0;
@@ -605,6 +624,9 @@ RegOut register_scan(VoxelMap& map, const float* r, const std::vector<double>& a
     }
     b = {b.x + st[0], b.y + st[1], wrap(b.t + st[2])};
     e = {e.x + st[3], e.y + st[4], wrap(e.t + st[5])};
+    o.inl = 0;
+    for (double v : absr) o.inl += (v < 0.03);
+    o.inl /= std::max(N, 1);
     std::nth_element(absr.begin(), absr.begin() + absr.size() / 2, absr.end());
     kappa = std::max(1.4826 * absr[absr.size() / 2], P.kappa_min);
     gate = std::max(5 * kappa, 0.05);
@@ -628,6 +650,10 @@ namespace {
 #include "ct_backend.hpp"
 #include "ct_kfmap.hpp"
 #include "ct_lifelong.hpp"
+}  // namespace
+
+namespace {  // the matchers live with the rest of the front end (their headers are included above)
+#include "matchers.hpp"
 }  // namespace
 
 int main(int argc, char** argv) {
@@ -663,6 +689,14 @@ int main(int argc, char** argv) {
     else if (s == "--chi2-max") P.chi2_max = nxt();
     else if (s == "--robust-prior") P.robust_prior = nxt();
     else if (s == "--odom-check") P.odom_check = nxt();
+    else if (s == "--odom-seed") P.odom_seed = nxt();
+    else if (s == "--odom-seed-log") P.verbose_seed = true;
+    else if (s == "--odom-seed-deg") P.odom_seed_deg = nxt();
+    else if (s == "--matcher") P.matcher = argv[++a];
+    else if (s == "--csm-win") P.csm_win = nxt();
+    else if (s == "--csm-deg") P.csm_deg = nxt();
+    else if (s == "--csm-step") P.csm_step = nxt();
+    else if (s == "--csm-gain") P.csm_gain = nxt();
     else if (s == "--rescue") P.rescue = nxt();
     else if (s == "--odom-tau") P.odom_tau = nxt();
     else if (s == "--odom-stall") P.odom_stall = static_cast<int>(nxt());
@@ -737,6 +771,7 @@ int main(int argc, char** argv) {
     else if (s == "--lc-max") { P.lc_max[0] = nxt(); P.lc_max[1] = nxt(); P.lc_max[2] = nxt(); }
     else if (s == "--lc-degenerate") P.lc_keep_degen = true;
     else if (s == "--lc-free-side") P.lc_free_side = true;
+    else if (s == "--lc-bnb") P.lc_bnb = true;
     else if (s == "--lc-pair-info") P.kp_set.push_back({"lc_pair_info", 1.0});
     else if (s == "--free-space") P.kp_set.push_back({"free_space", 1.0});
     else if (s == "--events") P.events = argv[++a];
@@ -815,7 +850,10 @@ int main(int argc, char** argv) {
   auto now = [] { return std::chrono::steady_clock::now(); };
   auto sec = [](auto a, auto b) { return std::chrono::duration<double>(b - a).count(); };
   Pose last_d{};
-  int n_odom_checks = 0, n_odom_overruled = 0, n_rescue_tries = 0, n_rescued = 0, n_rs = 0, n_rs_moved = 0, n_badfit = 0;
+  bool seed_alt = false;        // --odom-seed: the last scan's step was in doubt; its constant-velocity end pose
+  Pose seed_alt_e{};
+  bool seed_alt_cv_default = false;  // when this scan cannot tell: the constant-velocity guess (a catch-up not believed)
+  int n_odom_checks = 0, n_odom_overruled = 0, n_seed_checks = 0, n_seed_overruled = 0, n_rescue_tries = 0, n_rescued = 0, n_rs = 0, n_rs_moved = 0, n_badfit = 0;
   double rs_maxd = 0;
   double rescue_max = 0;  // the largest rescue rotation (rad)
   double cal_scale = 1.0, cal_bias = 0.0;
@@ -850,9 +888,8 @@ int main(int argc, char** argv) {
   KP.lc_win_r_max = P.lc_max[2];
   KP.lc_keep_degen = P.lc_keep_degen;
   KP.lc_free_side = P.lc_free_side;
+  KP.lc_bnb = P.lc_bnb;
   KP.lc_degen_scale = P.lc_degen_scale;
-  if ((P.lc_adapt || P.lc_overlap || P.lc_places) && P.async)
-    std::fprintf(stderr, "note: --async keeps the fixed loop search (the adaptive one is synchronous)\n");
   KeyframeMap kmap(KP, P);
   for (const auto& [k, v] : P.kp_set)
     if (!kmap.set_param(k, v)) { std::fprintf(stderr, "--kp %s: not a keyframe-map parameter\n", k.c_str()); return 1; }
@@ -898,6 +935,18 @@ int main(int argc, char** argv) {
   }
   FILE* fcov = P.cov_out.empty() ? nullptr : std::fopen(P.cov_out.c_str(), "w");
   VoxelMap& M = loc ? locmap : (P.kfmap ? kmap.map() : map);
+  std::unique_ptr<IScanMatcher> MT = make_matcher(P.matcher);
+  if (!MT) {
+    std::fprintf(stderr, "unknown matcher %s (known: %s)\n", P.matcher.c_str(), matcher_names());
+    return 2;
+  }
+  // every registration of a scan against the tracking map goes through the chosen matcher
+  auto reg = [&](VoxelMap& mp, const float* rr, const std::vector<double>& an, const std::vector<double>& fr, int NN,
+                 const Params& PP, const Pose& anc, const Pose& duu, Pose bb, Pose ee, std::vector<double>& ab, int md,
+                 double dts = 0, bool wk = false) {
+    const MatchReq q{&mp, rr, &an, &fr, NN, &PP, anc, duu, bb, ee, md, dts, wk};
+    return MT->match(q, ab);
+  };
   std::vector<int> scan_kf(n, -1);
   std::vector<Pose> scan_rel(n);
   BackendParams BP;
@@ -925,7 +974,8 @@ int main(int argc, char** argv) {
   std::vector<char> processed(n, 0);
   int n_dropped = 0, pf_dropped = 0;
   long n_shadow = 0, n_graze = 0;
-  int stall_run = 0, n_stall_scans = 0;  // --odom-stall: frozen increments in a row; scans with a weak odometry prior  // returns dropped by --shadow-filter / --graze-min
+  int stall_run = 0, n_stall_scans = 0;
+  bool stall_head_live = false;  // the current stall froze only the translation  // --odom-stall: frozen increments in a row; scans with a weak odometry prior  // returns dropped by --shadow-filter / --graze-min
   std::vector<float> sbuf;
   double pf_lat_sum = 0, pf_lat_max = 0;
   // --events "perf": this window's cycle times, and where the last window ended
@@ -1064,10 +1114,15 @@ int main(int argc, char** argv) {
     Pose du = P.odom_prior ? dod[i] : last_d;
     bool weak_odom = false;  // --odom-stall: this scan's odometry not trusted (a freeze or its catch-up)
     if (P.odom_stall > 0 && P.odom_prior) {
-      const bool frozen = std::fabs(dod[i].x) < 1e-9 && std::fabs(dod[i].y) < 1e-9 && std::fabs(dod[i].t) < 1e-9;
+      // frozen: no translation. The heading may still update (mit-csail: the position freezes for 2-3 scans while
+      // the heading turns, then catches up 0.4-0.8 m at once); then the heading increment is kept
+      const bool frozen = std::fabs(dod[i].x) < 1e-9 && std::fabs(dod[i].y) < 1e-9;
+      const bool head_live = std::fabs(dod[i].t) >= 1e-9;
       if (frozen || stall_run >= P.odom_stall) {
-        weak_odom = true, du = last_d, ++n_stall_scans;
+        weak_odom = true, ++n_stall_scans;
+        du = (frozen ? head_live : stall_head_live) ? Pose{last_d.x, last_d.y, dod[i].t} : last_d;
       }
+      if (frozen) stall_head_live = (stall_run == 0 ? true : stall_head_live) && head_live;
       stall_run = frozen ? stall_run + 1 : 0;
     }
     if (P.odom_calib && P.odom_prior) {  // calibrated odometry: scale and heading-rate bias estimated online
@@ -1099,13 +1154,33 @@ int main(int argc, char** argv) {
       }
     }
     if (i > 0 && M.size() > 50) {
-      o = register_scan(M, r, d.ang, frac, N, P, anchor, du, b_pred, e_pred, absr, mode, dti, weak_odom);
+      o = reg(M, r, d.ang, frac, N, P, anchor, du, b_pred, e_pred, absr, mode, dti, weak_odom);
       if (P.odom_check > 0 && P.odom_prior && std::fabs(wrap(du.t - last_d.t)) > P.odom_check * M_PI / 180) {
         const Pose du2{du.x, du.y, last_d.t}, e2 = comp(b_pred, du2);
         std::vector<double> absr2;
-        const RegOut o2 = register_scan(M, r, d.ang, frac, N, P, anchor, du2, b_pred, e2, absr2, mode, dti, weak_odom);
+        const RegOut o2 = reg(M, r, d.ang, frac, N, P, anchor, du2, b_pred, e2, absr2, mode, dti, weak_odom);
         ++n_odom_checks;
         if (o2.ncorr > 0 && (o.ncorr == 0 || o2.kappa < 0.9 * o.kappa)) o = o2, du = du2, ++n_odom_overruled;
+      }
+      // constant velocity: the registered motion over the last 5 scans, scaled to this scan's interval
+      Pose cv = last_d;
+      if (i >= 6 && std::isfinite(out[i - 5].x)) {
+        const Pose m = comp(inv(out[i - 5]), b_pred);
+        const double f = dti / std::max(d.t[i] - d.t[i - 5], 1e-3);
+        cv = {m.x * f, m.y * f, m.t * f};
+      }
+      // --odom-seed, decided on this scan: the last scan's step put this scan's start (the continuity anchor) where the
+      // odometry said; the constant-velocity alternative is tried here too and this scan's fit to the map decides
+      if (seed_alt) {
+        const Pose eb = seed_alt_e, ee = comp(eb, du);
+        std::vector<double> absr2;
+        const RegOut o2 = reg(M, r, d.ang, frac, N, P, eb, du, eb, ee, absr2, mode, dti, weak_odom);
+        const bool clear2 = o2.inl > o.inl + 0.02, clear0 = o.inl > o2.inl + 0.02;
+        const bool take = o2.ncorr > 0 && (o.ncorr == 0 || clear2 || (!clear0 && seed_alt_cv_default));
+        if (P.verbose_seed) std::fprintf(stderr, "seed scan %d: inliers odometry %.3f, constant velocity %.3f%s\n", i, o.inl, o2.inl,
+                                         take ? "  -> constant velocity" : "");
+        if (take) o = o2, b_pred = eb, e_pred = ee, ++n_seed_overruled;
+        seed_alt = false;
       }
       if (P.rescue > 0 && (o.ncorr == 0 || o.kappa > P.rescue * noise_ema)) {
         ++n_rescue_tries;
@@ -1116,7 +1191,7 @@ int main(int argc, char** argv) {
           for (double sg : {1.0, -1.0}) {
             const double dl = sg * k * P.rescue_deg * M_PI / 180;
             const Pose bs{b_pred.x, b_pred.y, wrap(b_pred.t + dl)}, as{anchor.x, anchor.y, wrap(anchor.t + dl)};
-            const RegOut z = register_scan(M, r, d.ang, frac, N, P, as, du, bs, comp(bs, du), absr2, mode, dti, weak_odom);
+            const RegOut z = reg(M, r, d.ang, frac, N, P, as, du, bs, comp(bs, du), absr2, mode, dti, weak_odom);
             if (z.ncorr > 0 && z.kappa < best.kappa && z.ncorr >= o.ncorr) best = z, best_d = dl;
           }
         if (best_d != 0 && (o.ncorr == 0 || best.kappa < 0.5 * o.kappa)) {
@@ -1143,7 +1218,7 @@ int main(int argc, char** argv) {
           const Pose dlt{pert[k].first * std::cos(a), pert[k].first * std::sin(a), sg * pert[k].second};
           auto sh = [&](const Pose& q) { return Pose{q.x + dlt.x, q.y + dlt.y, wrap(q.t + dlt.t)}; };
           const Pose anc = mode ? sh(e_prev) : e_prev;
-          const RegOut z = register_scan(M, r, d.ang, frac, N, P, anc, du, sh(b_pred), sh(e_pred), absr, mode);
+          const RegOut z = reg(M, r, d.ang, frac, N, P, anc, du, sh(b_pred), sh(e_pred), absr, mode);
           const double et = std::hypot(z.b.x - o.b.x, z.b.y - o.b.y), er = std::fabs(wrap(z.b.t - o.b.t));
           auto& st = pstat[2 * k + mode];
           st[1]++;
@@ -1252,6 +1327,20 @@ int main(int argc, char** argv) {
       }
     }
     last_d = comp(inv(b), e);
+    if (P.odom_seed > 0 && P.odom_prior && !weak_odom && i >= 6 && std::isfinite(out[i - 5].x)) {
+      // constant velocity: the registered motion over the last 5 scans, scaled to this scan's interval
+      const Pose m = comp(inv(out[i - 5]), b);
+      const double f = dti / std::max(d.t[i] - d.t[i - 5], 1e-3);
+      const Pose st = comp(inv(b), e);
+      const bool dt_bad = std::hypot(st.x - m.x * f, st.y - m.y * f) > P.odom_seed;
+      const bool dr_bad = std::fabs(wrap(st.t - m.t * f)) > P.odom_seed_deg * M_PI / 180;
+      if (dt_bad || dr_bad) {  // the doubtful part of the step replaced by constant velocity
+        const Pose cv{dt_bad ? m.x * f : st.x, dt_bad ? m.y * f : st.y, dr_bad ? m.t * f : st.t};
+        seed_alt = true, seed_alt_e = comp(b, cv), ++n_seed_checks;
+        seed_alt_cv_default = std::hypot(st.x, st.y) > std::hypot(cv.x, cv.y) + 0.5 * P.odom_seed ||
+                              std::fabs(st.t) > std::fabs(cv.t) + 0.5 * P.odom_seed_deg * M_PI / 180;
+      }
+    }
     e_prev = e;
     if (!P.timing.empty()) scan_ms.push_back(1e3 * sec(c0, now()));
     {
@@ -1416,6 +1505,21 @@ int main(int argc, char** argv) {
                     K.loop_checks, K.loop_cands, K.loops, K.rej_score, K.rej_ambiguous, K.rej_degenerate, K.rej_inlier,
                     K.rej_consistency, K.optimisations, K.loop_s, K.opt_s, K.max_opt_correction * 100, K.async_applied);
       ls += kb;
+      std::snprintf(kb, sizeof(kb), ", \"keyframe_time_s\": {\"free_space\": %.2f, \"graph\": %.2f, \"render\": %.2f, \"viewer\": %.2f}",
+                    K.tt_fs, K.tt_graph, K.tt_render, K.tt_view);
+      ls += kb;
+      std::snprintf(kb, sizeof(kb), ", \"fs_classify\": {\"own_s\": %.2f, \"own_n\": %ld, \"cross_s\": %.2f, \"cross_n\": %ld, \"others\": %ld}",
+                    K.fs_own_s, K.fs_own_n, K.fs_cross_s, K.fs_cross_n, K.fs_others);
+      ls += kb;
+      std::snprintf(kb, sizeof(kb), ", \"loop_time_s\": {\"cloud\": %.2f, \"grid\": %.2f, \"blur\": %.2f, \"coarse\": %.2f, "
+                    "\"refine\": %.2f}", K.lt_cloud, K.lt_grid, K.lt_blur, K.lt_coarse, K.lt_refine);
+      ls += kb;
+      if (P.lc_bnb) {
+        std::snprintf(kb, sizeof(kb), ", \"bnb\": {\"pyramid_s\": %.2f, \"search_s\": %.2f, \"second_s\": %.2f, \"nodes\": %ld, \"nodes_second\": %ld, "
+                      "\"built\": %ld, \"cached\": %ld}",
+                      K.lt_pyr, K.lt_bnb, K.lt_bnb2, K.bnb_nodes, K.bnb_nodes2, K.pyr_built, K.pyr_hits);
+        ls += kb;
+      }
       if (P.lc_adapt || P.lc_overlap || P.lc_places) {
         std::snprintf(kb, sizeof(kb),
                       ", \"cand_radius\": %d, \"cand_overlap\": %d, \"cand_place\": %d, \"places\": %d, \"wide_checks\": %d, "
@@ -1478,6 +1582,11 @@ int main(int argc, char** argv) {
                   rescue_max * 180 / M_PI);
     ls += ob;
   }
+  if (P.odom_seed > 0) {
+    char ob[120];
+    std::snprintf(ob, sizeof(ob), ", \"seed_checks\": %d, \"seed_overruled\": %d", n_seed_checks, n_seed_overruled);
+    ls += ob;
+  }
   if (P.odom_check > 0) {
     char ob[120];
     std::snprintf(ob, sizeof(ob), ", \"odom_checks\": %d, \"odom_overruled\": %d", n_odom_checks, n_odom_overruled);
@@ -1487,11 +1596,11 @@ int main(int argc, char** argv) {
       "{\"ms_per_scan\": %.3f, \"registered\": %d, \"corr_mean\": %.0f, \"iters_mean\": %.2f, \"voxels\": %zu, "
       "\"pre_ms\": %.3f, \"reg_ms\": %.3f, \"insert_ms\": %.3f, \"crop_ms\": %.3f, \"lines_per_scan\": %.0f, "
       "\"noise\": %.4f, \"scan_noise\": %.4f, \"fallbacks\": %d, \"gicp_scans\": %d, \"cal_scale\": %.4f, "
-      "\"cal_bias\": %.5f, \"cal_updates\": %d%s%s}\n",
+      "\"cal_bias\": %.5f, \"cal_updates\": %d, \"matcher\": \"%s\"%s%s%s}\n",
       1e3 * el / n, n_reg, n_reg ? sum_corr / n_reg : 0.0, n_reg ? sum_iter / n_reg : 0.0, map.size(),
       1e3 * t_pre / n, 1e3 * t_reg / n, 1e3 * t_ins / n, 1e3 * t_crop / n,
       static_cast<double>(map.lines_built) / n, noise_ema, scan_noise, n_fallback, n_gicp_scans, cal_scale, cal_bias, cal_n,
-      ps.c_str(), ls.c_str());
+      MT->name(), MT->stats().c_str(), ps.c_str(), ls.c_str());
   if (fev) {  // the same summary as the last event; the final poses after the run's last optimisation
     std::fprintf(fev, "{\"e\":\"end\",\"el\":%.2f,\"out\":\"%s\"}\n", el, argv[2]);
     std::fclose(fev);

@@ -48,6 +48,9 @@ struct KfParams {
   // one submap's clear area removes another's ghosts. The viewer gets the cleaned clouds and each submap's clear area.
   int free_space = 0;
   double fs_res = 0.05, fs_margin = 0.15, fs_ratio = 4.0, fs_cross_r = 25.0;
+  // the viewer's global re-judgement after optimisations: at most once every fs_every keyframes (it visits every
+  // submap's points against its neighbours' grids; with --async optimisations come often)
+  int fs_every = 50;
   int fs_min_miss = 3;
   double lc_sig_t = 0.04, lc_sig_r = 0.0105, lc_cauchy = 2.0;  // loop edges (measured honest sigmas), Cauchy scale
   // loop-edge information: 0 = fixed sigmas above; 1 = the match's GICP Hessian x lc_info_scale (beams are
@@ -96,6 +99,10 @@ struct KfParams {
   // whose free side faces the same way (4 orientation channels of 90 degrees): a wall seen from the other side (the
   // opposite wall of a corridor, one width away) no longer scores
   bool lc_free_side = false;
+  // --lc-bnb: the wide loop search by branch and bound over max-pooled grid pyramids (cached per submap) instead of
+  // the coarse sweep on a blurred grid and its refined peaks: the best pose on the fine lattice, exhaustively
+  bool lc_bnb = false;
+  double lc_bnb_cache_mb = 256;  // the cached pyramids' memory budget (least recently used dropped first)
   double anchor_w = 1e10;  // the first submap origin is fixed (gauge)
   bool async = false;  // loop search + optimisation on a worker thread (non-deterministic timing; off = reproducible)
   bool omp = true;     // OpenMP in the correlative loop search
@@ -136,6 +143,15 @@ struct KfStats {
       rej_inlier = 0, rej_consistency = 0, optimisations = 0;
   long fs_ghosts = 0;  // --free-space: points judged ghosts (the latest classification)
   double loop_s = 0, opt_s = 0, max_opt_correction = 0, map_opt_s = 0;
+  // loop search time split (s): submap clouds, likelihood grids, blurred grids (wide), coarse sweeps, refinement
+  double lt_cloud = 0, lt_grid = 0, lt_blur = 0, lt_coarse = 0, lt_refine = 0;
+  double lt_pyr = 0, lt_bnb = 0;  // --lc-bnb: pyramid builds, branch and bound
+  long bnb_nodes = 0, bnb_nodes2 = 0, pyr_built = 0, pyr_hits = 0;
+  double lt_bnb2 = 0;
+  // tracking-thread time per keyframe stage (s): free-space insert, graph step, local map render, viewer events
+  double tt_fs = 0, tt_graph = 0, tt_render = 0, tt_view = 0;
+  double fs_cross_s = 0, fs_own_s = 0;
+  long fs_cross_n = 0, fs_own_n = 0, fs_others = 0;  // of lt_bnb: the second (ambiguity) search
   int map_opt_passes = 0, async_applied = 0;
   int keyframes = 0, submaps = 0, refinements = 0, renders = 0, submaps_degenerate = 0;
   // adaptive search: candidates by source, places, wide searches, big corrections held / confirmed, widest window
@@ -144,6 +160,9 @@ struct KfStats {
   double max_win_t = 0, max_win_r = 0, max_big_t = 0, max_big_r = 0;
   double refine_s = 0, render_s = 0, max_correction = 0;
 };
+
+// --async: loop events found on the worker thread are collected here and written by the tracking thread
+inline thread_local std::string* kf_ev_buf = nullptr;
 
 class KeyframeMap {
  public:
@@ -158,10 +177,9 @@ class KeyframeMap {
   void set_events(FILE* f) { ev_ = f; }
   void viewer_final() {  // after finish(): every submap (the last one too) and the final poses
     if (!ev_) return;
-    if (kp_.free_space) {  // the final poses: every submap judged on all its neighbours' grids, re-sent
-      fs_global();
-      for (int sm = 0; sm < ev_closed_; ++sm) ev_submap(sm);
-    }
+    if (kp_.free_space) fs_global();  // the final poses: every submap judged on all its neighbours' grids
+    // every submap re-sent: optimisation (loops, --map-opt) moved keyframes inside closed submaps since they were sent
+    for (int sm = 0; sm < ev_closed_; ++sm) ev_submap(sm);
     for (; ev_closed_ < (int)starts_.size(); ++ev_closed_) ev_submap(ev_closed_);
     ev_poses(true);
     std::fflush(ev_);
@@ -182,15 +200,16 @@ class KeyframeMap {
         {"stretch_m", &KfParams::stretch_m}, {"ov_dist", &KfParams::ov_dist}, {"ov_min", &KfParams::ov_min},
         {"pl_min_sim", &KfParams::pl_min_sim}, {"pl_win_t", &KfParams::pl_win_t}, {"pl_win_r", &KfParams::pl_win_r},
         {"lc_degen_scale", &KfParams::lc_degen_scale}, {"lc_sig_t", &KfParams::lc_sig_t},
-        {"lc_sig_r", &KfParams::lc_sig_r}, {"lc_cauchy", &KfParams::lc_cauchy}, {"g_sig_turn", &KfParams::g_sig_turn}};
+        {"lc_sig_r", &KfParams::lc_sig_r}, {"lc_cauchy", &KfParams::lc_cauchy}, {"g_sig_turn", &KfParams::g_sig_turn},
+        {"lc_bnb_cache_mb", &KfParams::lc_bnb_cache_mb}};
     static const std::pair<const char*, int KfParams::*> ints[] = {
         {"lc_every", &KfParams::lc_every}, {"lc_max_cand", &KfParams::lc_max_cand},
         {"lc_max_cand_adapt", &KfParams::lc_max_cand_adapt}, {"wide_recheck_kf", &KfParams::wide_recheck_kf},
         {"agree_kf", &KfParams::agree_kf}, {"lc_pair_info", &KfParams::lc_pair_info}, {"free_space", &KfParams::free_space},
-        {"fs_min_miss", &KfParams::fs_min_miss}, {"pl_max_cand", &KfParams::pl_max_cand}, {"opt_every", &KfParams::opt_every}};
+        {"fs_min_miss", &KfParams::fs_min_miss}, {"fs_every", &KfParams::fs_every}, {"pl_max_cand", &KfParams::pl_max_cand}, {"opt_every", &KfParams::opt_every}};
     static const std::pair<const char*, bool KfParams::*> bools[] = {
         {"lc_adapt", &KfParams::lc_adapt}, {"lc_overlap", &KfParams::lc_overlap}, {"lc_places", &KfParams::lc_places},
-        {"lc_keep_degen", &KfParams::lc_keep_degen}, {"lc_free_side", &KfParams::lc_free_side}};
+        {"lc_keep_degen", &KfParams::lc_keep_degen}, {"lc_free_side", &KfParams::lc_free_side}, {"lc_bnb", &KfParams::lc_bnb}};
     for (const auto& [n, m] : dbl)
       if (k == n) { kp_.*m = v; return true; }
     for (const auto& [n, m] : ints)
@@ -331,14 +350,26 @@ class KeyframeMap {
     kf_.push_back(std::move(k));
     kf_.back().gh.assign(kf_.back().px.size(), 0);
     if (seg_break_) seg_kf_ = (int)kf_.size() - 1, seg_break_ = false;
+    using clk = std::chrono::steady_clock;
+    auto lap = [t = clk::now()](double& acc) mutable {
+      const auto n = clk::now();
+      acc += std::chrono::duration<double>(n - t).count();
+      t = n;
+    };
+    double skip = 0;
     if (kp_.free_space) fs_insert((int)kf_.size() - 1);
+    lap(st_.tt_fs);
     st_.keyframes++;
     if (kp_.lc_places) detect_place();
     const Pose before = kf_.back().pose;
     if (kp_.win > 1 && (int)kf_.size() > 2) refine();
+    lap(skip);
     if (kp_.graph) graph_step();
+    lap(st_.tt_graph);
     render(kf_.back().pose);
+    lap(st_.tt_render);
     if (ev_) viewer_tick();
+    lap(st_.tt_view);
     const Pose after = kf_.back().pose;
     const Pose corr = comp(after, inv(before));
     st_.max_correction = std::max(st_.max_correction, std::hypot(after.x - before.x, after.y - before.y));
@@ -355,14 +386,17 @@ class KeyframeMap {
   void fs_insert(int k) {
     const KfRec& K = kf_[k];
     const int sm = K.submap;
-    if ((int)fs_.size() <= sm) fs_.resize(sm + 1);
+    if ((int)fs_.size() <= sm) fs_.resize(sm + 1), fs_box_.resize(sm + 1, {1e18, 1e18, -1e18, -1e18});
     FsGrid& G = fs_[sm];
+    std::array<double, 4>& bx = fs_box_[sm];
     const Pose T = comp(inv(kf_[starts_[sm]].pose), K.pose);
     const double c = std::cos(T.t), s = std::sin(T.t), step = 0.5 * kp_.fs_res;
     fs_miss_.clear(), fs_hit_.clear();
     for (size_t j = 0; j < K.px.size(); ++j) {
       const double ex = T.x + c * K.px[j] - s * K.py[j], ey = T.y + s * K.px[j] + c * K.py[j];
       const double dx = ex - T.x, dy = ey - T.y, L = std::hypot(dx, dy);
+      bx[0] = std::min({bx[0], ex, T.x}), bx[1] = std::min({bx[1], ey, T.y});
+      bx[2] = std::max({bx[2], ex, T.x}), bx[3] = std::max({bx[3], ey, T.y});
       fs_hit_.push_back(fs_key(fs_cell(ex), fs_cell(ey)));
       for (double q = 0.1; q < L - kp_.fs_margin; q += step)
         fs_miss_.push_back(fs_key(fs_cell(T.x + dx * q / L), fs_cell(T.y + dy * q / L)));
@@ -381,7 +415,33 @@ class KeyframeMap {
   }
   // submap sm's points judged: on its own grid (cross false), or on every overlapping submap's grid together (true)
   // at the current poses. Returns whether any point changed.
+  // a submap's grid box in the world (axis-aligned around its corners at the current origin pose)
+  std::array<double, 4> fs_world_box(int sm) const {
+    const std::array<double, 4>& b = fs_box_[sm];
+    const Pose& O = kf_[starts_[sm]].pose;
+    const double c = std::cos(O.t), s = std::sin(O.t);
+    std::array<double, 4> w{1e18, 1e18, -1e18, -1e18};
+    for (double x : {b[0], b[2]})
+      for (double y : {b[1], b[3]}) {
+        const double X = O.x + c * x - s * y, Y = O.y + s * x + c * y;
+        w[0] = std::min(w[0], X), w[1] = std::min(w[1], Y), w[2] = std::max(w[2], X), w[3] = std::max(w[3], Y);
+      }
+    return w;
+  }
+  bool fs_overlap(int a, int b) const {
+    if (a >= (int)fs_box_.size() || b >= (int)fs_box_.size() || fs_box_[a][0] > fs_box_[a][2] || fs_box_[b][0] > fs_box_[b][2])
+      return false;
+    const auto A = fs_world_box(a), B = fs_world_box(b);
+    const double m = kp_.fs_res;
+    return A[0] <= B[2] + m && B[0] <= A[2] + m && A[1] <= B[3] + m && B[1] <= A[3] + m;
+  }
   bool fs_classify(int sm, bool cross) {
+    const auto tc0 = std::chrono::steady_clock::now();
+    struct Tm { KfStats& st; std::chrono::steady_clock::time_point t; bool cross; size_t& no;
+      ~Tm() { (cross ? st.fs_cross_s : st.fs_own_s) += std::chrono::duration<double>(std::chrono::steady_clock::now() - t).count();
+              (cross ? st.fs_cross_n : st.fs_own_n)++; } };
+    size_t n_others = 0;
+    Tm tm{st_, tc0, cross, n_others};
     if (sm >= (int)fs_.size()) return false;
     const int o = starts_[sm], end = sm + 1 < (int)starts_.size() ? starts_[sm + 1] : (int)kf_.size();
     std::vector<int> others;
@@ -392,7 +452,9 @@ class KeyframeMap {
         const Pose& A = kf_[starts_[q]].pose;
         const Pose& B = kf_[o].pose;
         if (std::hypot(A.x - B.x, A.y - B.y) > kp_.fs_cross_r) continue;
+        if (!fs_overlap(q, sm)) continue;  // their grids cannot share a cell
         others.push_back(q), to_other.push_back(comp(inv(A), B));
+        ++n_others, ++st_.fs_others;
       }
     bool changed = false;
     const Pose io = inv(kf_[o].pose);
@@ -409,6 +471,8 @@ class KeyframeMap {
           const Pose& U = to_other[q];
           const double cu = std::cos(U.t), su = std::sin(U.t);
           const double ox = U.x + cu * x - su * y, oy = U.y + su * x + cu * y;
+          const std::array<double, 4>& qb = fs_box_[others[q]];
+          if (ox < qb[0] - kp_.fs_res || oy < qb[1] - kp_.fs_res || ox > qb[2] + kp_.fs_res || oy > qb[3] + kp_.fs_res) continue;
           auto g = fs_[others[q]].find(fs_key(fs_cell(ox), fs_cell(oy)));
           if (g != fs_[others[q]].end()) hits += g->second & 0xffff, misses += g->second >> 16;
         }
@@ -737,6 +801,9 @@ class KeyframeMap {
     std::vector<const KfRec*> K;
     std::vector<int> starts;
     std::vector<std::pair<int, int>> loops;  // accepted loops (adaptive search: uncertainty through a loop)
+    std::vector<int> places;                 // keyframes that are places (the worker must not read places_)
+    std::vector<std::vector<uint8_t>> gh;    // --async --free-space: the ghost flags as they were (the tracking
+                                             // thread rewrites the keyframes' own while the worker reads these)
   };
   Snap snapshot() const {
     Snap sn;
@@ -745,6 +812,11 @@ class KeyframeMap {
     for (const KfRec& k : kf_) sn.P.push_back(k.pose), sn.K.push_back(&k);
     sn.starts = starts_;
     sn.loops = loop_pairs_;
+    sn.places = places_;
+    if (kp_.async && kp_.free_space) {
+      sn.gh.reserve(kf_.size());
+      for (const KfRec& k : kf_) sn.gh.push_back(k.gh);
+    }
     return sn;
   }
 
@@ -766,8 +838,9 @@ class KeyframeMap {
       const Pose T = comp(io, sn.P[k]);
       const double c = std::cos(T.t), s = std::sin(T.t);
       const KfRec& R = *sn.K[k];
+      const std::vector<uint8_t>& G = sn.gh.empty() ? R.gh : sn.gh[k];
       for (size_t j = 0; j < R.px.size(); j += 2) {
-        if (j < R.gh.size() && R.gh[j]) continue;  // --free-space: a ghost
+        if (j < G.size() && G[j]) continue;  // --free-space: a ghost
         X.push_back((float)(T.x + c * R.px[j] - s * R.py[j]));
         Y.push_back((float)(T.y + s * R.px[j] + c * R.py[j]));
       }
@@ -840,11 +913,31 @@ class KeyframeMap {
     }
   }
 
+  // spread() on a snapshot's poses (the worker's copy)
+  static void spread_on(std::vector<Pose>& P, const Snap& sn, const GEdge& e) {
+    const int a = e.a, b = e.b, n = (int)P.size();
+    const Pose target = comp(P[a], e.z), B = P[b];
+    const double dth = wrap(target.t - B.t), c = std::cos(dth), s = std::sin(dth);
+    const double px = P[a].x, py = P[a].y;
+    const double tx = target.x - (px + c * (B.x - px) - s * (B.y - py)), ty = target.y - (py + s * (B.x - px) + c * (B.y - py));
+    const double U0 = sn.K[a]->uth * 1e3 + sn.K[a]->ucum, U1 = sn.K[b]->uth * 1e3 + sn.K[b]->ucum;
+    for (int k = a + 1; k < n; ++k) {
+      double f = k >= b ? 1.0 : (U1 > U0 ? (sn.K[k]->uth * 1e3 + sn.K[k]->ucum - U0) / (U1 - U0) : (double)(k - a) / (b - a));
+      f = std::clamp(f, 0.0, 1.0);
+      const double ca = std::cos(f * dth), sa = std::sin(f * dth);
+      Pose& Q = P[k];
+      const double x = px + ca * (Q.x - px) - sa * (Q.y - py) + f * tx, y = py + sa * (Q.x - px) + ca * (Q.y - py) + f * ty;
+      Q = {x, y, wrap(Q.t + f * dth)};
+    }
+  }
+
   struct JobOut {
     int cur = 0;
     bool optimised = false;
     std::vector<GEdge> found;
     std::vector<Pose> before, after;
+    std::vector<std::pair<int, int>> pairs;  // accepted loops (adaptive search)
+    std::string events;                      // loop events, written when applied
     KfStats st;
   };
   std::future<JobOut> job_;
@@ -863,14 +956,29 @@ class KeyframeMap {
     job_ = std::async(std::launch::async, [this, sn, edges, pend, last, cur, due]() {
       JobOut o;
       o.cur = cur;
-      for (int k : due) search_loops(*sn, k, o.found, o.st, wtmp_);
+      kf_ev_buf = &o.events;
+      o.before = sn->P;
+      for (int k : due) {
+        std::vector<GEdge> f;
+        search_loops(*sn, k, f, o.st, wtmp_);
+        edges->insert(edges->end(), f.begin(), f.end());
+        o.found.insert(o.found.end(), f.begin(), f.end());
+        if (!adaptive()) continue;
+        // as the synchronous adaptive search: accepted loops shorten the uncertainty paths of later searches; a
+        // confirmed big loop spreads its correction along the chain and the graph is optimised at once
+        bool big = false;
+        for (const GEdge& e : f) {
+          sn->loops.push_back({e.a, e.b}), o.pairs.push_back({e.a, e.b});
+          if (e.trusted) spread_on(sn->P, *sn, e), big = true;
+        }
+        if (big) optimise(3 * kp_.gn_iters, sn->P, *edges, o.st), o.optimised = true;
+      }
       if ((pend || !o.found.empty()) && cur - last >= kp_.opt_every) {
-        edges->insert(edges->end(), o.found.begin(), o.found.end());
-        o.before = sn->P;
         optimise(kp_.gn_iters, sn->P, *edges, o.st);
-        o.after = std::move(sn->P);
         o.optimised = true;
       }
+      if (o.optimised) o.after = std::move(sn->P);
+      kf_ev_buf = nullptr;
       return o;
     });
   }
@@ -879,6 +987,8 @@ class KeyframeMap {
   // added since; new loop edges; statistics
   void apply(JobOut o) {
     gedges_.insert(gedges_.end(), o.found.begin(), o.found.end());
+    loop_pairs_.insert(loop_pairs_.end(), o.pairs.begin(), o.pairs.end());
+    if (ev_ && !o.events.empty()) std::fputs(o.events.c_str(), ev_);
     pending_ = pending_ || !o.found.empty();
     if (o.optimised) {
       const size_t n = o.after.size();
@@ -890,12 +1000,15 @@ class KeyframeMap {
     st_.loop_checks += o.st.loop_checks, st_.loop_cands += o.st.loop_cands, st_.loops += o.st.loops;
     st_.rej_score += o.st.rej_score, st_.rej_ambiguous += o.st.rej_ambiguous, st_.rej_degenerate += o.st.rej_degenerate;
     st_.rej_inlier += o.st.rej_inlier, st_.rej_consistency += o.st.rej_consistency;
-    st_.optimisations += o.st.optimisations, st_.loop_s += o.st.loop_s, st_.opt_s += o.st.opt_s;
+    st_.optimisations += o.st.optimisations, st_.loop_s += o.st.loop_s, st_.lt_cloud += o.st.lt_cloud, st_.lt_grid += o.st.lt_grid, st_.lt_blur += o.st.lt_blur,
+    st_.lt_coarse += o.st.lt_coarse, st_.lt_refine += o.st.lt_refine,
+    st_.lt_pyr += o.st.lt_pyr, st_.lt_bnb += o.st.lt_bnb, st_.bnb_nodes += o.st.bnb_nodes, st_.bnb_nodes2 += o.st.bnb_nodes2, st_.lt_bnb2 += o.st.lt_bnb2, st_.pyr_built += o.st.pyr_built,
+    st_.pyr_hits += o.st.pyr_hits, st_.opt_s += o.st.opt_s;
     st_.max_opt_correction = std::max(st_.max_opt_correction, o.st.max_opt_correction);
     st_.async_applied++;
   }
 
-  bool adaptive() const { return (kp_.lc_adapt || kp_.lc_overlap || kp_.lc_places) && !kp_.async; }
+  bool adaptive() const { return kp_.lc_adapt || kp_.lc_overlap || kp_.lc_places; }
 
   // ---- adaptive search ---------------------------------------------------------------------------------------------
   // relative uncertainty (translation, heading sigma) between keyframes a and b along the chain: the front end's
@@ -1193,11 +1306,11 @@ class KeyframeMap {
     const int ncand = kp_.lc_adapt ? kp_.lc_max_cand_adapt : kp_.lc_max_cand;
     if ((int)est.size() > ncand) est.resize(ncand);
     // places: when the current keyframe is (just after) a place, its descriptor against every older place
-    if (kp_.lc_places && !places_.empty() && places_.back() > cur - kp_.lc_every) {
+    if (kp_.lc_places && !sn.places.empty() && sn.places.back() > cur - kp_.lc_every) {
       const Desc q = place_desc(sn, cur, 8.0, 0.0);
-      if ((int)place_desc_.size() < (int)places_.size()) place_desc_.resize(places_.size()), place_desc_ok_.resize(places_.size(), 0);
-      for (size_t pi = 0; pi < places_.size(); ++pi) {
-        const int p = places_[pi];
+      if ((int)place_desc_.size() < (int)sn.places.size()) place_desc_.resize(sn.places.size()), place_desc_ok_.resize(sn.places.size(), 0);
+      for (size_t pi = 0; pi < sn.places.size(); ++pi) {
+        const int p = sn.places[pi];
         if (p >= cur || (sn.K[cur]->t - sn.K[p]->t < kp_.lc_min_age && sn.K[cur]->path - sn.K[p]->path < kp_.lc_min_path))
           continue;
         const int sm = sn.K[p]->submap;
@@ -1305,7 +1418,11 @@ class KeyframeMap {
     }
     for (size_t h = 0; h < held_.size();)
       if (cur - held_[h].cur > kp_.agree_kf) {
-        if (ev_) std::fprintf(ev_, "{\"e\":\"expired\",\"i\":%d,\"of\":%d}\n", sn.K[cur]->scan, sn.K[held_[h].cur]->scan);
+        if (ev_) {
+          char buf[96];
+          std::snprintf(buf, sizeof(buf), "{\"e\":\"expired\",\"i\":%d,\"of\":%d}\n", sn.K[cur]->scan, sn.K[held_[h].cur]->scan);
+          ev_out(buf);
+        }
         held_.erase(held_.begin() + (long)h), st.big_expired++;
       }
       else ++h;
@@ -1383,6 +1500,12 @@ class KeyframeMap {
   bool match_at(const Snap& sn, int sm, int span, int cur, const Pose& T0in, double wt, double wr, bool wide,
                 const std::vector<float>& QX, const std::vector<float>& QY, GEdge& out, KfStats& st,
                 VoxelMap& scratch, const std::vector<float>& QA = {}) const {
+    using clk = std::chrono::steady_clock;
+    auto lap = [t = clk::now()](double& acc) mutable {
+      const auto n = clk::now();
+      acc += std::chrono::duration<double>(n - t).count();
+      t = n;
+    };
     std::vector<float> MX, MY, MA;  // MA: the map points' normals (free-side matching)
     const bool sided = kp_.lc_free_side && QA.size() == QX.size();
     if (span == 0) {
@@ -1404,6 +1527,7 @@ class KeyframeMap {
         }
       }
     }
+    lap(st.lt_cloud);
     if (MX.size() < 200 || QX.size() < 200) return false;
     // free-side matching: 4 orientation channels; a map point is written into its own and the two neighbouring
     // channels, a query point reads its own: only the opposite side (a wall seen from behind) scores nothing
@@ -1422,9 +1546,10 @@ class KeyframeMap {
       y1 = std::max(y1, (double)MY[i]);
     x0 -= m, y0 -= m;
     const int nx = (int)std::ceil((x1 - x0 + m) / res) + 1, ny = (int)std::ceil((y1 - y0 + m) / res) + 1;
-    std::vector<float> grid((size_t)nx * ny * nch, 0.f);
+    const bool use_bnb = wide && kp_.lc_bnb;
+    std::vector<float> grid(use_bnb ? 0 : (size_t)nx * ny * nch, 0.f);
     const int R = (int)std::ceil(3 * sig / res);
-    for (size_t i = 0; i < MX.size(); ++i) {
+    for (size_t i = 0; i < (use_bnb ? 0 : MX.size()); ++i) {
       const int ci = (int)std::floor((MX[i] - x0) / res), cj = (int)std::floor((MY[i] - y0) / res);
       int cs[3];
       const int ncs = chans(i, cs);
@@ -1440,6 +1565,7 @@ class KeyframeMap {
           }
         }
     }
+    lap(st.lt_grid);
     double gx0 = x0, gy0 = y0, gres = res;
     int gnx = nx, gny = ny;
     auto at = [&](double x, double y, int ch) {
@@ -1484,12 +1610,20 @@ class KeyframeMap {
     Hit best{};
     double second = 0;
     if (!wide) {
+      lap(st.lt_grid);
       sweep(T0.x, T0.y, T0.t, wt, wr, 2 * kp_.lc_step_t, 2 * kp_.lc_step_r, coarse);
+      lap(st.lt_coarse);
       const Hit cb = top(coarse);
       sweep(cb.x, cb.y, cb.t, 2 * kp_.lc_step_t, 2 * kp_.lc_step_r, kp_.lc_step_t, kp_.lc_step_r, fine);
       best = top(fine);
+      lap(st.lt_refine);
       for (const Hit& h : coarse)
         if (std::hypot(h.x - best.x, h.y - best.y) > 0.5 || std::fabs(wrap(h.t - best.t)) > 0.087) second = std::max(second, h.s);
+    } else if (use_bnb) {
+      std::shared_ptr<const Pyr> py = pyramid(sn, sm, span, nch, MX, MY, MA, wt, st);
+      lap(st.lt_pyr);
+      bnb_search(*py, sx, sy, sa, T0, wt, wr, best, second, kp_.wide_min_score, kp_.wide_max_second, st);
+      lap(st.lt_bnb);
     } else {
       // coarse: steps a twelfth of the window, scored on a grid blurred to the step (no peak falls between samples)
       const double sct = std::max(2 * kp_.lc_step_t, wt / 12), scr = std::max(2 * kp_.lc_step_r, wr / 12);
@@ -1520,7 +1654,9 @@ class KeyframeMap {
           }
       }
       gx0 = bx0, gy0 = by0, gres = resc, gnx = bnx, gny = bny;
+      lap(st.lt_blur);
       sweep(T0.x, T0.y, T0.t, wt, wr, sct, scr, coarse);
+      lap(st.lt_coarse);
       // back to the fine grid
       grid.swap(fgrid);
       gx0 = fx0, gy0 = fy0, gres = fres, gnx = fnx, gny = fny;
@@ -1541,6 +1677,7 @@ class KeyframeMap {
         refined.push_back(top(fine));
       }
       best = *std::max_element(refined.begin(), refined.end(), [](const Hit& a, const Hit& b) { return a.s < b.s; });
+      lap(st.lt_refine);
       for (const Hit& h : refined)
         if (std::hypot(h.x - best.x, h.y - best.y) > 0.5 || std::fabs(wrap(h.t - best.t)) > 0.087) second = std::max(second, h.s);
     }
@@ -1886,6 +2023,7 @@ class KeyframeMap {
   KfStats st_;
   int sub_first_ = 0, prev_first_ = 0, run_ = 0;
   std::vector<FsGrid> fs_;               // --free-space: each submap's grid
+  std::vector<std::array<double, 4>> fs_box_;  // its cells' bounding box in the submap's frame (x0, y0, x1, y1)
   std::vector<int64_t> fs_miss_, fs_hit_;  // scratch
   std::set<int> fs_dirty_;               // submaps whose points changed since they were last sent
   // --segments: the next keyframe starts a segment after a gap (a new submap, the gap's odometry path in the
@@ -1897,6 +2035,8 @@ class KeyframeMap {
   FILE* ev_ = nullptr;
   size_t ev_traj_sent_ = 0;
   int ev_opts_seen_ = 0, ev_closed_ = 0;
+  bool fs_pending_ = false;      // --free-space: an optimisation since the last global judgement
+  int fs_global_kf_ = -1000000;  // the keyframe count at the last one
   // a submap's points in its origin's frame (centimetres; every 3rd of the matching cloud's)
   void ev_submap(int sm) const {
     const int o = starts_[sm], end = sm + 1 < (int)starts_.size() ? starts_[sm + 1] : (int)kf_.size();
@@ -1967,19 +2107,28 @@ class KeyframeMap {
     const int closed = (int)starts_.size() - 1;  // submaps before the open one
     if (kp_.free_space && ev_closed_ < closed) {  // a submap closed: it and its neighbours judged on all their grids
       for (int sm = ev_closed_; sm < closed; ++sm) fs_classify(sm, true);
-      for (int sm = 0; sm < closed; ++sm)
-        if (sm < ev_closed_ && fs_classify(sm, true)) ev_submap(sm);  // an earlier submap cleaned by the new one
+      // an earlier submap cleaned by the new one(s): only those within fs_cross_r of one can change
+      for (int sm = 0; sm < ev_closed_; ++sm) {
+        bool near = false;
+        for (int q = ev_closed_; q < closed && !near; ++q)
+          near = std::hypot(kf_[starts_[sm]].pose.x - kf_[starts_[q]].pose.x, kf_[starts_[sm]].pose.y - kf_[starts_[q]].pose.y) <=
+                     kp_.fs_cross_r && fs_overlap(sm, q);
+        if (near && fs_classify(sm, true)) ev_submap(sm);
+      }
     }
     for (; ev_closed_ < closed; ++ev_closed_) ev_submap(ev_closed_);
     if (kf_.size() % 20 == 0 && !starts_.empty()) ev_submap((int)starts_.size() - 1);  // the open one, as it grows
+    if (st_.optimisations > ev_opts_seen_) fs_pending_ = kp_.free_space;
+    if (fs_pending_ && (int)kf_.size() - fs_global_kf_ >= kp_.fs_every) {
+      // the poses changed: the global judgement again (rate-limited), changed submaps re-sent
+      fs_global();
+      for (int sm : fs_dirty_)
+        if (sm < closed) ev_submap(sm);
+      fs_dirty_.clear();
+      fs_pending_ = false, fs_global_kf_ = (int)kf_.size();
+    }
     if (st_.optimisations > ev_opts_seen_) {
       ev_opts_seen_ = st_.optimisations;
-      if (kp_.free_space) {  // the poses changed: the global judgement again, changed submaps re-sent
-        fs_global();
-        for (int sm : fs_dirty_)
-          if (sm < closed) ev_submap(sm);
-        fs_dirty_.clear();
-      }
       ev_poses(true);
     } else if (kf_.size() % 10 == 0) {
       ev_poses(false);
@@ -1995,13 +2144,19 @@ class KeyframeMap {
     const Pose& O = sn.P[e.a];
     const Pose q = comp(O, e.z);
     const int sm = (int)(std::upper_bound(sn.starts.begin(), sn.starts.end(), e.a) - sn.starts.begin()) - 1;
-    std::fprintf(ev_,
+    char buf[1024];
+    std::snprintf(buf, sizeof(buf),
                  "{\"e\":\"loop\",\"k\":\"%s\",\"i\":%d,\"t\":%.3f,\"p\":[%.3f,%.3f,%.4f],\"q\":[%.3f,%.3f,%.4f],"
                  "\"o\":[%.3f,%.3f,%.4f],\"oi\":%d,\"sm\":%d,\"src\":\"%s\",\"w\":[%.2f,%.3f],\"dg\":%d,\"ax\":%.4f,"
                  "\"H\":[%.4g,%.4g,%.4g,%.4g,%.4g,%.4g],\"tr\":%.4f,\"trn\":%.4f}\n",
                  kind, sn.K[cur]->scan, sn.K[cur]->t, P.x, P.y, P.t, q.x, q.y, q.t, O.x, O.y, O.t, sn.K[e.a]->scan, sm,
                  SRC[src < 0 || src > 3 ? 3 : src], wt, wr, (int)e.degen, e.axis, e.Hraw[0], e.Hraw[1], e.Hraw[2], e.Hraw[4],
                  e.Hraw[5], e.Hraw[8], e.tr, e.trn);
+    ev_out(buf);
+  }
+  void ev_out(const char* line) const {  // the tracking thread writes; the worker collects (--async)
+    if (kf_ev_buf) *kf_ev_buf += line;
+    else std::fputs(line, ev_);
   }
   // adaptive search state (synchronous mode only: --async keeps the fixed search)
   double turn_acc_ = 0, since_turn_ = 0;
@@ -2013,6 +2168,244 @@ class KeyframeMap {
     int cur;
   };
   mutable std::vector<Held> held_;
+  // ---- --lc-bnb: max-pooled grid pyramid of a submap's likelihood grid, and branch and bound over it
+  struct Pyr {
+    double x0 = 0, y0 = 0, res = 0.05;
+    int nx = 0, ny = 0, nch = 1, H = 0;
+    size_t bytes() const {
+      size_t b = 0;
+      for (const auto& v : L) b += v.size() * sizeof(float);
+      return b;
+    }
+    std::vector<std::vector<float>> L;  // L[h](i, j, ch) = max of the fine grid over cells [i, i + 2^h) x [j, j + 2^h)
+    inline float get(int h, int i, int j, int ch) const {
+      const int pad = (1 << h) - 1, w = nx + pad, hh = ny + pad;
+      i += pad, j += pad;
+      if (i < 0 || j < 0 || i >= w || j >= hh) return 0.f;
+      return L[h][((size_t)j * w + i) * nch + ch];
+    }
+  };
+  struct PyrKey {
+    int sm, span, nch, H;
+    uint64_t fp;
+    bool operator==(const PyrKey& o) const { return sm == o.sm && span == o.span && nch == o.nch && H >= o.H && fp == o.fp; }
+  };
+  mutable std::mutex pyr_mu_;
+  mutable std::list<std::pair<PyrKey, std::shared_ptr<const Pyr>>> pyr_cache_;  // most recently used first
+
+  // the keyframe poses a submap cloud is made of (sm with span neighbours), hashed: the cached pyramid is valid while
+  // they have not moved
+  uint64_t cloud_fp(const Snap& sn, int sm, int span) const {
+    const int nsub = (int)sn.starts.size();
+    const int q0 = span == 0 ? sm : std::max(0, sm - span), q1 = span == 0 ? sm : std::min(nsub - kp_.render_submaps - 2, sm + span);
+    uint64_t h = 1469598103934665603ull;
+    auto mix = [&](uint64_t v) { h = (h ^ v) * 1099511628211ull; };
+    for (int q = q0; q <= q1; ++q) {
+      const int a = sn.starts[q], b = q + 1 < nsub ? sn.starts[q + 1] : (int)sn.K.size();
+      mix((uint64_t)(b - a));
+      for (int k = a; k < b; ++k)
+        for (double v : {sn.P[k].x, sn.P[k].y, sn.P[k].t}) {
+          uint64_t u;
+          std::memcpy(&u, &v, 8);
+          mix(u);
+        }
+    }
+    return h;
+  }
+
+  std::shared_ptr<const Pyr> pyramid(const Snap& sn, int sm, int span, int nch, const std::vector<float>& MX,
+                                     const std::vector<float>& MY, const std::vector<float>& MA, double wt,
+                                     KfStats& st) const {
+    const double res = 0.05, sig = 0.05;
+    // deep enough for the widest window (lc_win_t_max): one pyramid per submap serves every window size
+    int H = 0;
+    while ((1 << H) < 2 * (int)std::round(std::max(wt, kp_.lc_win_t_max) / res) + 1) ++H;
+    const PyrKey key{sm, span, nch, H, cloud_fp(sn, sm, span)};
+    {
+      std::lock_guard<std::mutex> lk(pyr_mu_);
+      for (auto it = pyr_cache_.begin(); it != pyr_cache_.end(); ++it)
+        if (it->first == key) {
+          pyr_cache_.splice(pyr_cache_.begin(), pyr_cache_, it);
+          ++st.pyr_hits;
+          return it->second;
+        }
+    }
+    auto P = std::make_shared<Pyr>();
+    const double m = 3 * sig;
+    double x0 = 1e18, y0 = 1e18, x1 = -1e18, y1 = -1e18;
+    for (size_t i = 0; i < MX.size(); ++i)
+      x0 = std::min(x0, (double)MX[i]), y0 = std::min(y0, (double)MY[i]), x1 = std::max(x1, (double)MX[i]),
+      y1 = std::max(y1, (double)MY[i]);
+    P->x0 = x0 - m, P->y0 = y0 - m, P->res = res, P->nch = nch, P->H = H;
+    P->nx = (int)std::ceil((x1 - x0 + 2 * m) / res) + 1, P->ny = (int)std::ceil((y1 - y0 + 2 * m) / res) + 1;
+    const int nx = P->nx, ny = P->ny;
+    P->L.resize(H + 1);
+    std::vector<float>& g = P->L[0];
+    g.assign((size_t)nx * ny * nch, 0.f);
+    const int R = (int)std::ceil(3 * sig / res);
+    for (size_t i = 0; i < MX.size(); ++i) {  // the same Gaussian likelihood grid as the sweeps use
+      const int ci = (int)std::floor((MX[i] - P->x0) / res), cj = (int)std::floor((MY[i] - P->y0) / res);
+      int cs[3], ncs = 1;
+      cs[0] = 0;
+      if (nch > 1) {
+        const int b = side_bin(MA[i]);
+        cs[0] = b, cs[1] = (b + 1) & 3, cs[2] = (b + 3) & 3, ncs = 3;
+      }
+      for (int dj = -R; dj <= R; ++dj)
+        for (int di = -R; di <= R; ++di) {
+          const int ii = ci + di, jj = cj + dj;
+          if (ii < 0 || jj < 0 || ii >= nx || jj >= ny) continue;
+          const double cx = P->x0 + (ii + 0.5) * res - MX[i], cy = P->y0 + (jj + 0.5) * res - MY[i];
+          const float v = (float)std::exp(-0.5 * (cx * cx + cy * cy) / (sig * sig));
+          for (int q = 0; q < ncs; ++q) {
+            float& cell = g[((size_t)jj * nx + ii) * nch + cs[q]];
+            cell = std::max(cell, v);
+          }
+        }
+    }
+    for (int h = 1; h <= H; ++h) {  // L[h](i) = max(L[h-1](i), L[h-1](i + 2^(h-1))), in x then in y
+      const int half = 1 << (h - 1), pad = (1 << h) - 1, w = nx + pad, hh = ny + pad, padp = half - 1, hp = ny + padp;
+      std::vector<float> tx((size_t)w * hp * nch);  // x pass: rows of level h-1
+      for (int j = -padp; j < ny; ++j)
+        for (int i = -pad; i < nx; ++i)
+          for (int c = 0; c < nch; ++c)
+            tx[((size_t)(j + padp) * w + (i + pad)) * nch + c] = std::max(P->get(h - 1, i, j, c), P->get(h - 1, i + half, j, c));
+      auto gx = [&](int i, int j, int c) {
+        j += padp;
+        return (j < 0 || j >= hp) ? 0.f : tx[((size_t)j * w + (i + pad)) * nch + c];
+      };
+      std::vector<float>& Lh = P->L[h];
+      Lh.assign((size_t)w * hh * nch, 0.f);
+      for (int j = -pad; j < ny; ++j)
+        for (int i = -pad; i < nx; ++i)
+          for (int c = 0; c < nch; ++c)
+            Lh[((size_t)(j + pad) * w + (i + pad)) * nch + c] = std::max(gx(i, j, c), gx(i, j + half, c));
+    }
+    ++st.pyr_built;
+    std::lock_guard<std::mutex> lk(pyr_mu_);
+    pyr_cache_.emplace_front(key, P);
+    size_t total = 0;
+    for (const auto& e : pyr_cache_) total += e.second->bytes();
+    while (pyr_cache_.size() > 1 && total > kp_.lc_bnb_cache_mb * 1048576.0)
+      total -= pyr_cache_.back().second->bytes(), pyr_cache_.pop_back();
+    return P;
+  }
+
+  // Branch and bound over (heading, x, y) on the lattice res x lc_step_r, within +-wt / +-wr of T0: the best pose
+  // (its fine-grid score, as the sweeps score) and whether another pose 0.5 m / 5 deg away scores above max_second x
+  // the best (the search for it stops at the first one: only the ambiguity test needs it)
+  template <class HitT>
+  void bnb_search(const Pyr& py, const std::vector<float>& sx, const std::vector<float>& sy, const std::vector<float>& sa,
+                  const Pose& T0, double wt, double wr, HitT& best, double& second, double min_score, double max_second,
+                  KfStats& st) const {
+    const double res = py.res, str = kp_.lc_step_r;
+    const int nt = (int)std::round(wt / res), na = (int)std::round(wr / str), M = (int)sx.size();
+    // per heading: each query point's cell at zero offset, and its channel
+    const int NA = 2 * na + 1;
+    std::vector<int> ci((size_t)NA * M), cj((size_t)NA * M), cc((size_t)NA * M, 0);
+    for (int a = 0; a < NA; ++a) {
+      const double th = T0.t + (a - na) * str, c = std::cos(th), s = std::sin(th);
+      for (int k = 0; k < M; ++k) {
+        const double X = T0.x + c * sx[k] - s * sy[k], Y = T0.y + s * sx[k] + c * sy[k];
+        ci[(size_t)a * M + k] = (int)std::floor((X - py.x0) / res);
+        cj[(size_t)a * M + k] = (int)std::floor((Y - py.y0) / res);
+        if (py.nch > 1) cc[(size_t)a * M + k] = side_bin(sa[k] + th);
+      }
+    }
+    struct Node { float s; int a, ix, iy, h; };
+    long nodes = 0;
+    auto bound = [&](int a, int ix, int iy, int h) {
+      ++nodes;
+      const int* I = &ci[(size_t)a * M];
+      const int* J = &cj[(size_t)a * M];
+      const int* C = &cc[(size_t)a * M];
+      double sum = 0;
+      for (int k = 0; k < M; ++k) sum += py.get(h, I[k] + ix, J[k] + iy, C[k]);
+      return (float)(sum / M);
+    };
+    const int H = py.H;
+    // excl: the second search skips the zone around the best; a region wholly inside it is pruned
+    auto search = [&](float thr, bool excl, int ba, int bx, int by, float stop_above) {
+      Node out{-1.f, 0, 0, 0, 0};
+      const int za = (int)std::floor(0.087 / str), zt = (int)std::floor(0.5 / res);
+      auto inside = [&](const Node& n) {  // the whole region within the zone
+        const int span = (1 << n.h) - 1;
+        if (std::abs(n.a - ba) > za) return false;
+        const int fx = std::max(std::abs(n.ix - bx), std::abs(n.ix + span - bx)),
+                  fy = std::max(std::abs(n.iy - by), std::abs(n.iy + span - by));
+        return (double)fx * fx + (double)fy * fy <= (double)zt * zt;
+      };
+      std::vector<Node> top;
+      for (int a = 0; a < NA; ++a)
+        for (int ix = -nt; ix <= nt; ix += 1 << H)
+          for (int iy = -nt; iy <= nt; iy += 1 << H) {
+            Node n{0.f, a, ix, iy, H};
+            if (excl && inside(n)) continue;
+            n.s = bound(a, ix, iy, H);
+            top.push_back(n);
+          }
+      std::sort(top.begin(), top.end(), [](const Node& x, const Node& y) { return x.s > y.s; });
+      float best_s = thr;
+      bool done = false;
+      std::function<void(const Node&)> go = [&](const Node& n) {
+        if (done || n.s <= best_s) return;
+        if (n.h == 0) {
+          if (n.ix > nt || n.iy > nt) return;
+          if (excl && inside(n)) return;
+          best_s = n.s, out = n;
+          if (best_s > stop_above) done = true;
+          return;
+        }
+        const int half = 1 << (n.h - 1);
+        Node ch[4];
+        int m = 0;
+        for (int dx = 0; dx < 2; ++dx)
+          for (int dy = 0; dy < 2; ++dy) {
+            Node c{0.f, n.a, n.ix + dx * half, n.iy + dy * half, n.h - 1};
+            if (c.ix > nt || c.iy > nt) continue;
+            if (excl && inside(c)) continue;
+            c.s = bound(c.a, c.ix, c.iy, c.h);
+            ch[m++] = c;
+          }
+        std::sort(ch, ch + m, [](const Node& x, const Node& y) { return x.s > y.s; });
+        for (int k = 0; k < m && !done; ++k) go(ch[k]);
+      };
+      for (const Node& n : top) {
+        if (done || n.s <= best_s) break;
+        go(n);
+      }
+      return out;
+    };
+    const auto t0 = std::chrono::steady_clock::now();
+    // only poses scoring at least min_score can be accepted: nothing below it is explored (a candidate without one
+    // returns score 0 and is rejected, as it would be anyway)
+    Node b = search((float)min_score - 1e-6f, false, 0, 0, 0, 2.f);
+    if (b.s < 0) b = Node{0.f, na, 0, 0, 0};
+    best = HitT{(double)b.s, T0.x + b.ix * res, T0.y + b.iy * res, T0.t + (b.a - na) * str};
+    const long n1 = nodes;
+    const auto t1 = std::chrono::steady_clock::now();
+    second = 0;
+    if (b.s > 0) {
+      const float thr = (float)(max_second * b.s);
+      const Node s2 = search(thr, true, b.a, b.ix, b.iy, thr);
+      if (s2.s > 0) second = s2.s;
+    }
+    st.bnb_nodes += nodes, st.bnb_nodes2 += nodes - n1;
+    st.lt_bnb2 += std::chrono::duration<double>(std::chrono::steady_clock::now() - t1).count();
+    (void)t0;
+    static const bool check = std::getenv("CT_BNB_CHECK") != nullptr;
+    if (check && nt <= 30) {  // the full lattice by brute force (small windows): the branch and bound must find its maximum
+      float bf = -1;
+      for (int a = 0; a < NA; ++a)
+        for (int ix = -nt; ix <= nt; ++ix)
+          for (int iy = -nt; iy <= nt; ++iy) bf = std::max(bf, bound(a, ix, iy, 0));
+      static long n_chk = 0, n_bad = 0;
+      ++n_chk;
+      if (std::fabs(bf - b.s) > 1e-5f) ++n_bad, std::fprintf(stderr, "bnb check: brute force %.6f, bnb %.6f\n", bf, b.s);
+      if (n_chk % 50 == 0) std::fprintf(stderr, "bnb check: %ld searches, %ld mismatches\n", n_chk, n_bad);
+    }
+  }
+
   mutable std::vector<int> last_wide_;                         // per submap: the keyframe of its last wide search
   mutable std::vector<std::vector<int64_t>> footprint_;        // per submap: occupied cells (sorted), its frame
   mutable std::vector<std::array<uint8_t, 720>> place_desc_;   // per place: descriptor (both sides), when known
