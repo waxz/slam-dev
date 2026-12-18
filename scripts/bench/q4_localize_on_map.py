@@ -19,6 +19,7 @@ for k in ("map-bin", "map-traj", "map-gt", "bin", "gt"):
     ap.add_argument("--" + k, required=True)
 ap.add_argument("--env"); ap.add_argument("--chunk", type=float, default=15.0); ap.add_argument("--nreloc", type=int, default=50)
 ap.add_argument("--every", type=int, default=2, help="track every N-th scan of run B")
+ap.add_argument("--maps", default="", help="comma-separated subset of the maps to test")
 a = ap.parse_args(); dev = "cuda"; RES = 0.02; rng = np.random.default_rng(0)
 
 def tum(p):
@@ -106,6 +107,11 @@ for mem in cl.values():
     merged.append(list(m0 + d * t_.min()) + list(m0 + d * t_.max()))
 maps["CAD merged (C1)"] = field_from_prims(merged, arcs5)
 maps["point map"] = field_from_points(ptsA)
+# fused: near a verified primitive the exact wall, elsewhere (clutter, unexplained structure) the points
+Fc, Fp = maps["CAD merged (C1)"], maps["point map"]
+maps["fused (C1 + points)"] = np.where(Fc < 0.10, Fc, np.minimum(Fp, np.maximum(Fc, 0.10))).astype(np.float32)
+if a.maps:
+    keep = [m.strip() for m in a.maps.split(",")]; maps = {k_: v for k_, v in maps.items() if k_ in keep}
 size = {"true plan": None, "CAD whole map": f"{len(segs)} lines + {len(arcs)} arcs", "CAD merged (C1)": f"{len(merged)} lines + {len(arcs)} arcs",
         "point map": f"{len(ptsA)} points"}
 
