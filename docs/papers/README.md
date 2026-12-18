@@ -1,6 +1,7 @@
 # Reading list
 
-The papers read for this work, by their arXiv identifiers (the PDFs are not kept in this repository).
+The papers read for this work, by their arXiv identifiers (the PDFs are not kept in this repository; local copies of the
+arXiv ones go in `pdf/`, which git ignores). Structure in lidar SLAM: [cad_mapping_review.md](cad_mapping_review.md).
 
 | short name | arXiv |
 |---|---|
@@ -27,6 +28,20 @@ The papers read for this work, by their arXiv identifiers (the PDFs are not kept
 | boreas_rt | [2602.16870](https://arxiv.org/abs/2602.16870) |
 | lo_eval_2025 | [2507.16000](https://arxiv.org/abs/2507.16000) |
 | 2dliw_slam | [2404.07644](https://arxiv.org/abs/2404.07644) |
+| somaslam | [2409.15736](https://arxiv.org/abs/2409.15736) |
+| erpot | [2409.14723](https://arxiv.org/abs/2409.14723) |
+| decod | [2609.36753](https://arxiv.org/abs/2609.36753) |
+| s_graphs | [2202.12197](https://arxiv.org/abs/2202.12197) |
+| s_graphs_plus | [2212.11770](https://arxiv.org/abs/2212.11770) |
+| multi_s_graphs | [2401.05152](https://arxiv.org/abs/2401.05152) |
+| floorplan_slam | [2503.00397](https://arxiv.org/abs/2503.00397) |
+| ml_polylines | [1910.10711](https://arxiv.org/abs/1910.10711) |
+| drow | [1603.02636](https://arxiv.org/abs/1603.02636) |
+| dr_spaam | [2004.14079](https://arxiv.org/abs/2004.14079) |
+| semantic2d | [2409.09899](https://arxiv.org/abs/2409.09899) |
+| graph_loc | [2602.08417](https://arxiv.org/abs/2602.08417) |
+| roomformer | [2211.15658](https://arxiv.org/abs/2211.15658) |
+| openloris_scene | [1911.05603](https://arxiv.org/abs/1911.05603) |
 | cloi_mapper | [2406.19634](https://arxiv.org/abs/2406.19634) |
 | mola | [2407.20465](https://arxiv.org/abs/2407.20465) |
 | lf_gicp | [2608.19522](https://arxiv.org/abs/2608.19522) |

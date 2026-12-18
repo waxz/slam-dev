@@ -7,3 +7,5 @@ __pycache__/
 .pytest_cache/
 .venv/
 work/
+# local copies of papers (not redistributed)
+docs/papers/pdf/
