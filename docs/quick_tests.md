@@ -417,6 +417,49 @@ The arc vote dominates the time (Hough and arcs: 3–12 s per whole run). Per su
 - Fusion needs a better rule than "everything else from the points" (for example: only clutter and structure points,
   not "other").
 
+## Q12: lines first (arcs opt-in), per-stretch extraction, islands from object outlines
+
+Changes to `cad_cv`:
+- **Arcs are opt-in** (`--arcs`). Circles are one narrow model; general curves need another (later).
+- **`--chunk L`:** walls extracted per stretch of L m of path, then associated and refitted together (witnesses
+  counted).
+- **Islands** are filled object outlines (faces plus the unseen inside) ringed by free space. They are found with
+  `findContours(RETR_CCOMP)`; an object inside the free space is itself inside a hole, which `RETR_EXTERNAL` misses.
+  Islands use a second free image that stops 10 cm before each hit; the transient test keeps 25 cm.
+
+**At the true poses the line extractor is near its ceiling.** office_ring 98.3 / 97.4 / 0.7 %, hub 99.2 / 96.7 / 0.8 %,
+corridor 100 / 98.2 / 0 % (precision / coverage / spurious). The remaining errors at the SLAM poses come from the
+trajectory.
+
+SLAM poses (precision / coverage / spurious; wall ends meeting another wall, with the plan's value):
+
+| world | whole map | per stretch (`--chunk 15`) |
+|---|---|---|
+| rooms | 80.0 / 93.1 / 0.1 %; ends 66 % (64) | 80.5 / **95.7** / 0.1 %; 66 % |
+| office_ring | 90.3 / 93.2 / 8.9 %; 33 % (43) | **92.4** / 92.9 / **6.6 %**; 35 % |
+| hub | 61.6 / 65.3 / 38.4 %; 77 % (80) | 63.4 / 60.1 / 36.6 %; 95 % |
+| corridor | 84.6 / 87.0 / 15.4 %; 89 % (100) | **89.1** / 88.1 / **10.9 %**; 88 % |
+
+- Per stretch helps where the warp is moderate (office_ring, corridor). Averaging misplaced copies cannot remove the warp
+  itself (hub): that is C2's job.
+- **Clutter is a 2-D ambiguity, not a bug.** rooms' larger boxes have outlines of 3–8 m². A 2 m × 2 m box and a small
+  closed room look the same to a 2-D scan (raising the limit to 4 m² cost office_ring six points of coverage in Q7). The
+  default stays 2.5 m² (`--island-area`). The rest is for the learned classifier, or for semantics.
+
+**Real.**
+- **OpenLORIS (cafe1-1's walls localizing cafe1-2):** the lines-only CAD map is now the best map on every tracking
+  measure.
+
+  | map | reloc. | loop closure | tracking median / p95 | lost | ATE |
+  |---|---|---|---|---|---|
+  | point map | 82 % | 90 % | 6.1 / 25.3 cm | 0 % | 9.4 cm |
+  | **lines-only CAD, whole map** | 82 % | **96 %** | **5.2 / 17.9 cm** | 1.3 % | **7.6 cm** |
+  | lines-only CAD, per stretch | 82 % | **98 %** | 5.4 / 20.7 cm | 1.7 % | 8.3 cm |
+
+- **mit-csail:**
+  - whole map: 431 walls, 747 m, 526 ends snapped, 1.0 s;
+  - per stretch: 373 walls, 668 m, 108 walls seen by at least 2 stretches, 1.8 s.
+
 ## What changes in the plan
 
 - **C1: extraction per submap, then merge.** Q1 shows this, not a better whole-map extractor, is the way to clean the map.

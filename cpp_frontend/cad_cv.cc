@@ -1,6 +1,12 @@
 // cad_cv: CAD walls from a SLAM run by computer vision, refined by the point cloud; every point labelled (none deleted).
 //
-//   cad_cv <scans.bin> <trajectory.tum> <out_prefix> [--res 0.05] [--rmax 15] [--png]
+//   cad_cv <scans.bin> <trajectory.tum> <out_prefix> [--res 0.05] [--rmax 15] [--png] [--chunk 15] [--arcs]
+//          [--island-area 2.5] [--free-margin 0.25] [--thick]
+//
+// Lines are the default. --chunk L: walls extracted per stretch of L m of path (poses agree within a stretch),
+// associated across stretches (witnesses) and refitted together. --arcs: circular arcs (opt-in; general curves need
+// another model). Islands (clutter) are filled object outlines (faces and unseen inside), ringed by free space, smaller
+// than --island-area: a larger box and a small closed room look the same to a 2-D scan.
 //
 // 1. Images (res): HIT = cells hit >= 2 times; FREE = cells crossed by beams (counted only up to `--free-margin` before
 //    each beam's own hit, so grazing beams and the pose error do not see through wall faces); a hit cell is never free.
@@ -37,12 +43,14 @@
 #include <fstream>
 #include <functional>
 #include <numeric>
+#include <set>
+#include <climits>
 #include <string>
 #include <vector>
 
 namespace {
 struct Pose { double x, y, t; };
-struct Seg { cv::Point2d n; double rho, u0, u1, rms = 0, thick = 0, half = 0; int support = 0, faces = 1; };  // half: faces at rho +- half
+struct Seg { cv::Point2d n; double rho, u0, u1, rms = 0, thick = 0, half = 0; int support = 0, faces = 1, chunk = -1, wit = 1; };  // half: faces at rho +- half
 struct Arc { cv::Point2d c; double r = 0, rms = 0; std::vector<std::pair<double, double>> runs; int support = 0; };  // runs: radians
 
 double wrap(double a) { return std::atan2(std::sin(a), std::cos(a)); }
@@ -89,7 +97,8 @@ int main(int argc, char** argv) {
     return 2;
   }
   double RES = 0.05, RMAX = 15, MARGIN = 0.25, ISL_AREA = 2.5;
-  bool png = false, THICK = false;
+  bool png = false, THICK = false, ARCS = false;
+  double CHUNK = 0;  // > 0: walls extracted per stretch of CHUNK m of path, then associated and merged across stretches
   for (int a = 4; a < argc; ++a) {
     std::string s = argv[a];
     if (s == "--res") RES = std::atof(argv[++a]);
@@ -98,6 +107,8 @@ int main(int argc, char** argv) {
     else if (s == "--island-area") ISL_AREA = std::atof(argv[++a]);
     else if (s == "--png") png = true;
     else if (s == "--thick") THICK = true;
+    else if (s == "--arcs") ARCS = true;
+    else if (s == "--chunk") CHUNK = std::atof(argv[++a]);
   }
   auto T0 = std::chrono::steady_clock::now();
   auto secs = [&]() { return std::chrono::duration<double>(std::chrono::steady_clock::now() - T0).count(); };
@@ -112,6 +123,7 @@ int main(int argc, char** argv) {
   // ---- points (deskewed: each beam at the trajectory's pose at its own time) and beam origins
   std::vector<cv::Point2d> pts;
   std::vector<cv::Point2d> org;  // the beam's origin (for free space)
+  std::vector<int> pscan;        // the point's scan
   pts.reserve(size_t(n) * nb / 2), org.reserve(size_t(n) * nb / 2);
   for (int i = 0; i < n; ++i) {
     if (st[i] < tt.front() || st[i] > tt.back()) continue;
@@ -121,6 +133,7 @@ int main(int argc, char** argv) {
       Pose q = interp(tt, P, st[i] + bt[j]);
       double a = q.t + ang[j];
       pts.push_back({q.x + r * std::cos(a), q.y + r * std::sin(a)});
+      pscan.push_back(i);
       org.push_back({q.x, q.y});
     }
   }
@@ -131,56 +144,72 @@ int main(int argc, char** argv) {
   auto cx = [&](double x) { return int((x - lx) / RES); };
   auto cy = [&](double y) { return int((y - ly) / RES); };
   // ---- images
-  cv::Mat hit = cv::Mat::zeros(NY, NX, CV_32S), free = cv::Mat::zeros(NY, NX, CV_32S);
+  // two free images: `free` stops MARGIN before each hit (for the transient test: grazing beams and the pose error must
+  // not see through wall faces); `free10` stops 10 cm before (for islands: the free space around an object)
+  cv::Mat hit = cv::Mat::zeros(NY, NX, CV_32S), free = cv::Mat::zeros(NY, NX, CV_32S), free10 = cv::Mat::zeros(NY, NX, CV_32S);
   for (auto& p : pts) hit.at<int>(cy(p.y), cx(p.x))++;
 #pragma omp parallel
   {
-    cv::Mat fl = cv::Mat::zeros(NY, NX, CV_32S);
+    cv::Mat fl = cv::Mat::zeros(NY, NX, CV_32S), fl10 = cv::Mat::zeros(NY, NX, CV_32S);
 #pragma omp for schedule(static)
     for (long k = 0; k < long(pts.size()); ++k) {
       const double dx = pts[k].x - org[k].x, dy = pts[k].y - org[k].y, L = std::hypot(dx, dy);
-      const double end = L - MARGIN;
+      const double end = L - MARGIN, end10 = L - 0.10;
       int last = -1;
-      for (double s = 0; s < end; s += 0.4 * RES) {
+      for (double s = 0; s < end10; s += 0.4 * RES) {
         const int ix = cx(org[k].x + dx * s / L), iy = cy(org[k].y + dy * s / L);
         if (ix < 0 || iy < 0 || ix >= NX || iy >= NY) break;
         const int id = iy * NX + ix;
-        if (id != last) fl.at<int>(iy, ix)++, last = id;  // each cell once per beam
+        if (id != last) {  // each cell once per beam
+          fl10.at<int>(iy, ix)++, last = id;
+          if (s < end) fl.at<int>(iy, ix)++;
+        }
       }
     }
 #pragma omp critical
-    free += fl;
+    { free += fl; free10 += fl10; }
   }
   const double t_img = secs();
   cv::Mat HIT = hit >= 2;                               // 8U masks (255 / 0)
   cv::Mat TRANS = (free >= 5) & (free >= 3 * hit) & (hit > 0);
   cv::Mat F = (free >= 2) & ~HIT;
   // ---- islands: non-free components enclosed by free space, hit, two-dimensional, small
-  cv::Mat nonfree = ~F, lab, stats, cents;
-  int ncomp = cv::connectedComponentsWithStats(nonfree, lab, stats, cents, 8, CV_32S);
-  std::vector<char> island(ncomp, 0);
+  cv::Mat F10 = (free10 >= 2) & ~HIT;  // islands: the free space right up to the objects
+  // ---- islands: an object's OUTLINE (its faces and its unseen inside together) enclosed by free space: outer contours of
+  // the non-free area, filled; small (< ISL_AREA), two-dimensional (minAreaRect's short side > 20 cm), hit, and ringed by
+  // free space (>= 80 % of a 2-cell ring around the filled outline is free)
+  cv::Mat ISL = cv::Mat::zeros(NY, NX, CV_8U);
+  int n_islands = 0;
   {
-    std::vector<char> border(ncomp, 0);
-    for (int x = 0; x < NX; ++x) border[lab.at<int>(0, x)] = border[lab.at<int>(NY - 1, x)] = 1;
-    for (int y = 0; y < NY; ++y) border[lab.at<int>(y, 0)] = border[lab.at<int>(y, NX - 1)] = 1;
-    std::vector<std::vector<cv::Point>> cells(ncomp);
-    std::vector<int> hits(ncomp, 0);
-    for (int y = 0; y < NY; ++y)
-      for (int x = 0; x < NX; ++x) {
-        const int c = lab.at<int>(y, x);
-        if (c == 0 || border[c] || stats.at<int>(c, cv::CC_STAT_AREA) * RES * RES >= ISL_AREA) continue;
-        cells[c].push_back({x, y});
-        hits[c] += HIT.at<uchar>(y, x) != 0;
-      }
-    for (int c = 1; c < ncomp; ++c) {
-      if (cells[c].size() < 4 || hits[c] < 10) continue;
-      cv::RotatedRect rr = cv::minAreaRect(cells[c]);
-      island[c] = (std::min(rr.size.width, rr.size.height) + 1) * RES > 0.20;
+    std::vector<std::vector<cv::Point>> cs;
+    cv::Mat nonfree = ~F10;
+    std::vector<cv::Vec4i> hier;
+    // CCOMP: every component's outer boundary (objects inside the free space are themselves inside a hole)
+    cv::findContours(nonfree, cs, hier, cv::RETR_CCOMP, cv::CHAIN_APPROX_NONE);
+    for (size_t ci = 0; ci < cs.size(); ++ci) {
+      if (hier[ci][3] != -1) continue;  // a hole's boundary, not an outline
+      auto& c = cs[ci];
+      const double area = cv::contourArea(c) * RES * RES;
+      if (area < 0.04 || area >= ISL_AREA || c.size() < 4) continue;
+      const cv::RotatedRect rr = cv::minAreaRect(c);
+      if ((std::min(rr.size.width, rr.size.height) + 1) * RES <= 0.20) continue;
+      const cv::Rect bb = cv::boundingRect(c) & cv::Rect(0, 0, NX, NY);
+      const cv::Rect big = cv::Rect(bb.x - 3, bb.y - 3, bb.width + 6, bb.height + 6) & cv::Rect(0, 0, NX, NY);
+      if (std::getenv("CAD_CV_DEBUG")) std::fprintf(stderr, "contour: area %.2f m2, short side %.2f m, bbox %dx%d at %d,%d\n", area, (std::min(rr.size.width, rr.size.height) + 1) * RES, bb.width, bb.height, bb.x, bb.y);
+      if (big.x == 0 || big.y == 0 || big.x + big.width == NX || big.y + big.height == NY) continue;  // touches the border
+      cv::Mat fill = cv::Mat::zeros(big.size(), CV_8U), ring;
+      std::vector<std::vector<cv::Point>> one{c};
+      cv::drawContours(fill, one, 0, cv::Scalar(255), cv::FILLED, cv::LINE_8, cv::noArray(), INT_MAX, -big.tl());
+      cv::dilate(fill, ring, cv::Mat::ones(5, 5, CV_8U));
+      ring &= ~fill;
+      const int nring = cv::countNonZero(ring), nfree = cv::countNonZero(ring & F10(big));
+      const int nhit = cv::countNonZero(fill & HIT(big));
+      if (std::getenv("CAD_CV_DEBUG")) std::fprintf(stderr, "outline: area %.2f m2, ring %d free %d, hits %d\n", area, nring, nfree, nhit);
+      if (nring == 0 || nfree < 0.8 * nring || nhit < 10) continue;
+      ISL(big) |= fill;
+      ++n_islands;
     }
   }
-  cv::Mat ISL(NY, NX, CV_8U);
-  for (int y = 0; y < NY; ++y)
-    for (int x = 0; x < NX; ++x) ISL.at<uchar>(y, x) = island[lab.at<int>(y, x)] ? 255 : 0;
   // ---- point labels (first pass): transient, clutter
   std::vector<uint8_t> label(pts.size(), 0);
   for (size_t k = 0; k < pts.size(); ++k) {
@@ -205,7 +234,7 @@ int main(int argc, char** argv) {
   // ---- ARCS first (so lines do not chop them into chords): normal-guided circle vote on the candidate pixels.
   // Normals across walls from the Hessian of the blurred hit image; each pixel votes for centres c = p +- r n.
   std::vector<Arc> arcs;
-  {
+  if (ARCS) {  // circular arcs: opt-in (--arcs); general curves need another model (later)
     cv::Mat Hf, Hxx, Hyy, Hxy;
     cv::Mat hf;
     hit.convertTo(hf, CV_32F);
@@ -384,10 +413,13 @@ int main(int argc, char** argv) {
       }
   }
   const double t_arcs = secs();
+  int n_clusters = 0, n_fail0 = 0, n_q_total = 0;
+  size_t n_det = 0;
+  // ---- line extraction from a candidate image, refined with the points indexed in G
+  auto extract = [&](const cv::Mat& candImg, const std::vector<std::vector<int>>& G) {
   std::vector<cv::Vec4i> hl;
   cv::theRNG().state = 12345;
-  cv::HoughLinesP(cand, hl, 1, CV_PI / 360, 15, 0.5 / RES, 0.5 / RES);
-  const double t_hough = secs();
+  cv::HoughLinesP(candImg, hl, 1, CV_PI / 360, 15, 0.5 / RES, 0.5 / RES);
   // detections -> (normal, rho, u0, u1) in metres
   std::vector<Seg> det;
   for (auto& l : hl) {
@@ -402,6 +434,7 @@ int main(int argc, char** argv) {
     s.u0 = std::min(d.dot(a), d.dot(b)), s.u1 = std::max(d.dot(a), d.dot(b));
     det.push_back(s);
   }
+  n_det += det.size();
   // ---- cluster overlapping detections (union-find): angle <= 4 deg, offset <= 10 cm, overlap or gap <= 0.3 m
   std::vector<int> par(det.size());
   std::iota(par.begin(), par.end(), 0);
@@ -422,7 +455,6 @@ int main(int argc, char** argv) {
   std::vector<Seg> walls;
   std::vector<std::vector<int>> members(det.size());
   for (size_t i = 0; i < det.size(); ++i) members[fnd(int(i))].push_back(int(i));
-  int n_clusters = 0, n_fail0 = 0, n_q_total = 0;
   for (auto& mem : members) {
     if (mem.empty()) continue;
     ++n_clusters;
@@ -447,7 +479,7 @@ int main(int argc, char** argv) {
       const int y0 = std::max(0, cy(std::min(A.y, B.y)) - 3), y1 = std::min(NY - 1, cy(std::max(A.y, B.y)) + 3);
       for (int y = y0; y <= y1; ++y)
         for (int x = x0; x <= x1; ++x)
-          for (int k : grid[size_t(y) * NX + x]) {
+          for (int k : G[size_t(y) * NX + x]) {
             const double r = nrm.dot(pts[k]) - rho, u = dir.dot(pts[k]);
             if (std::fabs(r) < band && u > u0 - ext && u < u1 + ext) Q.push_back(cv::Point2f(float(pts[k].x), float(pts[k].y))), U.push_back(u);
           }
@@ -513,6 +545,98 @@ int main(int argc, char** argv) {
         break;
       }
   }
+    return walls;
+  };
+  std::vector<Seg> walls;
+  int n_chunks = 0;
+  if (CHUNK <= 0) {
+    walls = extract(cand, grid);
+  } else {
+    // stretches of CHUNK m of path; each stretch's walls from its own hits (its poses agree with each other)
+    std::vector<double> path(n, 0.0);
+    {
+      double acc_len = 0;
+      Pose prev = interp(tt, P, st[0]);
+      for (int i = 0; i < n; ++i) {
+        const Pose q = interp(tt, P, st[i]);
+        acc_len += std::hypot(q.x - prev.x, q.y - prev.y), prev = q, path[i] = acc_len;
+      }
+    }
+    std::vector<int> pch(pts.size());
+    for (size_t k = 0; k < pts.size(); ++k) pch[k] = int(path[pscan[k]] / CHUNK);
+    n_chunks = *std::max_element(pch.begin(), pch.end()) + 1;
+    std::vector<Seg> all;
+    for (int c = 0; c < n_chunks; ++c) {
+      cv::Mat hc = cv::Mat::zeros(NY, NX, CV_32S);
+      std::vector<std::vector<int>> Gc(size_t(NX) * NY);
+      size_t npc = 0;
+      for (size_t k = 0; k < pts.size(); ++k) {
+        if (pch[k] != c) continue;
+        ++npc;
+        hc.at<int>(cy(pts[k].y), cx(pts[k].x))++;
+        if (label[k] == 0) Gc[size_t(cy(pts[k].y)) * NX + cx(pts[k].x)].push_back(int(k));
+      }
+      if (npc < 500) continue;
+      cv::Mat candC = (hc >= 2) & ~TRANS & ~ISL & nearF;
+      for (Seg w : extract(candC, Gc)) { w.chunk = c; all.push_back(w); }
+    }
+    // association across stretches: same direction (4 deg), offset <= 15 cm, overlapping by >= 0.2 m
+    std::vector<int> pa(all.size());
+    std::iota(pa.begin(), pa.end(), 0);
+    std::function<int(int)> fa = [&](int i) { return pa[i] == i ? i : pa[i] = fa(pa[i]); };
+    for (size_t i = 0; i < all.size(); ++i)
+      for (size_t j = i + 1; j < all.size(); ++j) {
+        const Seg &A = all[i], &B = all[j];
+        if (A.chunk == B.chunk || std::fabs(A.n.dot(B.n)) < std::cos(4 * CV_PI / 180)) continue;
+        const cv::Point2d dA(-A.n.y, A.n.x), dB(-B.n.y, B.n.x), b0 = B.n * B.rho + dB * B.u0, b1 = B.n * B.rho + dB * B.u1;
+        if (std::max(std::fabs(A.n.dot(b0) - A.rho), std::fabs(A.n.dot(b1) - A.rho)) > 0.15) continue;
+        const double v0 = std::min(dA.dot(b0), dA.dot(b1)), v1 = std::max(dA.dot(b0), dA.dot(b1));
+        if (std::min(A.u1, v1) - std::max(A.u0, v0) < 0.2) continue;
+        pa[fa(int(i))] = fa(int(j));
+      }
+    std::vector<std::vector<int>> cl(all.size());
+    for (size_t i = 0; i < all.size(); ++i) cl[fa(int(i))].push_back(int(i));
+    for (auto& mem : cl) {
+      if (mem.empty()) continue;
+      // merged: the members' supporting points (each from its own stretch), one robust line, the union of extents
+      std::vector<cv::Point2f> Q;
+      std::set<int> chunks;
+      int best = mem[0];
+      for (int m : mem) { chunks.insert(all[m].chunk); if (all[m].u1 - all[m].u0 > all[best].u1 - all[best].u0) best = m; }
+      for (int m : mem) {
+        const Seg& w = all[m];
+        const cv::Point2d d(-w.n.y, w.n.x), A = w.n * w.rho + d * w.u0, B = w.n * w.rho + d * w.u1;
+        const int x0 = std::max(0, cx(std::min(A.x, B.x)) - 2), x1 = std::min(NX - 1, cx(std::max(A.x, B.x)) + 2);
+        const int y0 = std::max(0, cy(std::min(A.y, B.y)) - 2), y1 = std::min(NY - 1, cy(std::max(A.y, B.y)) + 2);
+        for (int y = y0; y <= y1; ++y)
+          for (int x = x0; x <= x1; ++x)
+            for (int k : grid[size_t(y) * NX + x]) {
+              if (pch[k] != w.chunk) continue;
+              const double u = d.dot(pts[k]);
+              if (u >= w.u0 && u <= w.u1 && std::fabs(w.n.dot(pts[k]) - w.rho) < 0.05) Q.push_back(cv::Point2f(float(pts[k].x), float(pts[k].y)));
+            }
+      }
+      Seg M = all[best];
+      if (Q.size() >= 10) {
+        cv::Vec4f fl;
+        cv::fitLine(Q, fl, cv::DIST_HUBER, 0, 0.01, 0.01);
+        cv::Point2d nd(fl[0], fl[1]);
+        const cv::Point2d db(-M.n.y, M.n.x);
+        if (nd.dot(db) < 0) nd = -nd;
+        M.n = {nd.y, -nd.x}, M.rho = M.n.dot(cv::Point2d(fl[2], fl[3]));
+        double u0 = 1e18, u1 = -1e18;
+        for (int m : mem) {
+          const Seg& w = all[m];
+          const cv::Point2d d(-w.n.y, w.n.x);
+          for (double u : {w.u0, w.u1}) { const double v = nd.dot(w.n * w.rho + d * u); u0 = std::min(u0, v), u1 = std::max(u1, v); }
+        }
+        M.u0 = u0, M.u1 = u1, M.support = int(Q.size());
+      }
+      M.wit = int(chunks.size()), M.chunk = -1;
+      walls.push_back(M);
+    }
+  }
+  const double t_hough = secs();
   auto freeAt = [&](cv::Point2d p) {
     const int ix = cx(p.x), iy = cy(p.y);
     return ix >= 0 && iy >= 0 && ix < NX && iy < NY && F.at<uchar>(iy, ix) != 0;
@@ -722,9 +846,9 @@ int main(int argc, char** argv) {
       cv::Point2d dir(-w.n.y, w.n.x), A = w.n * w.rho + dir * w.u0, B = w.n * w.rho + dir * w.u1;
       total += w.u1 - w.u0;
       char b[600];
-      std::snprintf(b, sizeof b, "%s{\"p0\": [%.4f, %.4f], \"p1\": [%.4f, %.4f], \"len\": %.4f, \"angle\": %.6f, \"rms\": %.4f, \"thickness\": %.4f, \"support\": %d, \"faces\": %d, \"face_offset\": %.4f, \"normal\": [%.6f, %.6f]}",
+      std::snprintf(b, sizeof b, "%s{\"p0\": [%.4f, %.4f], \"p1\": [%.4f, %.4f], \"len\": %.4f, \"angle\": %.6f, \"rms\": %.4f, \"thickness\": %.4f, \"support\": %d, \"faces\": %d, \"face_offset\": %.4f, \"normal\": [%.6f, %.6f], \"witnesses\": %d}",
                     i ? ", " : "", A.x, A.y, B.x, B.y, w.u1 - w.u0, std::atan2(dir.y, dir.x), w.rms, w.thick, w.support, w.faces,
-                    w.half, w.n.x, w.n.y);
+                    w.half, w.n.x, w.n.y, w.wit);
       f << b;
     }
     f << "], \"arcs\": [";
@@ -736,13 +860,13 @@ int main(int argc, char** argv) {
                       na++ ? ", " : "", a.c.x, a.c.y, a.r, rn.first * 180 / CV_PI, rn.second * 180 / CV_PI, (rn.second - rn.first) * a.r, a.rms, 4 * a.rms, a.support);
         f << ab;
       }
-    f << "], \"circles\": " << arcs.size() << ", \"gap_merged\": " << n_gap_merged << ", \"thick_walls\": " << n_thick << ", \"snapped_ends\": " << n_snap << ", \"t_arcs_s\": " << t_arcs;
+    f << "], \"chunks\": " << n_chunks << ", \"circles\": " << arcs.size() << ", \"gap_merged\": " << n_gap_merged << ", \"thick_walls\": " << n_thick << ", \"snapped_ends\": " << n_snap << ", \"t_arcs_s\": " << t_arcs;
     char b[600];
     std::snprintf(b, sizeof b, ", \"n_walls\": %zu, \"length_m\": %.2f, \"hough_detections\": %zu, \"points\": %zu, "
                   "\"labels\": {\"other\": %zu, \"structure\": %zu, \"clutter\": %zu, \"transient\": %zu}, \"islands\": %d, "
                   "\"grid\": [%d, %d], \"res\": %.3f, \"t_images_s\": %.2f, \"t_hough_s\": %.2f, \"t_total_s\": %.2f}\n",
-                  walls.size(), total, det.size(), pts.size(), cnt[0], cnt[1], cnt[2], cnt[3],
-                  int(std::count(island.begin(), island.end(), 1)), NX, NY, RES, t_img, t_hough - t_img, t_fit);
+                  walls.size(), total, n_det, pts.size(), cnt[0], cnt[1], cnt[2], cnt[3],
+                  n_islands, NX, NY, RES, t_img, t_hough - t_img, t_fit);
     f << b;
   }
   {

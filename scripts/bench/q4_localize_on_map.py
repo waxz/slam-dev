@@ -124,7 +124,7 @@ if not a.maps or "CV" in a.maps:
 if not a.maps or "C++" in a.maps:  # the C++ cad_cv (OpenCV): walls + point labels
     import subprocess
     pre = "/tmp/q4_cpp_A"
-    subprocess.run(["/mnt/disk-1/dev/slam-dev/cpp_frontend/build/cad_cv", a.map_bin, a.map_traj, pre], check=True, capture_output=True)
+    import os; subprocess.run(["/mnt/disk-1/dev/slam-dev/cpp_frontend/build/cad_cv", a.map_bin, a.map_traj, pre] + os.environ.get("CAD_CV_ARGS", "").split(), check=True, capture_output=True)
     Jc = json.load(open(pre + ".json"))
     faces = []  # the laser sees faces: a thick wall is matched by its two faces, not its centreline
     for w in Jc["walls"]:
