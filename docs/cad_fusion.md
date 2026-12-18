@@ -19,6 +19,7 @@ proposed the same two maps. Version 2 is rebuilt on the measurements in [quick_t
 | Copies' disagreement tracks the pose error | Q1: Spearman 0.44–0.66 | a consistency map; disagreements trigger targeted loop searches |
 | Arcs need the accumulated map | Q3: one scan's arc 3.9 cm median / 18 cm p90 at the true poses; map level 0.06–2.1 cm | arcs from submaps (accumulated), verified globally across gaps |
 | Outlines are not walls | Q6: raster envelope precision 41–60 %, offset 3.2–3.7 cm, no arcs; ours 76–100 %, 1.3 cm | keep the gradient-field ridge (wall centres); take room polygons from free space, not outlines |
+| Free space is evidence points lack | Q7: islands (enclosed, hit, 2-D, < 2.5 m²) halve rooms' clutter (24 → 12.5 %) with no coverage lost; Q8: free-space regions follow the view, not the room | free space labels clutter, rooms and doors; walls stay from the hit ridge |
 | Speed is not the issue | extraction about 0.1 s per submap on the CPU | no GPU in the pipeline; GPU only for multi-scan relocalization |
 
 ## Data flow
@@ -33,7 +34,9 @@ keyframe ─► point layer (as today)
    │
 submap closes ─► SUBMAP CAD (worker thread, about 0.1 s):
                    gradient-field ridge → exact segmentation (lines / corners / arcs, model comparison)
-                   → clutter labels (free space on both sides, short, unsupported → clutter: stays in the points)
+                   → clutter labels from the FREE-SPACE IMAGE (Q7): a hit, two-dimensional object enclosed by
+                     free space is clutter (stays in the points); later: islands inside a room cell, and a small
+                     segmentation network on (hits, free, unknown)
                    primitives stored in the SUBMAP's frame, with support, thickness, pose version
    │
 GLOBAL CAD (incremental, on each closed submap and after each optimisation):
@@ -51,8 +54,10 @@ BACK END:
    └─ STAGE C          verified primitives as landmarks: keyframes observe them (point-to-line / point-to-arc,
                        information only across a wall), robust kernel; re-verified when the graph moves
    │
-DRAWING (on demand): junctions snapped (two walls → one corner), doors as openings, rooms as closed polygons from the
-   free space (flood fill), DXF / SVG with layers (outer walls, partitions, arcs, clutter, unverified)
+DRAWING (on demand): junctions snapped (two walls → one corner); the walls' ARRANGEMENT (cells between walls) gives
+   candidate rooms, and the free space labels each cell (inside / outside / unknown), the doors (free passage between
+   cells) and the clutter (islands inside a cell) (Q8: free space alone follows the view, not the room);
+   DXF / SVG with layers (outer walls, partitions, arcs, doors, clutter, unverified)
 ```
 
 ## Rules

@@ -198,6 +198,58 @@ It is scored against the true plan like ours (`scripts/bench/q6_envelope_vs_fiel
 - **Useful pieces:** flood-filling the free space gives room polygons (gap 8), and DXF layers (outer walls,
   partitions, obstacles).
 
+## Q7–Q8: free space as an image (a computer-vision view of the submap)
+
+Each run as two images at 5 cm:
+- **hits**: cells hit twice or more;
+- **free**: cells that every beam crossed, up to 10 cm before its hit. A hit cell is never free, because grazing beams
+  cross wall faces.
+
+Dense ray casting (every scan and beam) takes 7–13 s per run in numpy. Sparse casting (every 3rd) leaves specks between
+the rays that break every topological test. Scripts: `scripts/bench/q7_freespace_clutter.py`,
+`scripts/bench/q8_freespace_rooms.py`.
+
+**Q7, clutter as islands.** A non-free component is an island (an object) when it:
+- does not touch the border;
+- contains hits;
+- is two-dimensional (wider than 20 cm; a thin enclosed line is a wall stub between two doors);
+- is smaller than an area limit.
+
+Extracted segments lying on islands are labelled clutter (SLAM poses):
+
+| world | all segments: clutter / precision / coverage | islands < 2.5 m² | islands < 4 m² |
+|---|---|---|---|
+| rooms | 24.0 % / 76.0 % / 88.5 % | **12.5 % / 87.5 % / 88.5 %** | 7.6 % / 92.4 % / 88.5 % |
+| office_ring | 1.2 % / 86.3 % / 77.1 % | **0 % / 87.4 % / 77.1 %** | 0 % / 86.4 % / **70.8 %** |
+| hub, corridor | — | no islands, unchanged | no islands, unchanged |
+
+At 2.5 m², clutter is halved in rooms with no coverage lost anywhere. At 4 m², rooms meets the plan's target (≤ 8 %),
+but office_ring loses six points: a small closed block seen from all sides is an "island" too. A fixed size is a
+stopgap; the discriminator should be whether the island lies **inside a room or between rooms** (below).
+
+**Q8, rooms from the free space.** The free space is eroded by half a door width (doorways close), the pieces are
+labelled, and they are grown back by watershed on the distance transform.
+- Entered rooms come out right: office_ring's corridor ring is one region, and the office the robot drove into is
+  another.
+- Rooms seen only through a door become the shape of the view (fans), not the room.
+- Wide doors merge rooms: the rooms world's three rooms come out as one region at 0.9 and 1.2 m door widths.
+
+**Verdict on "free space as a CV problem".**
+- **As a complement, yes.** Free space carries what points lack, the evidence of emptiness:
+  - objects enclosed by it are clutter;
+  - narrow passages in it are doors;
+  - it tells which cells are inside a room;
+  - hits inside space another pass saw through are ghosts (the back end already flags these, `gx`).
+- **As a replacement, no.** Its boundary is a wall's face, not its centre (the outline problem of Q6), and its shape
+  follows what was observed rather than the room.
+- **The combination:** walls from the hit ridge (ours) give the boundaries. Their arrangement (cells between walls)
+  gives candidate rooms. Free space labels each cell (observed inside, outside, unknown), the doors (free passage
+  between cells), and the clutter (islands inside a cell). This is Fang et al.'s space partitioning, driven by our walls
+  and our free space.
+- **The learned version:** a small segmentation network on (hits, free, unknown) channels per submap, trained on
+  simulator labels (wall, clutter, door, free), replacing the hand rules. The learned gate of
+  [cad_learned.md](cad_learned.md), now with the input it needs.
+
 ## What changes in the plan
 
 - **C1: extraction per submap, then merge.** Q1 shows this, not a better whole-map extractor, is the way to clean the map.
