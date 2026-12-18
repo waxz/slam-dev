@@ -1,132 +1,115 @@
-# Fusing the point map and the CAD map (design)
+# CAD mapping: design (version 2, December 2026)
 
-Two maps from the same scans at the same keyframe poses: the **point map** (complete: walls, clutter, people; what the
-front end matches today) and the **CAD map** (structure only: lines and arcs; compact and exact, a floor plan). Both are
-used in the front end and the back end, each stage switchable. Related work: [papers/cad_mapping_review.md](papers/cad_mapping_review.md).
+A 2-D lidar SLAM that builds a line-and-arc floor plan online, verifies it against itself and against the scans, and
+uses it, fused with the point map, for tracking, loop verification and the pose graph. Version 1 of this design
+proposed the same two maps. Version 2 is rebuilt on the measurements in [quick_tests.md](quick_tests.md) (Q1–Q6) and
+[cad_gaps.md](cad_gaps.md). The plan is [plan_cad_paper.md](plan_cad_paper.md); related work is in
+[papers/innovation.md](papers/innovation.md).
+
+## What the measurements decided
+
+| finding | evidence | design consequence |
+|---|---|---|
+| Extracting from the whole map smears walls through the residual warp | Q1: whole map spurious 12–37 %; per 15 m stretch, merged: 2.3 % (office_ring), 19 % (hub) | **extract per submap, merge across submaps** |
+| Raw extraction is not a map | Q4: tracking against it loses 20–44 % of scans, metres off | **a primitive is used only after verification** |
+| Verified CAD alone fails in clutter and at loop closure | Q4: café 12 % lost; loop closure 58–64 % against the point map's 70–76 % | **the fused map is the matcher's map; loop detection stays on points** |
+| The fused map beats both | fused: 0 % lost everywhere; sim median 4.2–4.4 cm, p95 11.8–12.6 cm (point map 5.4–5.6 / 17.0–17.4); café 4.9 / 22 cm (point map 6.1 / 25); loop closure 72–74 % | fused residuals in the front end, in loop verification and in a localization mode |
+| Walls cannot see along themselves | Q4: without the odometry prior, tracking fails even on the true plan | the degeneracy prior (`--degen-remap`) in every CAD-based estimate |
+| Walls from many submaps pull poses together | Q2: hub −28 %, office_ring −22 % | landmarks in the pose graph (stage C), only from verified primitives |
+| Copies' disagreement tracks the pose error | Q1: Spearman 0.44–0.66 | a consistency map; disagreements trigger targeted loop searches |
+| Arcs need the accumulated map | Q3: one scan's arc 3.9 cm median / 18 cm p90 at the true poses; map level 0.06–2.1 cm | arcs from submaps (accumulated), verified globally across gaps |
+| Outlines are not walls | Q6: raster envelope precision 41–60 %, offset 3.2–3.7 cm, no arcs; ours 76–100 %, 1.3 cm | keep the gradient-field ridge (wall centres); take room polygons from free space, not outlines |
+| Speed is not the issue | extraction about 0.1 s per submap on the CPU | no GPU in the pipeline; GPU only for multi-scan relocalization |
 
 ## Data flow
 
 ```
-scan ──► [classify: structure / clutter]  (optional: a 1-D per-beam network trained on simulator labels)
+scan ─► FRONT END: matched against the FUSED local map
+           point within 10 cm of a VERIFIED primitive  → point-to-line / point-to-arc residual
+           any other point (clutter, unexplained)       → the point map's residual (each point once)
+           + odometry prior along the weak direction (corridors)
    │
-   ├──► FRONT END: the scan matched against the FUSED local map
-   │       a point associated with a reliable primitive  → point-to-line / point-to-arc residual
-   │       any other point (clutter, unknown, weak primitive)  → GICP / point-to-line on the point map
-   │       (each point one residual: nothing counted twice)
-   ▼
-keyframe ──► point layer: its points inserted (as today)
-         └─► CAD layer:   the scan's own segments (split-and-fit on the ordered beams) associated with the local
-                          primitives → incremental update; unmatched segments seen for N keyframes → new primitives
+keyframe ─► point layer (as today)
    │
-submap closes ──► consolidation: the gradient-field extraction (scripts/walls.py) checks and refits the submap's
-                  primitives; points they do not explain = the clutter layer
+submap closes ─► SUBMAP CAD (worker thread, about 0.1 s):
+                   gradient-field ridge → exact segmentation (lines / corners / arcs, model comparison)
+                   → clutter labels (free space on both sides, short, unsupported → clutter: stays in the points)
+                   primitives stored in the SUBMAP's frame, with support, thickness, pose version
    │
-BACK END ──► submap nodes + primitives (local, in the submap frame)
-   ├─ loop candidates: radius / overlap / place  +  CAD (a layout of corners and walls; a wall duplicated across
-   │                   submaps: two copies of one wall that disagree)
-   ├─ verification:    branch and bound on the point map (robust), refined by primitive-to-primitive alignment
-   │                   (exact; parallel walls constrain only across them)
-   └─ stage C:         primitives as landmarks: keyframes observe them, associations across submaps merge them
-                       (a loop closure), soft structural priors (SoMaSLAM's rules), corridor boundaries (DeCOD)
+GLOBAL CAD (incremental, on each closed submap and after each optimisation):
+   association across submaps (angle, offset within joint thickness, overlap) → global primitives with WITNESSES
+   ├─ ≥ 3 agreeing witnesses, supported       → VERIFIED   (used by the matcher and as landmarks)
+   ├─ 1–2 witnesses, or along a degenerate dir → UNVERIFIED (drawn, not used)
+   ├─ witnesses disagree beyond thickness      → CONFLICT   → attribution: trajectory error (a submap offset)
+   │                                                           → targeted loop search between those submaps;
+   │                                                           scene change → split and date; clutter → demote
+   └─ arcs: global circle candidates (normal-guided vote) verified across gaps (several runs together)
+   │
+BACK END:
+   ├─ loop DETECTION   on the point map (radius / overlap / place / BnB), plus CONFLICT triggers
+   ├─ loop VERIFICATION and refinement on the fused map
+   └─ STAGE C          verified primitives as landmarks: keyframes observe them (point-to-line / point-to-arc,
+                       information only across a wall), robust kernel; re-verified when the graph moves
+   │
+DRAWING (on demand): junctions snapped (two walls → one corner), doors as openings, rooms as closed polygons from the
+   free space (flood fill), DXF / SVG with layers (outer walls, partitions, arcs, clutter, unverified)
 ```
 
-## Consistency rules
+## Rules
 
-1. **Same poses, same version.** Primitives live in their submap's frame, fitted at a known pose version: when the graph
-   moves a submap they move with it; when keyframes move inside it, it is refitted.
-2. **The point map is the authority.** Each primitive carries its support (points explained, their thickness); one the
-   points do not support is demoted (display only) and the points take over.
-3. **No double counting.** Near a reliable primitive a point uses its residual; elsewhere the point map. A straight wall
-   says nothing along itself: corridor information stays corridor information.
-4. **Disagreement is a signal.** A wall duplicated across submaps, a thick primitive: a loop-search trigger or a flagged
-   region.
+1. **Local extraction, global merging.** A primitive is fitted in its submap's frame at a known pose version. When the
+   graph moves a submap, its primitives move with it; when keyframes move inside it, it is refitted.
+2. **Verified before used.** Only primitives with agreeing witnesses and point support enter the matcher or the graph.
+   Everything else is drawn (and flagged), never matched against.
+3. **The points stay the authority.** Each point gets one residual: the primitive's if it lies within 10 cm of a
+   verified primitive, the point map's otherwise. A primitive its points stop supporting is demoted.
+4. **Information only where it exists.** A wall constrains only across itself; along a corridor the odometry decides.
+5. **Disagreement is a signal, not noise.** A conflict is attributed (trajectory, change, clutter) or left unverified;
+   never averaged away.
+6. **Every stage is checked by using the map** (the Q4 protocol): localize a different run, close loops, with the
+   point map as the reference.
 
 ## Switches
 
 | `--cad` | what runs | effect on SLAM |
 |---|---|---|
 | `off` (default) | nothing | output unchanged |
-| `viz` | per-submap extraction on a worker thread, streamed to the viewers | none |
-| `frontend` | + incremental primitives in the local map, fused residuals | tracking |
-| `backend` | + CAD loop candidates, primitive-refined verification | loop closure |
-| `full` | + primitives as landmarks in the graph (stage C) | the whole map |
+| `viz` | submap CAD and global CAD on a worker; `cad` events to the viewers; consistency map | none (identical output) |
+| `fuse` | + fused residuals in the front end and in loop verification | tracking, loop acceptance |
+| `full` | + verified primitives as landmarks (stage C); conflict-triggered loop searches | the whole map |
 
-Interfaces as for the matcher (`cpp_frontend/matchers.hpp`): a map layer (points or CAD) that gives a scan's residuals,
-an extractor (per scan; per submap from the gradient field), an association.
+A localization mode (`--localize map.cad`) loads a saved fused map (points plus verified primitives) and tracks with
+the odometry prior.
 
-## Phases
+## Interfaces
 
-- **P0** `--cad viz`: interfaces, per-submap extraction, `cad` events, the viewers' live local and global CAD layers.
-- **P1** `--cad frontend`: per-scan segments, incremental primitives, fused residuals, support and demotion; trajectory
-  error with and without, on the simulator (where the point map alone struggles: office_ring, corridors) and the logs.
-- **P2** `--cad backend`, then `full`: CAD loop candidates and verification, then stage C.
+- A **map layer** gives a point's residual and Jacobian: the point layer and the CAD layer, and the fused layer that
+  picks per point. The same interface as the matchers (`cpp_frontend/matchers.hpp`).
+- A **submap extractor** turns a submap's points into primitives (`walls.py`'s field mode now, ported to C++ for
+  `fuse` and `full`).
+- An **associator** handles global primitives, witnesses, verdicts and versions.
+- A **drawing exporter** writes junctions, doors, rooms and layers.
 
-A learned extractor (gate + per-type experts, verified by the point map) is evaluated in
-[cad_learned.md](cad_learned.md): one more extractor behind P0's interface.
+Python first, as a sidecar on the event stream for `viz`. C++ for `fuse` and `full`, where the matcher and the graph
+need the primitives in-process.
 
-Evaluation: the simulator's wall metrics and ATE; the Freiburg relations; OpenLORIS (2-D laser, wheel odometry, ground
-truth) against 2DLIW-SLAM's published numbers.
+## Not in the design (measured or decided)
 
-## Where it stands (December 2026) and the order from here
+- Raster or GAN restoration (Daher et al., GAN-SLAM, TT-OGM): no parameters, invents walls, never checked by
+  localization ([cad_learned.md](cad_learned.md)).
+- GPU batch refinement and GPU loop search as corrections: they made runs worse ([gpu_batch_refine.md](gpu_batch_refine.md),
+  [gpu_loop_search.md](gpu_loop_search.md)).
+- Evolutionary fitting of primitive parameters: least squares is exact and faster ([cad_optimizers.md](cad_optimizers.md)).
+- Raster envelopes (closing, outline, Douglas–Peucker, Manhattan snap): two faces per wall, no arcs (Q6).
+- CAD-only loop detection: weaker than points in repetitive buildings (Q4).
+- Per-scan segments as map primitives: a single scan cannot fit arcs (Q3). Per-scan segments may still serve as a cheap
+  association cue.
 
-Walls (`scripts/walls.py --mode field`) from the fixed SLAM's maps against the same extraction at the true poses (sim;
-coverage and precision of the true walls, length-weighted, 5 cm tolerance):
+## Real-data notes (mit-csail, café)
 
-| world | SLAM error | coverage SLAM / true poses | precision SLAM / true poses | spurious | offset (cm) |
-|---|---|---|---|---|---|
-| rooms | 0.3 cm | 88.5 / 88.4 % | 76.0 / 75.7 % | 0 % (24 % on clutter: boxes, columns) | 1.3 / 1.4 |
-| corridor | 15.8 cm | 88.3 / 96.7 % | 83.4 / 100 % | 16.6 % | 1.5 / 0.9 |
-| office_ring | 5.6 cm | 77.1 / 87.1 % | 86.3 / 98.3 % | 12.5 % (4.4 % thicker than 8 cm) | 2.2 / 1.3 |
-| hub | 6.2 cm | 73.4 / 98.9 % | 62.8 / 100 % | 37.2 % | 2.7 / 1.3 |
-
-- **The extractor is not the bottleneck.** At the true poses it finds the walls (87–99 % coverage, 98–100 % precision,
-  arcs to 0.05 cm).
-- **Consistency is.** At the SLAM poses, a residual warp of a few centimetres splits one wall into offset copies (the
-  spurious 12–37 %) and costs coverage. A CAD map is only as consistent as the poses it is drawn from.
-- **Clutter is the second gap.** In rooms, a quarter of the extracted length lies on boxes and columns.
-
-Order (each step measured on these four worlds, then on OpenLORIS and a Freiburg log without a plan, by
-self-consistency):
-
-1. **Exact segmentation in `walls.py`.** Dynamic programming over line and arc pieces replaces the greedy split, which
-   got the number of walls right 47 % of the time on clean chains; see [cad_optimizers.md](cad_optimizers.md). Cheap.
-2. **One wall, one primitive: association across submaps** (offline, Python first). Per-submap primitives in their
-   submap frames; the same wall seen in several submaps merged into one global primitive. Copies that disagree beyond
-   their thickness are reported (a consistency map) instead of drawn twice. Target: spurious → near 0 without losing
-   coverage.
-3. **Stage C: primitives as landmarks in the pose graph** (C++, Ceres). Keyframes observe the walls they see
-   (point-to-line, point-to-arc), so one wall seen from many places pulls their poses together. This is where the CAD
-   map gives back to SLAM: the residual warp (5–6 cm here) should fall, and with it the duplicates. Gate: trajectory
-   error and precision on the four worlds, the Freiburg relations unchanged or better.
-4. **P0 live layer** (`--cad viz`): steps 1–2 run per submap on a worker thread and are streamed to both viewers.
-   It can run alongside 2–3; it needs no new science.
-5. **Structure against clutter**: per-primitive classification (geometric first: free space on both sides,
-   length, junctions; then the learned gate of [cad_learned.md](cad_learned.md), trained on simulator labels). Target:
-   rooms precision 76 → 95 %.
-6. **Front-end fused residuals (P1 of this design)**: last. The corridor's along-axis gap is handled by the odometry now
-   (`--degen-remap`), and a wall cannot see along itself either.
-
-## Real data and the GPU (mit-csail, December 2026)
-
-"Extract walls" on mit-csail looked as if it found a few lines. It found 257 segments, 410 m, along nearly every wall,
-but the viewer drew them in near-black, the tone of the map points; only the red ones (thicker than 8 cm) stood out.
-Now violet, with a key.
-
-What is really missing on real data:
-
-- **Arcs.** On sparse real scans the ridge of a curved wall breaks into chains of 0.2–0.7 m. Each is checked alone and
-  none reaches the arc test's 30° / 1 m, so `complete_circles` never starts. Global evidence is needed.
-  - A GPU circle Hough prototype (`scripts/bench/gpu_circle_hough.py`): each ridge point votes for the centres along
-    its normal, 280 radii, 0.7 s.
-  - It finds the round room's wall, but also false circles in the clutter.
-  - With the checks tightened (normal towards the centre, a contiguous arc of 1.5 m) the clutter circles go, but so
-    does the true wall. Its support is scattered: about 20° runs at five places, so the wall is seen only in parts.
-  - Verification, not voting, is the hard part. Gather the support of a circle across gaps, and accept several runs
-    when together they explain the wall and nothing else does.
-- **Short pieces.** The median segment is 0.8 m. Merging collinear pieces to a fixed point changes little (257 →
-  248): they are real short pieces (clutter, jambs, furniture) and gaps where the wall was not seen. Classify them
-  (structure / clutter) rather than merge them.
-
-**Is a GPU needed?** Not for speed. The whole extraction is 3.2 s on the CPU for this map (about 0.1 s per submap), and
-the Hough vote (13 M votes) also fits in numpy. A GPU helps only for global voting at many scales, or for the learned
-classifier later. The gaps are algorithmic: arc verification across gaps, and structure against clutter.
+- Extraction finds most walls (mit-csail: 257 segments, 410 m), but on sparse data a curved wall's ridge breaks into
+  0.2–0.7 m chains that fail the arc test one by one. A normal-guided circle vote finds the round room's wall and also
+  clutter circles, so verification across gaps is the work (`scripts/bench/gpu_circle_hough.py`).
+- Short pieces (median 0.8 m) are real: clutter, door frames, furniture. Classify them; do not merge them (merging to a
+  fixed point: 257 → 248).
+- In a café, half of a scan is clutter and people. That is why the fused map, not CAD alone, is the matcher's map.

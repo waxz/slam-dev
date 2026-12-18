@@ -53,6 +53,8 @@ So the CAD map should not replace the point map: it should **upgrade the parts i
 
 ## The shortest path to "working"
 
+(Now Track A of [plan_cad_paper.md](plan_cad_paper.md), version 2.)
+
 1. **Gap 3 + P1** (clutter labelling, exact segmentation), 3–4 days: clean inputs for C1.
 2. **Gap 1** (online C1) with the live viewer layer, about 1 week: the CAD map built and verified as SLAM runs.
 3. **Gap 2 + 6** (fused residuals, degeneracy prior), about 4 days. Gate: the Q4 protocol inside SLAM and in a
