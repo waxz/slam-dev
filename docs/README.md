@@ -14,6 +14,7 @@
 | [cad_optimizers.md](cad_optimizers.md) | evaluation: least squares vs evolution per segment, dynamic-programming segmentation, thousands of GPU worlds (measured) |
 | [cad_learned.md](cad_learned.md) | evaluation: a learned (mixture-of-experts) CAD restorer vs the geometric extractor; Daher et al.'s SLAM-to-CAD GAN |
 | [cad_fusion.md](cad_fusion.md) | design: the point map and the CAD map fused in the front end and the back end, switchable |
+| [papers/innovation.md](papers/innovation.md) | related research (2024–2026) and where our work can be new: self-witnessed structure, line-and-arc landmarks, a wall-level benchmark |
 | [papers/](papers/README.md) | the reading list; [the structure-in-SLAM review](papers/cad_mapping_review.md) |
 | [notes/](notes/) | earlier design notes and reviews: the front end review, the state-of-the-art review, simulation realism, the comparison harness, a handover |
 | [figures/](figures/) | figures used by the notes |
