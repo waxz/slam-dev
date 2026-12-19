@@ -8,10 +8,35 @@ A 2-D lidar SLAM system and its evaluation: a continuous-time scan-to-map front 
 All numbers below come from one build (commit `17a7607`) and one configuration per kind of odometry, rerun on
 2026-12-20. Every dataset is scored against an independent reference, never against another SLAM output.
 
+| aces: the run as it happened | mit-killian: the run as it happened |
+|---|---|
+| ![aces run](docs/figures/benchmark/aces_run.gif) | ![mit-killian run](docs/figures/benchmark/mit-killian_run.gif) |
+
+*Replayed from each run's event log (`scripts/events_gif.py`): the map growing, with the submaps placed by the poses
+known at that moment (loop closures visibly correct it); light blue the clear area, dark the walls, orange the
+trajectory, red the live scan, blue the robot. Synchronous runs with `--free-space`.*
+
 ![Maps and trajectories](docs/figures/benchmark/all.png)
 
-*Each map is the scans placed along our SLAM trajectory (orange). Where the dataset has a ground-truth trajectory it is
-drawn in green after the best rigid fit. One figure per dataset: [docs/figures/benchmark/](docs/figures/benchmark/).*
+*The maps are ray-cast occupancy grids (5 cm cells) built along our SLAM trajectory (orange): light blue where beams
+passed, dark where they ended. Where the dataset has a ground-truth trajectory it is drawn in green after the best
+rigid fit.*
+
+Full-resolution image and interactive map (zoom to the 5 cm cells, hover readouts) per dataset:
+
+| dataset | image | interactive |
+|---|---|---|
+| intel | [intel.png](docs/figures/benchmark/intel.png) | [open](https://htmlpreview.github.io/?https://github.com/waxz/slam-dev/blob/main/docs/figures/benchmark/html/intel.html) |
+| aces | [aces.png](docs/figures/benchmark/aces.png) | [open](https://htmlpreview.github.io/?https://github.com/waxz/slam-dev/blob/main/docs/figures/benchmark/html/aces.html) |
+| mit-killian | [mit-killian.png](docs/figures/benchmark/mit-killian.png) | [open](https://htmlpreview.github.io/?https://github.com/waxz/slam-dev/blob/main/docs/figures/benchmark/html/mit-killian.html) |
+| mit-csail | [mit-csail.png](docs/figures/benchmark/mit-csail.png) | [open](https://htmlpreview.github.io/?https://github.com/waxz/slam-dev/blob/main/docs/figures/benchmark/html/mit-csail.html) |
+| fr079 | [fr079.png](docs/figures/benchmark/fr079.png) | [open](https://htmlpreview.github.io/?https://github.com/waxz/slam-dev/blob/main/docs/figures/benchmark/html/fr079.html) |
+| office_ring | [office_ring.png](docs/figures/benchmark/office_ring.png) | [open](https://htmlpreview.github.io/?https://github.com/waxz/slam-dev/blob/main/docs/figures/benchmark/html/office_ring.html) |
+| rooms | [rooms.png](docs/figures/benchmark/rooms.png) | [open](https://htmlpreview.github.io/?https://github.com/waxz/slam-dev/blob/main/docs/figures/benchmark/html/rooms.html) |
+| hub | [hub.png](docs/figures/benchmark/hub.png) | [open](https://htmlpreview.github.io/?https://github.com/waxz/slam-dev/blob/main/docs/figures/benchmark/html/hub.html) |
+| corridor | [corridor.png](docs/figures/benchmark/corridor.png) | [open](https://htmlpreview.github.io/?https://github.com/waxz/slam-dev/blob/main/docs/figures/benchmark/html/corridor.html) |
+| cafe1-1 | [cafe1-1.png](docs/figures/benchmark/cafe1-1.png) | [open](https://htmlpreview.github.io/?https://github.com/waxz/slam-dev/blob/main/docs/figures/benchmark/html/cafe1-1.html) |
+| cafe1-2 | [cafe1-2.png](docs/figures/benchmark/cafe1-2.png) | [open](https://htmlpreview.github.io/?https://github.com/waxz/slam-dev/blob/main/docs/figures/benchmark/html/cafe1-2.html) |
 
 ### Freiburg logs: relation error
 
@@ -106,7 +131,9 @@ Method details, our own GMapping and Cartographer runs, worst cases and history:
 # per dataset (the Freiburg options above; without --odom-tau / --rot-search for OpenLORIS and simulations)
 cpp_frontend/build/ct_frontend <dataset>/scans_odom_imu_bt.bin <name>.tum <options>
 python scripts/eval_relations.py <freiburg>/raw/<name>.relations <name>.tum:ours           # relation error
-python scripts/benchmark_figures.py docs/figures/benchmark <name>=<dataset_dir>:<name>.tum ...   # figures, ATE, RPE
+python scripts/benchmark_figures.py docs/figures/benchmark <name>=<dataset_dir>:<name>.tum ...   # figures, HTML, ATE, RPE
+cpp_frontend/build/ct_frontend <...> --free-space --events run.jsonl                     # a run with its event log
+python scripts/events_gif.py run.jsonl run.gif --frames 120 --title <name>               # the GIF of the run
 ```
 
 ## Quick start

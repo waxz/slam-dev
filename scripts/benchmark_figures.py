@@ -1,11 +1,16 @@
-"""Benchmark figures and metrics: for each dataset, the map (the scans placed along the SLAM trajectory) with the
-trajectory on top and, where the dataset has one, the ground truth; and the error with the definitions of the README.
+"""Benchmark figures and metrics: for each dataset, the map with the trajectory on top and, where the dataset has one,
+the ground truth; and the error with the definitions of the README.
+
+The map is an occupancy grid built by casting every beam along the SLAM trajectory (5 cm cells, coarser for large
+maps): cells a beam that hit something passed through are free (light blue, the viewer's "clear area"), cells it ended in are walls
+(dark). Each dataset gets a high-resolution PNG and an interactive Plotly page (the grid as one image, the
+trajectories as lines: zoom and pan; plotly.js from its CDN).
 
     python3 benchmark_figures.py <out_dir> name=<data_dir>:<est.tum> [...] [--title-note "..."]
 
 data_dir holds scans_odom_imu_bt.bin and either a ground truth (gt.tum) or, for the Freiburg logs, the relations
-(<freiburg>/raw/<name>.relations, found next to the data). Writes <out_dir>/<name>.png, <out_dir>/all.png (a grid) and
-<out_dir>/metrics.json.
+(<freiburg>/raw/<name>.relations, found next to the data). Writes <out_dir>/<name>.png, <out_dir>/html/<name>.html,
+<out_dir>/all.png (a grid) and <out_dir>/metrics.json.
 
 Metrics (README, "Error metrics"):
   relations (Freiburg): e_ij = delta*_ij^-1 delta_ij, delta_ij = x_i^-1 x_j (Kuemmerle et al. 2009, Eq. 4);
@@ -31,6 +36,7 @@ import numpy as np
 import eval_relations as ER
 
 TRAJ, GT, MAP, INK, INK2 = "#f47230", "#15803d", "#8a8f98", "#191919", "#666666"
+FREE_RGB, WALL_RGB, BG_RGB = (207, 226, 247), (40, 40, 46), (255, 255, 255)
 
 
 def wrap(a):
@@ -55,22 +61,62 @@ def load_tum(p):
     return a[:, 0], np.c_[a[:, 1], a[:, 2], np.unwrap(2 * np.arctan2(a[:, 6], a[:, 7]))]
 
 
-def map_points(t, ang, scans, te, E, every=3, max_pts=400_000, rmax=25.0):
-    bstride = max(1, len(ang) // 180)
-    out = []
-    for i in range(0, len(t), every):
-        k = np.searchsorted(te, t[i])
-        if k >= len(te) or abs(te[k] - t[i]) > 1e-3:
-            continue
+def nearest(te, tq):
+    """Index of the stamp in te (sorted) nearest to each tq: a trajectory file rounds epoch stamps (OpenLORIS:
+    1.56e9 s) to microseconds, so a scan's own pose can sit just below its stamp."""
+    k = np.clip(np.searchsorted(te, tq), 1, len(te) - 1)
+    return np.where(np.abs(te[k - 1] - tq) <= np.abs(te[k] - tq), k - 1, k)
+
+
+def occupancy(t, ang, scans, te, E, res=0.05, max_side=4000, rmax=25.0, every=1):
+    """Ray-cast occupancy along the trajectory: (rgb image with row 0 at the top, extent (x0, x1, y0, y1), res).
+    A cell is a wall if beams ended in it in at least a third of the passes that reached it, free if beams only passed
+    through, unknown (white) otherwise."""
+    bstride = max(1, len(ang) // 360)
+    a = ang[::bstride]
+    idx = np.arange(0, len(t), every)
+    k = nearest(te, t[idx])
+    ok = np.abs(te[k] - t[idx]) < 1e-3
+    idx, k = idx[ok], k[ok]
+    # extent from the hits
+    hits = []
+    for i, kk in zip(idx[::5], k[::5]):
         r = scans[i, ::bstride].astype(float)
-        a = ang[::bstride]
-        ok = np.isfinite(r) & (r < rmax) & (r > 0.05)
-        x, y, th = E[k]
-        out.append(np.c_[x + r[ok] * np.cos(th + a[ok]), y + r[ok] * np.sin(th + a[ok])])
-    P = np.vstack(out) if out else np.zeros((0, 2))
-    if len(P) > max_pts:
-        P = P[np.random.default_rng(0).choice(len(P), max_pts, replace=False)]
-    return P
+        m = np.isfinite(r) & (r < rmax) & (r > 0.05)
+        x, y, th = E[kk]
+        hits.append(np.c_[x + r[m] * np.cos(th + a[m]), y + r[m] * np.sin(th + a[m])])
+    H = np.vstack(hits)
+    lo = np.percentile(H, 0.1, axis=0) - 1.0
+    hi = np.percentile(H, 99.9, axis=0) + 1.0
+    res = max(res, float(np.max(hi - lo)) / max_side)
+    nx, ny = int(np.ceil((hi[0] - lo[0]) / res)), int(np.ceil((hi[1] - lo[1]) / res))
+    free = np.zeros(nx * ny, np.int32)
+    occ = np.zeros(nx * ny, np.int32)
+    for i, kk in zip(idx, k):
+        r = scans[i, ::bstride].astype(float)
+        hit = np.isfinite(r) & (r < rmax) & (r > 0.05)
+        x, y, th = E[kk]
+        c, s_ = np.cos(th + a), np.sin(th + a)
+        # free space only along beams that hit something (as the viewer's clear area): a missing return says nothing
+        # about what lies beyond the sensor's range
+        n = np.where(hit, np.maximum(1, (np.where(hit, r, 0) / res).astype(int)), 0)
+        bi = np.repeat(np.arange(len(a)), n)
+        steps = (np.arange(n.sum()) - np.repeat(np.cumsum(n) - n, n)) * res  # along each ray, short of its end
+        px, py = x + steps * c[bi], y + steps * s_[bi]
+        u, v = ((px - lo[0]) / res).astype(int), ((py - lo[1]) / res).astype(int)
+        m = (u >= 0) & (u < nx) & (v >= 0) & (v < ny)
+        free += np.bincount(v[m] * nx + u[m], minlength=nx * ny).astype(np.int32)
+        hx, hy = x + r[hit] * c[hit], y + r[hit] * s_[hit]
+        u, v = ((hx - lo[0]) / res).astype(int), ((hy - lo[1]) / res).astype(int)
+        m = (u >= 0) & (u < nx) & (v >= 0) & (v < ny)
+        occ += np.bincount(v[m] * nx + u[m], minlength=nx * ny).astype(np.int32)
+    free, occ = free.reshape(ny, nx), occ.reshape(ny, nx)
+    img = np.empty((ny, nx, 3), np.uint8)
+    img[:] = BG_RGB
+    img[free > 0] = FREE_RGB
+    wall = (occ > 0) & (occ * 3 >= occ + free)
+    img[wall] = WALL_RGB
+    return img[::-1], (lo[0], lo[0] + nx * res, lo[1], lo[1] + ny * res), res
 
 
 def rigid_fit(A, B):
@@ -115,17 +161,48 @@ def gt_metrics(gt_path, te, E):
     return out, Ginv
 
 
-def panel(ax, name, P, E, Gplot, label):
-    ax.scatter(P[:, 0], P[:, 1], s=0.08, c=MAP, linewidths=0, rasterized=True)
-    ax.plot(E[:, 0], E[:, 1], color=TRAJ, lw=1.1, label="SLAM trajectory")
+def panel(ax, name, grid, E, Gplot, label, lw=1.1):
+    img, ext, _ = grid
+    ax.imshow(img, extent=ext, interpolation="nearest", zorder=0)
+    ax.plot(E[:, 0], E[:, 1], color=TRAJ, lw=lw, label="SLAM trajectory", zorder=2)
     if Gplot is not None:
-        ax.plot(Gplot[:, 0], Gplot[:, 1], color=GT, lw=0.6, label="ground truth (best rigid fit)")
+        ax.plot(Gplot[:, 0], Gplot[:, 1], color=GT, lw=0.55 * lw, label="ground truth (best rigid fit)", zorder=3)
     ax.set_aspect("equal")
     ax.set_xticks([]), ax.set_yticks([])
     for s in ax.spines.values():
         s.set_color("#dddddd")
     ax.set_title(name, fontsize=10, color=INK, loc="left", pad=3)
     ax.text(0.0, -0.02, label, transform=ax.transAxes, fontsize=7.5, color=INK2, va="top")
+
+
+def html_page(path, name, grid, E, Gplot, label):
+    """An interactive page: the occupancy grid as one image (sharp at any zoom up to its cell size), the trajectories
+    as lines, equal axes, hover readouts."""
+    import base64
+    import io
+
+    import plotly.graph_objects as go
+    from PIL import Image
+
+    img, (x0, x1, y0, y1), res = grid
+    buf = io.BytesIO()
+    Image.fromarray(img).save(buf, format="PNG", optimize=True)
+    src = "data:image/png;base64," + base64.b64encode(buf.getvalue()).decode()
+    fig = go.Figure()
+    fig.add_trace(go.Scatter(x=E[:, 0], y=E[:, 1], mode="lines", name="SLAM trajectory", line=dict(color=TRAJ, width=2),
+                             hovertemplate="x %{x:.2f} m<br>y %{y:.2f} m<extra>SLAM</extra>"))
+    if Gplot is not None:
+        fig.add_trace(go.Scatter(x=Gplot[:, 0], y=Gplot[:, 1], mode="lines", name="ground truth (best rigid fit)",
+                                 line=dict(color=GT, width=1.2), hovertemplate="x %{x:.2f} m<br>y %{y:.2f} m<extra>ground truth</extra>"))
+    fig.add_layout_image(dict(source=src, xref="x", yref="y", x=x0, y=y1, sizex=x1 - x0, sizey=y1 - y0,
+                              sizing="stretch", layer="below"))
+    fig.update_xaxes(range=[x0, x1], showgrid=False, zeroline=False, title="x (m)", constrain="domain")
+    fig.update_yaxes(range=[y0, y1], showgrid=False, zeroline=False, title="y (m)", scaleanchor="x", scaleratio=1)
+    fig.update_layout(title=dict(text=f"{name}<br><sup>{label} · map: ray-cast occupancy, {100 * res:.0f} cm cells "
+                                      f"(light blue free, dark walls)</sup>", x=0.01),
+                      template="plotly_white", height=900, margin=dict(l=60, r=20, t=80, b=50),
+                      legend=dict(orientation="h", y=1.02, x=1, xanchor="right", yanchor="bottom"), dragmode="pan")
+    fig.write_html(path, include_plotlyjs="cdn", full_html=True, config={"scrollZoom": True, "displaylogo": False})
 
 
 def main():
@@ -143,7 +220,7 @@ def main():
         data = Path(data)
         t, ang, scans = read_bin(data / "scans_odom_imu_bt.bin")
         te, E = load_tum(est)
-        P = map_points(t, ang, scans, te, E)
+        grid = occupancy(t, ang, scans, te, E)
         Gplot, m = None, {"dataset": name}
         rel = Path(a.freiburg_raw) / f"{name}.relations"
         if (data / "gt.tum").exists():
@@ -160,13 +237,22 @@ def main():
             m["reference"] = None
             label = "no reference"
         rows[name] = m
-        fig, ax = plt.subplots(figsize=(6.4, 5.2))
-        panel(ax, name, P, E, Gplot, label)
+        # one high-resolution image: about one pixel per grid cell
+        img, (x0, x1, y0, y1), res = grid
+        wi = 10.0
+        hi = wi * (y1 - y0) / (x1 - x0)
+        if hi > 13:
+            wi, hi = wi * 13 / hi, 13
+        dpi = int(np.clip(max(img.shape[1], 2400) / wi, 200, 400))  # at least 2400 px wide, about a pixel a cell
+        fig, ax = plt.subplots(figsize=(wi, hi + 0.6))
+        panel(ax, name, grid, E, Gplot, label, lw=1.4)
         if Gplot is not None:
-            ax.legend(loc="upper right", fontsize=7, frameon=False)
-        fig.savefig(out / f"{name}.png", dpi=150, bbox_inches="tight")
+            ax.legend(loc="upper right", bbox_to_anchor=(1.0, -0.005), ncol=2, fontsize=8, frameon=False)  # below the map
+        fig.savefig(out / f"{name}.png", dpi=dpi, bbox_inches="tight")
         plt.close(fig)
-        panels.append((name, P, E, Gplot, label))
+        (out / "html").mkdir(exist_ok=True)
+        html_page(out / "html" / f"{name}.html", name, grid, E, Gplot, label)
+        panels.append((name, grid, E, Gplot, label))
         print(name, label, flush=True)
     cols = 4
     nrow = (len(panels) + cols - 1) // cols
@@ -177,10 +263,10 @@ def main():
         ax.axis("on")
         panel(ax, *p)
     h = [plt.Line2D([], [], color=TRAJ, lw=1.4), plt.Line2D([], [], color=GT, lw=1.0)]
-    fig.legend(h, ["SLAM trajectory (map: the scans placed along it)", "ground truth, best rigid fit (where the dataset has one)"],
+    fig.legend(h, ["SLAM trajectory (map: ray-cast along it, light blue free, dark walls)", "ground truth, best rigid fit (where the dataset has one)"],
                loc="lower center", ncol=2, frameon=False, fontsize=9)
     fig.tight_layout(rect=(0, 0.03, 1, 1))
-    fig.savefig(out / "all.png", dpi=110, bbox_inches="tight")
+    fig.savefig(out / "all.png", dpi=220, bbox_inches="tight")
     (out / "metrics.json").write_text(json.dumps(rows, indent=1))
 
 
