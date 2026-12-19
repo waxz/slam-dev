@@ -15,6 +15,9 @@
 
 ## Results
 
+> The current numbers (rerun 2026-12-20, commit `17a7607`), the datasets with a ground-truth trajectory, the error
+> definitions and the figures are in the [README](../README.md#benchmark). The table below is the earlier published one.
+
 Translation (cm) / rotation (deg), mean over all relations; the worst relation in brackets where known.
 
 | log | relations | ours | Cartographer [H16] | graph mapping [K09] | RBPF, 50 particles [K09] | scan matching [K09] |
