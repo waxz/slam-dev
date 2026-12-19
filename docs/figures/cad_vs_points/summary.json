@@ -4,24 +4,24 @@
   "points": 1572998,
   "points_MB": 12.58,
   "walls": 124,
-  "wall_length_m": 170.3,
+  "wall_length_m": 171.2,
   "cad_kB": 1.98,
   "labels_pct": {
-   "other": 21.1,
-   "structure": 64.8,
+   "other": 21.4,
+   "structure": 64.6,
    "clutter": 3.3,
    "transient": 10.7
   },
-  "snapped_ends": 165,
-  "cad_cv_s": 2.85,
-  "directions": 40,
-  "perpendicular_pairs": 15,
-  "virtual_lines": 8,
+  "snapped_ends": 160,
+  "cad_cv_s": 2.69,
+  "directions": 35,
+  "perpendicular_pairs": 12,
+  "virtual_lines": 11,
   "gaps": {
-   "door": 4,
-   "opening": 1,
-   "occluded": 1,
-   "blocked": 1
+   "door": 3,
+   "opening": 0,
+   "occluded": 2,
+   "blocked": 0
   }
  },
  {
@@ -29,23 +29,23 @@
   "points": 2535221,
   "points_MB": 20.28,
   "walls": 131,
-  "wall_length_m": 165.5,
+  "wall_length_m": 166.1,
   "cad_kB": 2.1,
   "labels_pct": {
-   "other": 20.2,
-   "structure": 68.7,
+   "other": 20.1,
+   "structure": 68.8,
    "clutter": 2.1,
    "transient": 9.0
   },
-  "snapped_ends": 187,
-  "cad_cv_s": 5.27,
-  "directions": 47,
-  "perpendicular_pairs": 17,
-  "virtual_lines": 2,
+  "snapped_ends": 174,
+  "cad_cv_s": 4.82,
+  "directions": 42,
+  "perpendicular_pairs": 16,
+  "virtual_lines": 8,
   "gaps": {
    "door": 0,
-   "opening": 1,
-   "occluded": 2,
+   "opening": 2,
+   "occluded": 1,
    "blocked": 0
   }
  },
@@ -54,24 +54,24 @@
   "points": 688894,
   "points_MB": 5.51,
   "walls": 447,
-  "wall_length_m": 760.0,
+  "wall_length_m": 767.2,
   "cad_kB": 7.15,
   "labels_pct": {
-   "other": 13.1,
-   "structure": 70.5,
+   "other": 12.9,
+   "structure": 70.7,
    "clutter": 8.9,
    "transient": 7.6
   },
-  "snapped_ends": 581,
-  "cad_cv_s": 1.16,
-  "directions": 59,
-  "perpendicular_pairs": 30,
-  "virtual_lines": 28,
+  "snapped_ends": 568,
+  "cad_cv_s": 1.15,
+  "directions": 58,
+  "perpendicular_pairs": 29,
+  "virtual_lines": 23,
   "gaps": {
-   "door": 11,
-   "opening": 6,
-   "occluded": 8,
-   "blocked": 0
+   "door": 8,
+   "opening": 3,
+   "occluded": 1,
+   "blocked": 1
   }
  },
  {
@@ -79,24 +79,24 @@
   "points": 2367334,
   "points_MB": 18.94,
   "walls": 399,
-  "wall_length_m": 664.6,
+  "wall_length_m": 663.6,
   "cad_kB": 6.38,
   "labels_pct": {
-   "other": 15.4,
-   "structure": 79.0,
+   "other": 14.9,
+   "structure": 79.5,
    "clutter": 1.1,
    "transient": 4.5
   },
-  "snapped_ends": 528,
-  "cad_cv_s": 3.9,
-  "directions": 55,
-  "perpendicular_pairs": 25,
-  "virtual_lines": 35,
+  "snapped_ends": 516,
+  "cad_cv_s": 3.78,
+  "directions": 56,
+  "perpendicular_pairs": 28,
+  "virtual_lines": 25,
   "gaps": {
    "door": 5,
-   "opening": 9,
-   "occluded": 12,
-   "blocked": 2
+   "opening": 2,
+   "occluded": 8,
+   "blocked": 0
   }
  },
  {
@@ -104,23 +104,23 @@
   "points": 1270210,
   "points_MB": 10.16,
   "walls": 341,
-  "wall_length_m": 702.7,
+  "wall_length_m": 706.7,
   "cad_kB": 5.46,
   "labels_pct": {
-   "other": 20.5,
-   "structure": 69.3,
+   "other": 17.7,
+   "structure": 72.1,
    "clutter": 2.1,
    "transient": 8.1
   },
-  "snapped_ends": 316,
-  "cad_cv_s": 1.88,
-  "directions": 52,
-  "perpendicular_pairs": 24,
-  "virtual_lines": 30,
+  "snapped_ends": 305,
+  "cad_cv_s": 1.85,
+  "directions": 47,
+  "perpendicular_pairs": 22,
+  "virtual_lines": 22,
   "gaps": {
    "door": 9,
-   "opening": 21,
-   "occluded": 13,
+   "opening": 5,
+   "occluded": 7,
    "blocked": 0
   }
  },
@@ -129,24 +129,24 @@
   "points": 3034592,
   "points_MB": 24.28,
   "walls": 1331,
-  "wall_length_m": 3477.4,
+  "wall_length_m": 3482.5,
   "cad_kB": 21.3,
   "labels_pct": {
-   "other": 24.5,
-   "structure": 67.7,
+   "other": 29.5,
+   "structure": 62.7,
    "clutter": 0.5,
    "transient": 7.4
   },
-  "snapped_ends": 998,
-  "cad_cv_s": 6.18,
+  "snapped_ends": 985,
+  "cad_cv_s": 6.24,
   "directions": 59,
   "perpendicular_pairs": 30,
-  "virtual_lines": 110,
+  "virtual_lines": 83,
   "gaps": {
-   "door": 76,
-   "opening": 47,
-   "occluded": 72,
-   "blocked": 14
+   "door": 80,
+   "opening": 24,
+   "occluded": 25,
+   "blocked": 11
   }
  },
  {
@@ -154,24 +154,24 @@
   "points": 1726449,
   "points_MB": 13.81,
   "walls": 384,
-  "wall_length_m": 586.8,
+  "wall_length_m": 584.9,
   "cad_kB": 6.14,
   "labels_pct": {
-   "other": 16.3,
-   "structure": 63.8,
+   "other": 15.8,
+   "structure": 64.3,
    "clutter": 12.3,
    "transient": 7.6
   },
-  "snapped_ends": 544,
-  "cad_cv_s": 2.92,
-  "directions": 54,
-  "perpendicular_pairs": 28,
-  "virtual_lines": 27,
+  "snapped_ends": 512,
+  "cad_cv_s": 2.8,
+  "directions": 48,
+  "perpendicular_pairs": 22,
+  "virtual_lines": 21,
   "gaps": {
-   "door": 7,
-   "opening": 8,
-   "occluded": 7,
-   "blocked": 7
+   "door": 2,
+   "opening": 5,
+   "occluded": 4,
+   "blocked": 8
   }
  }
 ]

@@ -516,6 +516,48 @@ office_ring's other doors are in short office walls that form no virtual line.
 - Real maps have many small direction clusters (40–59), from short and oblique pieces. Constraints act only within
   2°, so they stay safe; a "dominant directions only" mode is an option.
 
+## Q14: corner points left out of wall fits, and Pottmann's d_μ for collinear groups
+
+From the two CAD papers ([papers/innovation.md](papers/innovation.md)). Both are now defaults in `cad_cv`.
+
+- **Corner exclusion** (`--no-corner-excl` turns it off). Points within 10 cm of another, non-parallel wall's line
+  belong to both walls (as at Sørensen et al.'s plane intersections). They are left out of each wall's **fit**
+  (direction, offset), but still count for its **extent**. A first version also took extents from the reduced points:
+  walls stopped short of their corners, wall ends connected less often (corridor 88 → 75 %) and hub's doors became
+  "openings". The quick test caught it.
+- **d_μ** (`--collinear offset` is the old rule). Two walls join a virtual line if their original lines (before the
+  parallel snap) stay within 5 cm RMS over the walls' combined extent. A small angle difference counts more on long
+  walls.
+
+**Quick test, sims** (offset in cm; precision / coverage unchanged unless noted):
+
+| world | true poses: offset (baseline → both) | SLAM poses |
+|---|---|---|
+| rooms | 0.88 → 0.87 | 1.24 → 1.22 |
+| office_ring | 1.22 → 1.28 | 2.19 → 2.21; virtual lines 8 → 6 |
+| hub | 1.02 → 0.97 | **coverage 69.5 → 72.4 %, offset 2.79 → 2.28** |
+| corridor | 1.34 → 1.26 | 1.43 → 1.46 |
+
+Wall-end connectivity and doors are unchanged everywhere (doors: rooms 3/3, hub 4/4, corridor 3/3, office_ring 6/15,
+none false).
+
+**Quick test, real (café, cafe1-1's walls localizing cafe1-2):**
+
+| config | lost | median / p95 | ATE | loop closure |
+|---|---|---|---|---|
+| baseline | 1.2 % | 5.3 / 17.9 cm | 7.8 cm | 98 % |
+| corner exclusion | 0.8 % | 5.0 / 19.0 cm | 7.5 cm | 98 % |
+| **both (default)** | **0.6 %** | **5.0** / 18.6 cm | **7.4 cm** | 98 % |
+
+**Long test (seven real runs, the figures in [cad_vs_points.md](cad_vs_points.md) regenerated).** d_μ is stricter on
+large, slightly warped buildings: fewer far-apart walls are joined, so there are fewer long "openings":
+- aces: virtual lines 30 → 22, openings 21 → 5;
+- intel: 35 → 25, openings 9 → 2;
+- mit-csail: 28 → 22.
+
+The corner test looked at every wall for every point, so mit-killian (1,331 walls) took 34 s. A 1 m spatial index of
+walls brings it back to 6 s, with identical output on mit-killian and one virtual line different on mit-csail.
+
 ## What changes in the plan
 
 - **C1: extraction per submap, then merge.** Q1 shows this, not a better whole-map extractor, is the way to clean the map.

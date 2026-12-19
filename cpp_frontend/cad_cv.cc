@@ -44,6 +44,7 @@
 #include <functional>
 #include <numeric>
 #include <set>
+#include <map>
 #include <climits>
 #include <string>
 #include <vector>
@@ -100,7 +101,8 @@ int main(int argc, char** argv) {
   }
   double RES = 0.05, RMAX = 15, MARGIN = 0.25, ISL_AREA = 2.5;
   bool png = false, THICK = false, ARCS = false, CONSTRAIN = true;
-  double C_ANG = 2.0, C_OFF = 0.05;  // constraint tolerances: degrees (parallel, perpendicular), metres (collinear)
+  double C_ANG = 2.0, C_OFF = 0.05;
+  bool CORNER_EXCL = true, DMU = true;  // corner points left out of wall refits; Pottmann's d_mu for collinear groups  // constraint tolerances: degrees (parallel, perpendicular), metres (collinear)
   double CHUNK = 0;  // > 0: walls extracted per stretch of CHUNK m of path, then associated and merged across stretches
   for (int a = 4; a < argc; ++a) {
     std::string s = argv[a];
@@ -112,6 +114,8 @@ int main(int argc, char** argv) {
     else if (s == "--thick") THICK = true;
     else if (s == "--arcs") ARCS = true;
     else if (s == "--no-constraints") CONSTRAIN = false;
+    else if (s == "--no-corner-excl") CORNER_EXCL = false;
+    else if (s == "--collinear") DMU = std::string(argv[++a]) == "dmu";
     else if (s == "--c-ang") C_ANG = std::atof(argv[++a]);
     else if (s == "--c-off") C_OFF = std::atof(argv[++a]);
     else if (s == "--chunk") CHUNK = std::atof(argv[++a]);
@@ -710,8 +714,42 @@ int main(int argc, char** argv) {
   }
   // ---- final refinement with the point cloud (after merging; before snapping): every wall and arc refitted to the
   // structure-candidate points near it (robust), extents from the points
-  for (Seg& w : walls) {
-    std::vector<cv::Point2f> Q;
+  // a point near another, non-parallel wall's line (within its extent): a corner point, shared by two walls; left out of
+  // each wall's refit so neither is biased by the other (as Sorensen et al. drop points at plane intersections)
+  // a spatial index of the walls (1 m cells; each wall listed in the cells its box, grown by 0.4 m, covers), rebuilt
+  // when the walls have moved: the corner test only looks at walls near the point
+  const double WG = 1.0;
+  const int WX = int(std::ceil(NX * RES / WG)) + 1, WY = int(std::ceil(NY * RES / WG)) + 1;
+  std::vector<std::vector<int>> wgrid;
+  auto buildWallGrid = [&]() {
+    wgrid.assign(size_t(WX) * WY, {});
+    for (size_t j = 0; j < walls.size(); ++j) {
+      const cv::Point2d A = ptOf(walls[j], walls[j].u0), B = ptOf(walls[j], walls[j].u1);
+      const int gx0 = std::max(0, int((std::min(A.x, B.x) - 0.4 - lx) / WG)), gx1 = std::min(WX - 1, int((std::max(A.x, B.x) + 0.4 - lx) / WG));
+      const int gy0 = std::max(0, int((std::min(A.y, B.y) - 0.4 - ly) / WG)), gy1 = std::min(WY - 1, int((std::max(A.y, B.y) + 0.4 - ly) / WG));
+      for (int gy = gy0; gy <= gy1; ++gy)
+        for (int gx = gx0; gx <= gx1; ++gx) wgrid[size_t(gy) * WX + gx].push_back(int(j));
+    }
+  };
+  auto cornerPt = [&](const cv::Point2d& p, size_t self) {
+    if (!CORNER_EXCL) return false;
+    const Seg& S = walls[self];
+    const int gx = std::clamp(int((p.x - lx) / WG), 0, WX - 1), gy = std::clamp(int((p.y - ly) / WG), 0, WY - 1);
+    for (int jj : wgrid[size_t(gy) * WX + gx]) {
+      const size_t j = size_t(jj);
+      if (j == self) continue;
+      const Seg& O = walls[j];
+      if (std::fabs(S.n.dot(O.n)) > std::cos(20 * CV_PI / 180)) continue;
+      if (std::fabs(O.n.dot(p) - O.rho) > 0.10) continue;
+      const double u = dirOf(O).dot(p);
+      if (u > O.u0 - 0.3 && u < O.u1 + 0.3) return true;
+    }
+    return false;
+  };
+  buildWallGrid();
+  for (size_t wi = 0; wi < walls.size(); ++wi) {
+    Seg& w = walls[wi];
+    std::vector<cv::Point2f> Q, Qall;  // Q: the fit (corner points left out); Qall: the extent (every point)
     const cv::Point2d d = dirOf(w), A = ptOf(w, w.u0 - 0.1), B = ptOf(w, w.u1 + 0.1);
     const int x0 = std::max(0, cx(std::min(A.x, B.x)) - 2), x1 = std::min(NX - 1, cx(std::max(A.x, B.x)) + 2);
     const int y0 = std::max(0, cy(std::min(A.y, B.y)) - 2), y1 = std::min(NY - 1, cy(std::max(A.y, B.y)) + 2);
@@ -719,8 +757,10 @@ int main(int argc, char** argv) {
       for (int x = x0; x <= x1; ++x)
         for (int k : grid[size_t(y) * NX + x]) {
           const double u = d.dot(pts[k]);
-          if (u >= w.u0 - 0.1 && u <= w.u1 + 0.1 && std::fabs(w.n.dot(pts[k]) - w.rho) < 0.05)
-            Q.push_back(cv::Point2f(float(pts[k].x), float(pts[k].y)));
+          if (u >= w.u0 - 0.1 && u <= w.u1 + 0.1 && std::fabs(w.n.dot(pts[k]) - w.rho) < 0.05) {
+            Qall.push_back(cv::Point2f(float(pts[k].x), float(pts[k].y)));
+            if (!cornerPt(pts[k], wi)) Q.push_back(Qall.back());
+          }
         }
     if (Q.size() < 10) continue;
     cv::Vec4f fl;
@@ -729,7 +769,8 @@ int main(int argc, char** argv) {
     if (nd.dot(d) < 0) nd = -nd;
     w.n = {nd.y, -nd.x}, w.rho = w.n.dot(cv::Point2d(fl[2], fl[3]));
     std::vector<double> uu, rr;
-    for (auto& q : Q) uu.push_back(nd.dot(cv::Point2d(q))), rr.push_back(w.n.dot(cv::Point2d(q)) - w.rho);
+    for (auto& q : Qall) uu.push_back(nd.dot(cv::Point2d(q)));
+    for (auto& q : Q) rr.push_back(w.n.dot(cv::Point2d(q)) - w.rho);
     std::sort(uu.begin(), uu.end());
     w.u0 = uu[size_t(0.005 * (uu.size() - 1))], w.u1 = uu[size_t(0.995 * (uu.size() - 1))];
     double ss = 0;
@@ -793,7 +834,8 @@ int main(int argc, char** argv) {
   std::vector<VLine> vlines;
   std::vector<double> dir_theta;
   int n_parallel = 0, n_perp = 0;
-  auto wallPoints = [&](const Seg& w, double band) {
+  auto wallPoints = [&](size_t wi, double band) {
+    const Seg& w = walls[wi];
     std::vector<cv::Point2d> Q;
     const cv::Point2d d = dirOf(w), A = ptOf(w, w.u0), B = ptOf(w, w.u1);
     const int x0 = std::max(0, cx(std::min(A.x, B.x)) - 2), x1 = std::min(NX - 1, cx(std::max(A.x, B.x)) + 2);
@@ -802,7 +844,7 @@ int main(int argc, char** argv) {
       for (int x = x0; x <= x1; ++x)
         for (int k : grid[size_t(y) * NX + x]) {
           const double u = d.dot(pts[k]);
-          if (u >= w.u0 && u <= w.u1 && std::fabs(w.n.dot(pts[k]) - w.rho) < band) Q.push_back(pts[k]);
+          if (u >= w.u0 && u <= w.u1 && std::fabs(w.n.dot(pts[k]) - w.rho) < band && !cornerPt(pts[k], wi)) Q.push_back(pts[k]);
         }
     return Q;
   };
@@ -845,8 +887,11 @@ int main(int argc, char** argv) {
       fixedd[a] = 1;
     }
     // 3. each wall onto its cluster's direction; offset refitted to its points (direction fixed)
-    for (Seg& w : walls) {
-      const std::vector<cv::Point2d> Q = wallPoints(w, 0.05);
+    const std::vector<Seg> orig = walls;  // the refined lines before the parallel snap (for d_mu)
+    buildWallGrid();  // the walls moved in the final refinement
+    for (size_t wi = 0; wi < walls.size(); ++wi) {
+      Seg& w = walls[wi];
+      const std::vector<cv::Point2d> Q = wallPoints(wi, 0.05);
       const double t = dir_theta[w.dir_id];
       cv::Point2d d(std::cos(t), std::sin(t));
       if (d.dot(dirOf(w)) < 0) d = -d;
@@ -867,22 +912,57 @@ int main(int argc, char** argv) {
       const cv::Point2d nk(std::sin(dir_theta[k]), -std::cos(dir_theta[k]));
       auto off = [&](int i) { return walls[i].n.dot(nk) > 0 ? walls[i].rho : -walls[i].rho; };
       std::sort(ids.begin(), ids.end(), [&](int a, int b) { return off(a) < off(b); });
-      for (size_t s0 = 0; s0 < ids.size();) {
-        size_t e = s0 + 1;
-        while (e < ids.size() && off(ids[e]) - off(ids[e - 1]) <= C_OFF) ++e;
-        if (e - s0 >= 2) {
+      std::vector<std::vector<int>> groups;
+      if (!DMU) {  // offsets within C_OFF, single linkage on the sorted offsets
+        for (size_t s0 = 0; s0 < ids.size();) {
+          size_t e = s0 + 1;
+          while (e < ids.size() && off(ids[e]) - off(ids[e - 1]) <= C_OFF) ++e;
+          groups.push_back(std::vector<int>(ids.begin() + s0, ids.begin() + e));
+          s0 = e;
+        }
+      } else {
+        // Pottmann's d_mu: the RMS distance between the two ORIGINAL lines over the walls' combined extent (an angle
+        // difference counts more on long walls), within C_OFF; single linkage
+        std::vector<int> pr(ids.size());
+        std::iota(pr.begin(), pr.end(), 0);
+        std::function<int(int)> fr = [&](int i) { return pr[i] == i ? i : pr[i] = fr(pr[i]); };
+        const cv::Point2d dk0(-nk.y, nk.x);
+        for (size_t i = 0; i < ids.size(); ++i)
+          for (size_t j = i + 1; j < ids.size(); ++j) {
+            if (std::fabs(off(ids[j]) - off(ids[i])) > 3 * C_OFF) continue;  // cheap reject (snapped offsets)
+            const Seg &A = orig[ids[i]], &B = orig[ids[j]];
+            double lo_ = 1e18, hi_ = -1e18;
+            for (const Seg* S : {&A, &B})
+              for (double u : {S->u0, S->u1}) { const double v = dk0.dot(S->n * S->rho + cv::Point2d(-S->n.y, S->n.x) * u); lo_ = std::min(lo_, v), hi_ = std::max(hi_, v); }
+            double ss = 0;
+            const int NS = 21;
+            for (int q = 0; q < NS; ++q) {  // distance of B's line to A's line, sampled along the combined extent
+              const double v = lo_ + (hi_ - lo_) * q / (NS - 1);
+              const cv::Point2d pa = nk * (A.n.dot(nk) > 0 ? A.rho : -A.rho) + dk0 * v;  // a point near A's line
+              const double da = A.n.dot(pa) - A.rho;  // ~0 (A's line through pa, small-angle)
+              const double db = B.n.dot(pa - A.n * da) - B.rho;
+              ss += db * db;
+            }
+            if (std::sqrt(ss / NS) <= C_OFF) pr[fr(int(i))] = fr(int(j));
+          }
+        std::map<int, std::vector<int>> gm;
+        for (size_t i = 0; i < ids.size(); ++i) gm[fr(int(i))].push_back(ids[i]);
+        for (auto& kv : gm) groups.push_back(kv.second);
+      }
+      for (const auto& grp : groups) {
+        if (grp.size() >= 2) {
           double num = 0, den = 0;
-          for (size_t m = s0; m < e; ++m) { const double wgt = std::max(1, walls[ids[m]].support); num += wgt * off(ids[m]), den += wgt; }
+          for (int g : grp) { const double wgt = std::max(1, walls[g].support); num += wgt * off(g), den += wgt; }
           const double rho_k = num / den;
           VLine vl;
           vl.theta = dir_theta[k], vl.rho = rho_k;
-          for (size_t m = s0; m < e; ++m) {
-            Seg& w = walls[ids[m]];
+          for (int g : grp) {
+            Seg& w = walls[g];
             const double sgn = w.n.dot(nk) > 0 ? 1.0 : -1.0;
             const cv::Point2d d = dirOf(w), A = ptOf(w, w.u0), B = ptOf(w, w.u1);
             w.rho = sgn * rho_k;
             w.u0 = std::min(d.dot(A), d.dot(B)), w.u1 = std::max(d.dot(A), d.dot(B));
-            w.vline = int(vlines.size()), vl.walls.push_back(ids[m]);
+            w.vline = int(vlines.size()), vl.walls.push_back(g);
           }
           // gaps along the virtual line, in the line's own coordinate
           const cv::Point2d dk(-nk.y, nk.x);
@@ -911,7 +991,6 @@ int main(int argc, char** argv) {
           }
           vlines.push_back(vl);
         }
-        s0 = e;
       }
     }
   }
