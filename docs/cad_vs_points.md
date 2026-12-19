@@ -9,6 +9,18 @@ Reproduce:
 python scripts/cad_vs_points.py docs/figures/cad_vs_points name=<scans.bin>:<trajectory.tum> ...
 ```
 
+**Summary** (`scripts/cad_vs_points_summary.py`). Storage on the seven runs, and localization on OpenLORIS (cafe1-1's
+map localizing cafe1-2) with the same protocol for both maps:
+
+![summary](figures/cad_vs_points/summary.png)
+
+The CAD map is 770–9,700 times smaller, and localizes better on four of the six measures: loop closure 98 against 90 %,
+tracking median 5.0 against 6.1 cm, p95 18.6 against 25.3 cm, ATE 7.4 against 9.4 cm. Relocalization is equal (82 %).
+It loses 0.6 % of scans against none for the points.
+
+The viewer's **CAD** tab builds the same map for the shown run and draws it in 3-D: walls, doors and gaps, points by
+label. It has the same options, the same statistics, and DXF / SVG / JSON downloads.
+
 Each figure has three panels:
 1. the point map (every scan point at the SLAM poses);
 2. the CAD map alone;
