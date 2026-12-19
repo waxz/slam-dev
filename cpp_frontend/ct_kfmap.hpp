@@ -131,6 +131,10 @@ struct KfParams {
   int solver = 0;
 #endif
   bool async = false;  // loop search + optimisation on a worker thread (non-deterministic timing; off = reproducible)
+  // --async-delay D (>= 0): deterministic async. A job is launched on the fixed keyframe schedule (every lc_every) and
+  // applied exactly D keyframes later; the tracker waits for it there if the worker is not done. One job at a time,
+  // nothing dropped: the result depends on D only, not on timing. -1: free running (apply when done, launch when free).
+  int async_delay = -1;
   bool omp = true;     // OpenMP in the correlative loop search
   int map_opt = 0;         // >0: map optimisation passes after the run (multi-view alignment against all keyframes)
   double map_opt_info = 0.1;  // scale of the GICP information of the unary map observations
@@ -546,6 +550,7 @@ class KeyframeMap {
     J.starts.assign(starts_.begin(), starts_.begin() + nsub + 1);  // the closed submaps and where the open one starts
     for (int q = 0; q < nsub; ++q) J.G.push_back(&fs_[q]), J.box.push_back(fs_box_[q]);
     fs_job_ = std::async(std::launch::async, [this, J = std::move(J)]() { return fs_judge(J); });
+    fs_job_kf_ = kf_.size();
   }
 
   void fs_apply(FsOut o, int closed) {
@@ -1074,41 +1079,37 @@ class KeyframeMap {
     if (cur != origin_of(sm)) add_graph_edge(origin_of(sm), cur);
     if (sm > 0) add_graph_edge(origin_of(sm - 1), cur);
     if (sm == 0 && cur == 0) return;
-    if (kp_.async) {  // loop search and optimisation on a worker thread; results applied at a later keyframe
+    // the back end: one step function (step()) for every mode. A step is due at keyframe cur when the loop search
+    // is scheduled (cur % lc_every == 0) or an optimisation is pending and opt_every keyframes have passed. It runs on
+    // a snapshot and apply() writes its result back:
+    //   synchronous        the step runs here and is applied at once;
+    //   --async-delay D    the step runs on the worker and is applied exactly D keyframes later (the tracker waits
+    //                      there if it is not done): the result depends on D only, and D = 0 is the synchronous run;
+    //   --async (free)     applied when the worker happens to finish, launched when it is free (timing-dependent).
+    if (kp_.async && kp_.async_delay < 0) {
       if (job_.valid() && job_.wait_for(std::chrono::seconds(0)) == std::future_status::ready) apply(job_.get());
       // when the worker is free, it searches every keyframe that came due since the last launch (batch): searches
       // are delayed while it is busy, never dropped
       if (!job_.valid() && cur - last_launch_ >= kp_.lc_every) launch(cur);
       return;
     }
-    if (cur % kp_.lc_every == 0) {
+    if (job_.valid() && cur >= job_cur_ + kp_.async_delay) apply(job_.get());  // --async-delay: waits if not done
+    if (job_.valid()) return;  // one step at a time: a step due meanwhile runs once this one is applied
+    std::vector<int> due;
+    for (int k = last_launch_ + 1; k <= cur; ++k)
+      if (k % kp_.lc_every == 0) due.push_back(k);
+    if (due.empty() && !(pending_ && cur - last_opt_ >= kp_.opt_every)) return;
+    last_launch_ = cur;
+    job_cur_ = cur;
+    if (kp_.async) {
+      job_ = std::async(std::launch::async, [this, sn = std::make_shared<Snap>(snapshot()),
+                                             edges = std::make_shared<std::vector<GEdge>>(gedges_), p = pending_,
+                                             l = last_opt_, cur, due]() { return step(*sn, *edges, p, l, cur, due); });
+      if (kp_.async_delay == 0) apply(job_.get());
+    } else {
       Snap sn = snapshot();
-      std::vector<GEdge> found;
-      search_loops(sn, cur, found, st_, tmp_);
-      if (!found.empty()) gedges_.insert(gedges_.end(), found.begin(), found.end()), pending_ = true;
-      if (adaptive()) {
-        for (const GEdge& e : found) loop_pairs_.push_back({e.a, e.b});
-        // a confirmed big loop: its correction spread along the chain first (gauss-newton from far away converges to
-        // the wrong place, and conjugate gradients cannot carry tens of metres along thousands of keyframes), then
-        // the graph optimised at once
-        bool big = false;
-        for (const GEdge& e : found)
-          if (e.trusted) spread(e), big = true;
-        if (big) {
-          Snap s2 = snapshot();
-          optimise(3 * kp_.gn_iters, s2.P, gedges_, st_);
-          for (size_t k = 0; k < s2.P.size(); ++k) kf_[k].pose = s2.P[k];
-          pending_ = false;
-          last_opt_ = cur;
-        }
-      }
-    }
-    if (pending_ && cur - last_opt_ >= kp_.opt_every) {
-      Snap sn = snapshot();
-      optimise(kp_.gn_iters, sn.P, gedges_, st_);
-      for (size_t k = 0; k < sn.P.size(); ++k) kf_[k].pose = sn.P[k];
-      pending_ = false;
-      last_opt_ = cur;
+      std::vector<GEdge> edges = gedges_;
+      apply(step(sn, edges, pending_, last_opt_, cur, due));
     }
   }
 
@@ -1158,53 +1159,67 @@ class KeyframeMap {
     std::vector<std::pair<int, int>> pairs;  // accepted loops (adaptive search)
     std::string events;                      // loop events, written when applied
     KfStats st;
+    bool pending = false;  // the step's back-end state after it: an optimisation still pending, the last one's keyframe
+    int last_opt = 0;
   };
   std::future<JobOut> job_;
+  int job_cur_ = -1;     // the keyframe the running job was launched at (--async-delay)
+  size_t fs_job_kf_ = 0;  // kf_.size() when the free-space job was launched (--async-delay)
 
   int last_launch_ = 0;
 
+  // --async (free running): the keyframes that came due since the last launch (the newest lc_async_batch when
+  // behind: the place the robot is now matters; older ones would land late), searched on the worker
   void launch(int cur, bool all = false) {
     std::vector<int> due;
     for (int k = last_launch_ + kp_.lc_every; k <= cur; k += kp_.lc_every) due.push_back(k);
     if (due.empty() || due.back() != cur) due.push_back(cur);
-    // behind: only the newest lc_async_batch (the place the robot is now matters; older ones would land late)
     if (!all && kp_.lc_async_batch > 0 && (int)due.size() > kp_.lc_async_batch) {
       st_.async_skipped += (int)due.size() - kp_.lc_async_batch;
       due.erase(due.begin(), due.end() - kp_.lc_async_batch);
     }
     last_launch_ = cur;
-    auto sn = std::make_shared<Snap>(snapshot());
-    auto edges = std::make_shared<std::vector<GEdge>>(gedges_);
-    const bool pend = pending_;
-    const int last = last_opt_;
-    job_ = std::async(std::launch::async, [this, sn, edges, pend, last, cur, due]() {
-      JobOut o;
-      o.cur = cur;
-      kf_ev_buf = &o.events;
-      o.before = sn->P;
-      for (int k : due) {
-        std::vector<GEdge> f;
-        search_loops(*sn, k, f, o.st, wtmp_);
-        edges->insert(edges->end(), f.begin(), f.end());
-        o.found.insert(o.found.end(), f.begin(), f.end());
-        if (!adaptive()) continue;
-        // as the synchronous adaptive search: accepted loops shorten the uncertainty paths of later searches; a
-        // confirmed big loop spreads its correction along the chain and the graph is optimised at once
-        bool big = false;
-        for (const GEdge& e : f) {
-          sn->loops.push_back({e.a, e.b}), o.pairs.push_back({e.a, e.b});
-          if (e.trusted) spread_on(sn->P, *sn, e), big = true;
-        }
-        if (big) optimise(3 * kp_.gn_iters, sn->P, *edges, o.st), o.optimised = true;
+    job_cur_ = cur;
+    job_ = std::async(std::launch::async, [this, sn = std::make_shared<Snap>(snapshot()),
+                                           edges = std::make_shared<std::vector<GEdge>>(gedges_), p = pending_,
+                                           l = last_opt_, cur, due]() { return step(*sn, *edges, p, l, cur, due); });
+  }
+
+  // One back-end step on a snapshot (poses sn.P, loop edges): the loop search at each due keyframe (accepted loops
+  // shorten the uncertainty paths of later searches; a confirmed big loop spreads its correction along the chain and
+  // the graph is optimised at once), then the optimisation when one is pending and opt_every keyframes have passed.
+  // Reads only the snapshot (and the keyframe records, which do not change), so it may run on the worker.
+  JobOut step(Snap& sn, std::vector<GEdge>& edges, bool pending, int last_opt, int cur, const std::vector<int>& due) {
+    JobOut o;
+    o.cur = cur;
+    std::string* prev_buf = kf_ev_buf;
+    kf_ev_buf = &o.events;
+    o.before = sn.P;
+    for (int k : due) {
+      std::vector<GEdge> f;
+      search_loops(sn, k, f, o.st, wtmp_);
+      edges.insert(edges.end(), f.begin(), f.end());
+      o.found.insert(o.found.end(), f.begin(), f.end());
+      if (!f.empty()) pending = true;
+      if (!adaptive()) continue;
+      bool big = false;
+      for (const GEdge& e : f) {
+        sn.loops.push_back({e.a, e.b}), o.pairs.push_back({e.a, e.b});
+        if (e.trusted) spread_on(sn.P, sn, e), big = true;
       }
-      if ((pend || !o.found.empty()) && cur - last >= kp_.opt_every) {
-        optimise(kp_.gn_iters, sn->P, *edges, o.st);
-        o.optimised = true;
+      if (big) {
+        optimise(3 * kp_.gn_iters, sn.P, edges, o.st);
+        o.optimised = true, pending = false, last_opt = k;
       }
-      if (o.optimised) o.after = std::move(sn->P);
-      kf_ev_buf = nullptr;
-      return o;
-    });
+    }
+    if (pending && cur - last_opt >= kp_.opt_every) {
+      optimise(kp_.gn_iters, sn.P, edges, o.st);
+      o.optimised = true, pending = false, last_opt = cur;
+    }
+    o.pending = pending, o.last_opt = last_opt;
+    if (o.optimised) o.after = std::move(sn.P);
+    kf_ev_buf = prev_buf;
+    return o;
   }
 
   // apply a finished job: optimised poses for the keyframes it saw, the newest of them's correction for the ones
@@ -1213,13 +1228,11 @@ class KeyframeMap {
     gedges_.insert(gedges_.end(), o.found.begin(), o.found.end());
     loop_pairs_.insert(loop_pairs_.end(), o.pairs.begin(), o.pairs.end());
     if (ev_ && !o.events.empty()) std::fputs(o.events.c_str(), ev_);
-    pending_ = pending_ || !o.found.empty();
+    pending_ = o.pending, last_opt_ = o.last_opt;  // the step's state (no other step ran meanwhile: one at a time)
     if (o.optimised) {
       const size_t n = o.after.size();
       const Pose tc = comp(o.after[n - 1], inv(o.before[n - 1]));
       for (size_t k = 0; k < kf_.size(); ++k) kf_[k].pose = k < n ? o.after[k] : comp(tc, kf_[k].pose);
-      pending_ = false;
-      last_opt_ = o.cur;
     }
     st_.loop_checks += o.st.loop_checks, st_.loop_cands += o.st.loop_cands, st_.loops += o.st.loops;
     st_.rej_score += o.st.rej_score, st_.rej_ambiguous += o.st.rej_ambiguous, st_.rej_degenerate += o.st.rej_degenerate;
@@ -1239,7 +1252,7 @@ class KeyframeMap {
     st_.max_win_t = std::max(st_.max_win_t, o.st.max_win_t), st_.max_win_r = std::max(st_.max_win_r, o.st.max_win_r);
     st_.max_big_t = std::max(st_.max_big_t, o.st.max_big_t), st_.max_big_r = std::max(st_.max_big_r, o.st.max_big_r);
     st_.max_opt_correction = std::max(st_.max_opt_correction, o.st.max_opt_correction);
-    st_.async_applied++;
+    st_.async_applied += kp_.async;
   }
 
   bool adaptive() const { return kp_.lc_adapt || kp_.lc_overlap || kp_.lc_places || kp_.lc_sc || !kp_.lc_radius_src; }
@@ -2061,7 +2074,7 @@ class KeyframeMap {
       degen = true;
     }
     // GICP refinement against the submap's voxel statistics
-    scratch.clear();
+    scratch.reset();  // not clear(): the result must not depend on the scratch map's history
     for (size_t i = 0; i < MX.size(); ++i) scratch.add(MX[i], MY[i]);
     Pose T{best.x, best.y, best.t};
     double kappa = 0.05, tratio = 0, inl = 0;
@@ -2183,9 +2196,20 @@ class KeyframeMap {
  public:
   void finish() {
     if (job_.valid()) apply(job_.get());
-    if (kp_.async && kp_.graph && !kf_.empty() && (int)kf_.size() - 1 - last_launch_ >= kp_.lc_every) {
-      launch((int)kf_.size() - 1, true);  // the keyframes that came due while the last job ran: searched before the end
-      apply(job_.get());
+    if (kp_.async && kp_.async_delay < 0) {
+      if (kp_.graph && !kf_.empty() && (int)kf_.size() - 1 - last_launch_ >= kp_.lc_every) {
+        launch((int)kf_.size() - 1, true);  // the keyframes that came due while the last job ran: searched before the end
+        apply(job_.get());
+      }
+    } else if (kp_.graph && !kf_.empty()) {  // synchronous / --async-delay: the scheduled searches not yet run
+      std::vector<int> due;
+      for (int k = last_launch_ + 1; k < (int)kf_.size(); ++k)
+        if (k % kp_.lc_every == 0) due.push_back(k);
+      if (!due.empty()) {
+        Snap sn = snapshot();
+        std::vector<GEdge> edges = gedges_;
+        apply(step(sn, edges, pending_, last_opt_, (int)kf_.size() - 1, due));
+      }
     }
     if (kp_.graph && std::any_of(gedges_.begin(), gedges_.end(), [](const GEdge& e) { return e.loop; })) {
       Snap sn = snapshot();
@@ -2725,8 +2749,9 @@ class KeyframeMap {
   void viewer_tick() {
     const int closed = (int)starts_.size() - 1;  // submaps before the open one
     if (kp_.free_space && kp_.async) {  // the cross judgement on the worker: queued here, applied when done
-      if (fs_job_.valid() && fs_job_.wait_for(std::chrono::seconds(0)) == std::future_status::ready)
-        fs_apply(fs_job_.get(), closed);
+      if (fs_job_.valid() && (kp_.async_delay >= 0 ? kf_.size() >= fs_job_kf_ + (size_t)kp_.async_delay
+                                                   : fs_job_.wait_for(std::chrono::seconds(0)) == std::future_status::ready))
+        fs_apply(fs_job_.get(), closed);  // --async-delay: at a fixed keyframe (waits if not done)
       if (ev_closed_ < closed) {
         for (int sm = ev_closed_; sm < closed; ++sm) fs_queue_.insert(sm);
         for (int sm = 0; sm < ev_closed_; ++sm)

@@ -37,6 +37,9 @@ struct MatchReq {
   int mode;     // ct: 0 point-to-line, 1 GICP
   double dts;   // interval length (s)
   bool weak_odom;
+  // the odometry increment's information (3x3, row-major; body frame at b: along, sideways, heading), or null: the
+  // diagonal noise model. Only the ct matchers use it; the others keep their own odometry prior.
+  const double* odom_info = nullptr;
 };
 
 class IScanMatcher {
@@ -54,7 +57,7 @@ class CtMatcher : public IScanMatcher {
   const char* name() const override { return force_ < 0 ? "ct" : force_ == 0 ? "ct-p2l" : "ct-gicp"; }
   RegOut match(const MatchReq& q, std::vector<double>& absr) override {
     return register_scan(*q.map, q.r, *q.ang, *q.frac, q.N, *q.P, q.anchor, q.du, q.b, q.e, absr,
-                         force_ < 0 ? q.mode : force_, q.dts, q.weak_odom);
+                         force_ < 0 ? q.mode : force_, q.dts, q.weak_odom, q.odom_info);
   }
 
  private:

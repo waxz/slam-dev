@@ -13,6 +13,11 @@ find_package(Threads REQUIRED)
 add_executable(ct_frontend ct_frontend.cpp)
 target_link_libraries(ct_frontend PRIVATE OpenMP::OpenMP_CXX Threads::Threads)
 target_compile_options(ct_frontend PRIVATE -Wall -Wextra)
+# No floating-point contraction (a*b + c fused into one FMA): GCC fuses by default (-ffp-contract=fast), and how it
+# fuses depends on inlining, so the same arithmetic in two functions (spread / spread_on) gave last-bit differences
+# that SLAM amplified (aces: 94 vs 93 optimisations, poses 2.7 cm apart). Off, results depend on the arithmetic only:
+# the synchronous and the --async-delay back ends, and refactors of them, are byte-comparable
+target_compile_options(ct_frontend PRIVATE -ffp-contract=off)
 # Build where Ceres is installed, e.g. in the Cartographer conda env,
 #   micromamba run -n carto cmake -S . -B build_ceres -DWITH_CERES=ON && cmake --build build_ceres --target ct_frontend
 # Ceres: the default pose-graph solver (--solver ceres) and the ceres-p2l matcher. On when Ceres is found

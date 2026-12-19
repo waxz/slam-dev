@@ -20,6 +20,37 @@ from pathlib import Path
 import numpy as np
 
 
+def read_odom_stream(path, laser_offset=(0.0, 0.0)):
+    """The ODOM messages (stamp, robot pose) as the laser's pose: (m,) stamps sorted, (m, 3) poses. Empty if none."""
+    O = []
+    with open(path, errors="replace") as f:
+        for line in f:
+            if line.startswith("ODOM "):
+                p = line.split()
+                O.append((float(p[-3]), float(p[1]), float(p[2]), float(p[3])))
+    if not O:
+        return np.zeros(0), np.zeros((0, 3))
+    O = np.array(O)
+    O = O[np.argsort(O[:, 0], kind="stable")]
+    c, s = np.cos(O[:, 3]), np.sin(O[:, 3])
+    P = np.c_[O[:, 1] + c * laser_offset[0] - s * laser_offset[1], O[:, 2] + s * laser_offset[0] + c * laser_offset[1], O[:, 3]]
+    return O[:, 0], P
+
+
+def laser_offset(path):
+    """The laser's position in the robot frame: FLASER's laser pose vs its odometry pose (median)."""
+    d = []
+    with open(path, errors="replace") as f:
+        for line in f:
+            if line.startswith("FLASER"):
+                p = line.split()
+                n = int(p[1])
+                x, y, th, ox, oy, oth = (float(v) for v in p[2 + n : 8 + n])
+                c, s = np.cos(oth), np.sin(oth)
+                d.append((c * (x - ox) + s * (y - oy), -s * (x - ox) + c * (y - oy)))
+    return np.median(np.array(d), 0) if d else np.zeros(2)
+
+
 def read_clf(path, rmax):
     t, scans, odo = [], [], []
     n0 = None
@@ -60,12 +91,16 @@ def main():
     out.mkdir(parents=True, exist_ok=True)
     odo[:, 2] = np.unwrap(odo[:, 2])
     dt = float(np.median(np.diff(t)))
+    # the odometry stream with its own stamps (ODOM lines): the front end interpolates it at run time; odom /
+    # odom_imu stay the scan-embedded odometry (the last ODOM before the scan: up to the odometry period stale)
+    os_t, os_p = read_odom_stream(a.clf, laser_offset(a.clf))
+    extra = {"odom_stream_t": os_t, "odom_stream": os_p} if len(os_t) >= 2 else {}
     np.savez_compressed(out / "data.npz", t=t, scans=scans, angles=ang, beam_time=np.zeros(n), scan_period=dt,
-                        skew=False, odom=odo, odom_imu=odo, base_T_laser=np.zeros(3), profile="freiburg")
+                        skew=False, odom=odo, odom_imu=odo, base_T_laser=np.zeros(3), profile="freiburg", **extra)
     meta = {"log": str(a.clf), "scans": len(t), "beams": int(n), "angle_inc_deg": float(np.degrees(inc)),
             "duration_s": float(t[-1] - t[0]), "scan_dt_median_s": dt, "valid_beam_frac": float(np.isfinite(scans).mean()),
             "range_p50_m": float(np.median(scans[np.isfinite(scans)])),
-            "odom_path_m": float(np.hypot(*np.diff(odo[:, :2], axis=0).T).sum())}
+            "odom_path_m": float(np.hypot(*np.diff(odo[:, :2], axis=0).T).sum()), "odom_stream_msgs": int(len(os_t))}
     (out / "meta.json").write_text(json.dumps(meta, indent=1))
     print(json.dumps(meta))
 

@@ -7,6 +7,7 @@
 | [datasets.md](datasets.md) | the data in use and for future tests: Freiburg, OpenLORIS, the simulator, Cartographer's public bags (evaluated, first picks) |
 | [openloris.md](openloris.md) | OpenLORIS-Scene: download, conversion (`scripts/openloris_reader.py`), the ground truth's frame, results |
 | [options.md](options.md) | every `ct_frontend` option, with its measured effect |
+| [odometry_sync_and_threads.md](odometry_sync_and_threads.md) | **real-time odometry and a deterministic back end**: the stamped odometry stream (interpolation at run time, covariance, late correction, online time offset); one back-end step for sync and async (`--async-delay`); lessons learned |
 | [findings-2026-12.md](findings-2026-12.md) | what was investigated and measured in December 2026 (front end, loop closure, free space, real time) |
 | [gpu_loop_search.md](gpu_loop_search.md) | GPU exhaustive loop search over an exported run; the office_ring / hub failures are corridor degeneracy in the front end (measured) |
 | [gpu_batch_refine.md](gpu_batch_refine.md) | evaluation: GPU batch re-matching of an exported map and trajectory (measured: does not help; what would) |

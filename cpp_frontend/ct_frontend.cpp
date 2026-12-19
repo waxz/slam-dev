@@ -128,6 +128,36 @@ struct Params {
   // 1: a frozen translation counts as a stall even while the heading updates (mit-csail); 0: only a fully frozen
   // reading (a robot turning in place reports exactly no translation; --odom-seed judges the catch-up instead)
   int odom_stall_xy = 0;
+  // Odometry stream (the input's optional ODS1 block: every odometry message with its own stamp). When present, the
+  // per-scan odometry is not taken from the log but built causally, as a live system would: for the sweep from t_i to
+  // t_{i+1}, only messages stamped up to t_{i+1} + tau + odom_wait have arrived; the poses at t_i + tau and
+  // t_{i+1} + tau are interpolated between the messages that bracket them, or extrapolated past the newest one.
+  // Every increment carries a full 3x3 covariance (body frame: along, sideways, heading), the sum of
+  //   motion         the odometry noise model (sig_lon / sig_lat / sig_rot), or the messages' own covariance;
+  //   timing         sigma_tau^2 (v_a v_a^T + v_b v_b^T): the stamp uncertainty times the velocity at both ends;
+  //   bracketing     (a G^2 / 24)^2 per end (G: the interval between the bracketing messages): interpolation error
+  //                  of a motion with acceleration up to a (taken as 3 sigma): small at the stream's own rate, large
+  //                  across a gap in the log;
+  //   extrapolation  (a h^2 / 6)^2 per end (h: time past the newest message);
+  // and the scan registration weighs the odometry by its inverse: no data is dropped, a doubtful increment is wide.
+  // tau, the odometry-to-scan time offset, starts at odom_offset and is estimated online (odom_sync): the shift for
+  // which the odometry's heading increments best match the registered ones over the recent window.
+  bool odom_stream = true;      // use the ODS1 block when the input has one (--no-odom-stream: the per-scan odometry)
+  double odom_wait = 0.0;       // s: how long a scan may wait for the odometry message after it
+  double odom_offset = 0.0;     // s: initial odometry-to-scan time offset (odometry stamp = scan stamp + tau)
+  bool odom_sync = true;        // estimate tau online
+  double odom_sig_time = 0.02;  // s: stamp uncertainty after synchronisation
+  double odom_acc_lin = 1.0, odom_acc_rot = 2.0;  // m/s^2, rad/s^2: acceleration bounds (bracketing, extrapolation)
+  // s: the extrapolated MEAN goes at most this far past the newest message (the velocity is not trusted for longer;
+  // the covariance still grows with the whole horizon). A late message corrects the prediction when it arrives: the
+  // next sweep re-reads its start pose with the newer messages and moves the prediction (and its continuity anchor)
+  // by the difference from what was predicted
+  double odom_extrap_max = 0.5;
+  // the stream's stamps are checked at load: a pair of consecutive messages whose implied speed exceeds odom_vmax
+  // (m/s) or turn rate odom_wmax (rad/s) (1 cm / 0.01 rad slack) has stamps that cannot be when the poses were taken.
+  // Above odom_bad_max of such pairs (intel: 59 %, stamped on arrival in bursts; aces, fr079, mit-killian: 0 %) the
+  // stream is rejected and the per-scan odometry used (reported as odom_stream_rejected)
+  double odom_vmax = 2.0, odom_wmax = 4.0, odom_bad_max = 0.05;
   // --segments a:b,c:d: only these scan ranges (inclusive) are processed, the rest skipped. Each later segment starts
   // from the pose dead-reckoned by odometry across the gap, or (--seg-init file.tum) the pose that trajectory has at
   // the segment's first scan; the pose graph gets a weak link across the gap (a short test of one place, e.g. the
@@ -207,6 +237,7 @@ struct Params {
   int map_opt = 0;
   double map_opt_info = 0.1;
   bool async = false, omp = true;
+  int async_delay = -1;  // --async-delay D: deterministic async (see KfParams::async_delay)
   bool kf_graph = false;  // submaps as pose-graph nodes with loop closure (global regret)
   bool loop = false;         // back end: keyframes, loop closure, pose graph (ct_backend.hpp)
   int median = 1;          // beam-median gate: 1 drop spikes, 2 also replace by the median
@@ -306,6 +337,10 @@ class VoxelMap {
 
   void new_scan() { cache_.clear(); }
   void clear() { m_.clear(); cache_.clear(); }
+  // clear() keeps the hash tables' bucket counts, so the iteration order afterwards (and the order of floating-point
+  // sums over voxels) depends on what the map held before. reset() releases them: a scratch map then gives the same
+  // result whatever ran on it earlier (the loop search uses it: synchronous and worker runs agree)
+  void reset() { std::unordered_map<int64_t, Vox>().swap(m_); std::unordered_map<int64_t, Line>().swap(cache_); }
   void set_noise(double s2) { noise2_ = s2; }
   size_t lines_built = 0;
 
@@ -368,6 +403,9 @@ struct Data {
   double dt = 0;
   std::vector<double> t, ang, beam_time, odom;
   std::vector<float> scans;
+  // optional ODS1 block: the odometry stream (laser pose in the odometry frame at each message's own stamp) and,
+  // if given, each message's covariance of the motion since the previous message (body frame, xx xy xt yy yt tt)
+  std::vector<double> os_t, os_p, os_cov;
 };
 
 bool load(const char* path, Data& d) {
@@ -384,10 +422,117 @@ bool load(const char* path, Data& d) {
   ok = ok && std::fread(d.beam_time.data(), 8, d.N, f) == static_cast<size_t>(d.N);
   ok = ok && std::fread(d.scans.data(), 4, d.scans.size(), f) == d.scans.size();
   ok = ok && std::fread(d.odom.data(), 8, d.odom.size(), f) == d.odom.size();
-  char extra;
-  ok = ok && std::fread(&extra, 1, 1, f) == 0;  // nothing may follow (the old format carried a start pose)
+  char magic[4];
+  const size_t got = ok ? std::fread(magic, 1, 4, f) : 0;
+  if (ok && got == 4 && std::memcmp(magic, "ODS1", 4) == 0) {
+    int32_t h2[2];
+    ok = std::fread(h2, 4, 2, f) == 2 && h2[0] >= 0;
+    if (ok) {
+      const size_t m = static_cast<size_t>(h2[0]);
+      d.os_t.resize(m), d.os_p.resize(3 * m);
+      ok = std::fread(d.os_t.data(), 8, m, f) == m && std::fread(d.os_p.data(), 8, 3 * m, f) == 3 * m;
+      if (ok && h2[1]) d.os_cov.resize(6 * m), ok = std::fread(d.os_cov.data(), 8, 6 * m, f) == 6 * m;
+    }
+    char extra;
+    ok = ok && std::fread(&extra, 1, 1, f) == 0;
+  } else {
+    ok = ok && got == 0;  // nothing else may follow (the old format carried a start pose)
+  }
   std::fclose(f);
   return ok;
+}
+
+// The odometry stream (ODS1), queried causally: what a live system knows at a given time.
+struct OdomStream {
+  std::vector<double> t, x, y, th;  // th unwrapped
+  std::vector<double> cov;           // per message, motion since the previous one (xx xy xt yy yt tt), may be empty
+  bool empty() const { return t.size() < 2; }
+  void set(const Data& d) {
+    const size_t m = d.os_t.size();
+    t = d.os_t, x.resize(m), y.resize(m), th.resize(m), cov = d.os_cov;
+    for (size_t k = 0; k < m; ++k) {
+      x[k] = d.os_p[3 * k], y[k] = d.os_p[3 * k + 1], th[k] = d.os_p[3 * k + 2];
+      if (k) th[k] = th[k - 1] + wrap(th[k] - th[k - 1]);
+    }
+  }
+  struct Q {
+    Pose p;               // pose at tq
+    double vx, vy, w;     // velocity there (world frame, rad/s)
+    double G = 0, h = 0;  // the bracketing interval; time past the newest message (extrapolated)
+    size_t k0 = 0, k1 = 0;  // messages used (bracket)
+  };
+  // the pose at tq from the messages stamped <= t_avail
+  Q at(double tq, double t_avail, double extrap_max = 1e9) const {
+    Q q;
+    size_t hi = std::upper_bound(t.begin(), t.end(), t_avail) - t.begin();  // messages [0, hi) have arrived
+    hi = std::max<size_t>(hi, 2);
+    size_t k = std::upper_bound(t.begin(), t.begin() + hi, tq) - t.begin();
+    size_t a, b;
+    if (k == 0) a = 0, b = 1;
+    else if (k >= hi) a = hi - 2, b = hi - 1;
+    else a = k - 1, b = k;
+    const double G = std::max(t[b] - t[a], 1e-6);
+    q.vx = (x[b] - x[a]) / G, q.vy = (y[b] - y[a]) / G, q.w = (th[b] - th[a]) / G;
+    q.G = G, q.k0 = a, q.k1 = b;
+    // interpolation inside the bracket; outside it, constant velocity from the nearest pair
+    const size_t r = (k >= hi) ? b : a;
+    double s = tq - t[r];
+    if (k >= hi) s = std::min(s, extrap_max);  // the mean: not past extrap_max beyond the newest message
+    if (k >= hi) q.h = std::max(0.0, tq - t[b]);
+    else if (k == 0) q.h = std::max(0.0, t[0] - tq);
+    q.p = {x[r] + q.vx * s, y[r] + q.vy * s, wrap(th[r] + q.w * s)};
+    return q;
+  }
+};
+
+// The odometry increment from a to b and its covariance (body frame at a: along, sideways, heading) -> information
+void odom_increment(const OdomStream& os, const OdomStream::Q& A, const OdomStream::Q& B, const Params& P, Pose& du,
+                    double C[9]) {
+  du = comp(inv(A.p), B.p);
+  for (int k = 0; k < 9; ++k) C[k] = 0;
+  // motion
+  bool own = !os.cov.empty() && B.k1 > A.k0;
+  if (own) {  // the messages' own covariances, summed over the messages spanned (rotated to the frame at a)
+    for (size_t k = A.k0 + 1; k <= B.k1; ++k) {
+      const double* m = &os.cov[6 * k];
+      const double rel = wrap(os.th[k - 1] - A.p.t), c = std::cos(rel), sn = std::sin(rel);
+      const double R[9] = {c, -sn, 0, sn, c, 0, 0, 0, 1};
+      const double M[9] = {m[0], m[1], m[2], m[1], m[3], m[4], m[2], m[4], m[5]};
+      for (int i = 0; i < 3; ++i)
+        for (int j = 0; j < 3; ++j) {
+          double v = 0;
+          for (int a = 0; a < 3; ++a)
+            for (int b = 0; b < 3; ++b) v += R[3 * i + a] * M[3 * a + b] * R[3 * j + b];
+          C[3 * i + j] += v;
+        }
+    }
+  } else {
+    const double slon = P.sig_lon_a + P.sig_lon_b * std::fabs(du.x), slat = P.sig_lat;
+    const double srot = P.sig_rot_a + P.sig_rot_b * std::fabs(du.t);
+    C[0] += slon * slon, C[4] += slat * slat, C[8] += srot * srot;
+  }
+  // timing, bracketing and extrapolation at each end (velocities into the frame at a)
+  const double ca = std::cos(A.p.t), sa = std::sin(A.p.t);
+  for (const OdomStream::Q* q : {&A, &B}) {
+    const double v[3] = {ca * q->vx + sa * q->vy, -sa * q->vx + ca * q->vy, q->w};
+    const double st2 = P.odom_sig_time * P.odom_sig_time;
+    for (int i = 0; i < 3; ++i)
+      for (int j = 0; j < 3; ++j) C[3 * i + j] += st2 * v[i] * v[j];
+    const double bl = P.odom_acc_lin * q->G * q->G / 24, br = P.odom_acc_rot * q->G * q->G / 24;
+    const double el = P.odom_acc_lin * q->h * q->h / 6, er = P.odom_acc_rot * q->h * q->h / 6;
+    C[0] += bl * bl + el * el, C[4] += bl * bl + el * el, C[8] += br * br + er * er;
+  }
+}
+
+bool inv3(const double C[9], double W[9]) {
+  const double a = C[0], b = C[1], c = C[2], d = C[3], e = C[4], f = C[5], g = C[6], h = C[7], i = C[8];
+  const double A = e * i - f * h, B = -(d * i - f * g), Cc = d * h - e * g;
+  const double det = a * A + b * B + c * Cc;
+  if (!(std::fabs(det) > 1e-300)) return false;
+  W[0] = A / det, W[1] = -(b * i - c * h) / det, W[2] = (b * f - c * e) / det;
+  W[3] = B / det, W[4] = (a * i - c * g) / det, W[5] = -(a * f - c * d) / det;
+  W[6] = Cc / det, W[7] = -(a * h - b * g) / det, W[8] = (a * e - b * d) / det;
+  return true;
 }
 
 }  // namespace
@@ -460,7 +605,7 @@ double heading_search(VoxelMap& map, const float* r, const std::vector<double>& 
 RegOut register_scan(VoxelMap& map, const float* r, const std::vector<double>& ang, const std::vector<double>& frac,
                      int N, const Params& P,
                      const Pose& anchor, const Pose& du, Pose b, Pose e, std::vector<double>& absr, int mode,
-                     double dts = 0, bool weak_odom = false) {
+                     double dts = 0, bool weak_odom = false, const double* odom_info = nullptr) {
   RegOut o;
   double kappa = 0.1, gate = P.gate0;
   int ncorr = 0, it = 0;
@@ -620,12 +765,32 @@ RegOut register_scan(VoxelMap& map, const float* r, const std::vector<double>& a
       const double J2[6] = {sb, -cb, -lx, -sb, cb, 0};
       const double J3[6] = {0, 0, -1, 0, 0, 1};
       const double r1 = lx - du.x, r2 = ly - du.y, r3 = wrap(e.t - b.t - du.t);
-      const double c2 = r1 * r1 / (slon * slon) + r2 * r2 / (slat * slat) + r3 * r3 / (srot * srot);
-      const double sc = robust ? std::min(1.0, 2 * P.robust_prior / (P.robust_prior + c2)) : 1.0;
-      add_res(H, g, J1, r1, sc * sc / (slon * slon));
-      add_res(H, g, J2, r2, sc * sc / (slat * slat));
-      add_res(H, g, J3, r3, sc * sc / (srot * srot));
-      chi2 += c2;
+      if (odom_info) {  // the increment's full covariance (odometry stream): H += J^T W J, g += J^T W r
+        const double* W = odom_info;
+        const double rr[3] = {r1, r2, r3};
+        const double* JJ[3] = {J1, J2, J3};
+        double c2 = 0;
+        for (int a = 0; a < 3; ++a)
+          for (int c = 0; c < 3; ++c) c2 += rr[a] * W[3 * a + c] * rr[c];
+        const double sc = robust ? std::min(1.0, 2 * P.robust_prior / (P.robust_prior + c2)) : 1.0;
+        for (int a = 0; a < 3; ++a)
+          for (int c = 0; c < 3; ++c) {
+            const double w = sc * sc * W[3 * a + c];
+            if (w == 0) continue;
+            for (int u = 0; u < 6; ++u) {
+              g[u] += JJ[a][u] * w * rr[c];
+              for (int v = 0; v < 6; ++v) H[u][v] += JJ[a][u] * w * JJ[c][v];
+            }
+          }
+        chi2 += c2;
+      } else {
+        const double c2 = r1 * r1 / (slon * slon) + r2 * r2 / (slat * slat) + r3 * r3 / (srot * srot);
+        const double sc = robust ? std::min(1.0, 2 * P.robust_prior / (P.robust_prior + c2)) : 1.0;
+        add_res(H, g, J1, r1, sc * sc / (slon * slon));
+        add_res(H, g, J2, r2, sc * sc / (slat * slat));
+        add_res(H, g, J3, r3, sc * sc / (srot * srot));
+        chi2 += c2;
+      }
     }
     o.chi2 = chi2;
     double st[6];
@@ -714,6 +879,14 @@ int main(int argc, char** argv) {
     else if (s == "--csm-gain") P.csm_gain = nxt();
     else if (s == "--rescue") P.rescue = nxt();
     else if (s == "--odom-tau") P.odom_tau = nxt();
+    else if (s == "--no-odom-stream") P.odom_stream = false;
+    else if (s == "--odom-wait") P.odom_wait = nxt();
+    else if (s == "--odom-offset") P.odom_offset = nxt();
+    else if (s == "--no-odom-sync") P.odom_sync = false;
+    else if (s == "--odom-sig-time") P.odom_sig_time = nxt();
+    else if (s == "--odom-accel") { P.odom_acc_lin = nxt(); P.odom_acc_rot = nxt(); }
+    else if (s == "--odom-extrap-max") P.odom_extrap_max = nxt();
+    else if (s == "--odom-plausible") { P.odom_vmax = nxt(); P.odom_wmax = nxt(); P.odom_bad_max = nxt(); }
     else if (s == "--odom-stall") P.odom_stall = static_cast<int>(nxt());
     else if (s == "--odom-stall-xy") P.odom_stall_xy = static_cast<int>(nxt());
     else if (s == "--realtime") P.realtime = nxt();
@@ -750,6 +923,7 @@ int main(int argc, char** argv) {
     else if (s == "--kf-unc") P.kf_unc = nxt();
     else if (s == "--kf-graph") P.kf_graph = true;
     else if (s == "--async") P.async = true;
+    else if (s == "--async-delay") P.async = true, P.async_delay = static_cast<int>(nxt());
     else if (s == "--no-omp") P.omp = false;
     else if (s == "--map-opt") P.map_opt = static_cast<int>(nxt());
     else if (s == "--map-opt-info") P.map_opt_info = nxt();
@@ -823,6 +997,39 @@ int main(int argc, char** argv) {
   Data d;
   if (!load(argv[1], d)) { std::fprintf(stderr, "cannot read %s\n", argv[1]); return 1; }
   const int n = d.n, N = d.N;
+  // the odometry stream (ODS1): per-scan odometry built causally at run time, with a covariance per increment
+  OdomStream ostream;
+  double os_bad_frac = 0;  // the stream's implausible message pairs (stamps that cannot be when the poses were taken)
+  if (P.odom_stream && P.odom_prior && d.os_t.size() >= 2) {
+    ostream.set(d);
+    size_t bad = 0;
+    for (size_t k = 1; k < ostream.t.size(); ++k) {
+      const double dt = ostream.t[k] - ostream.t[k - 1];
+      const double ds = std::hypot(ostream.x[k] - ostream.x[k - 1], ostream.y[k] - ostream.y[k - 1]);
+      const double dth = std::fabs(ostream.th[k] - ostream.th[k - 1]);
+      if (ds < 1e-4 && dth < 1e-4) continue;  // no motion: any stamps will do
+      if (dt <= 0 || ds > P.odom_vmax * dt + 0.01 || dth > P.odom_wmax * dt + 0.01) ++bad;
+    }
+    os_bad_frac = (double)bad / (double)(ostream.t.size() - 1);
+    if (os_bad_frac > P.odom_bad_max)
+      std::fprintf(stderr, "odometry stream rejected: %.1f %% of message pairs imply more than %.1f m/s or %.1f rad/s "
+                           "(stamps not when the poses were taken); using the per-scan odometry\n",
+                   100 * os_bad_frac, P.odom_vmax, P.odom_wmax);
+  }
+  const bool use_os = !ostream.empty() && os_bad_frac <= P.odom_bad_max;
+  double tau_est = P.odom_offset;  // odometry-to-scan time offset (s), estimated online
+  double cur_C[9] = {}, cur_W[9] = {};
+  const double* cur_odom_info = nullptr;  // the current scan's odometry information (the matcher's prior)
+  struct TauSample { double ta, tb, dth; };
+  std::vector<TauSample> tau_win;  // recent registered heading increments (trusted scans)
+  int tau_updates = 0, os_extrap = 0, os_corrected = 0;
+  OdomStream::Q os_prev_B;     // the last sweep's end as the stream gave it then
+  bool os_have_prev = false;
+  Pose os_corr{0, 0, 0};       // this sweep's late correction (newer messages vs that prediction)
+  double os_corr_max = 0;
+  bool tau_prev_ok = false;
+  double os_gap_max = 0, os_sig_rot_max = 0;
+  std::vector<std::pair<int, double>> tau_track;  // (scan, tau) after each update
 
   // odometry delta of each sweep i: from t_i to t_{i+1}, in the body frame at t_i
   std::vector<Pose> dod(n);
@@ -901,6 +1108,7 @@ int main(int argc, char** argv) {
   KP.unc_ref = P.kf_unc;
   KP.graph = P.kf_graph;
   KP.async = P.async;
+  KP.async_delay = P.async_delay;
   KP.omp = P.omp;
   KP.map_opt = P.map_opt;
   KP.map_opt_info = P.map_opt_info;
@@ -981,7 +1189,8 @@ int main(int argc, char** argv) {
   auto reg = [&](VoxelMap& mp, const float* rr, const std::vector<double>& an, const std::vector<double>& fr, int NN,
                  const Params& PP, const Pose& anc, const Pose& duu, Pose bb, Pose ee, std::vector<double>& ab, int md,
                  double dts = 0, bool wk = false) {
-    const MatchReq q{&mp, rr, &an, &fr, NN, &PP, anc, duu, bb, ee, md, dts, wk};
+    MatchReq q{&mp, rr, &an, &fr, NN, &PP, anc, duu, bb, ee, md, dts, wk};
+    q.odom_info = cur_odom_info;
     return MT->match(q, ab);
   };
   std::vector<int> scan_kf(n, -1);
@@ -1052,12 +1261,28 @@ int main(int argc, char** argv) {
         start = si_p[kk];
       }
       e_prev = start;
+      os_have_prev = false, os_corr = {0, 0, 0};  // a new segment: no prediction to correct
       last_d = {0, 0, 0};
       if (P.kfmap && last_run >= 0) kmap.begin_segment(gap_path);
       std::fprintf(stderr, "segment %d starts at scan %d at (%.2f, %.2f, %.1f deg)%s (gap %.0f m of odometry path)\n", ++n_segs, i,
                    start.x, start.y, start.t * 180 / M_PI, si_t.empty() ? "" : " from --seg-init", gap_path);
     }
     last_run = i;
+    if (use_os) {  // this sweep's odometry from the stream: what has arrived by its end (+ odom_wait)
+      const double tb_s = i + 1 < n ? d.t[i + 1] : d.t[i] + d.dt;
+      const double avail = tb_s + tau_est + P.odom_wait;
+      const OdomStream::Q A = ostream.at(d.t[i] + tau_est, avail, P.odom_extrap_max);
+      const OdomStream::Q B = ostream.at(tb_s + tau_est, avail, P.odom_extrap_max);
+      // late correction: this sweep's start was predicted as the last sweep's end (os_prev_B); newer messages may
+      // have moved it
+      os_corr = os_have_prev ? comp(inv(os_prev_B.p), A.p) : Pose{0, 0, 0};
+      if (std::fabs(os_corr.t) > 1e-6 || std::hypot(os_corr.x, os_corr.y) > 1e-6) ++os_corrected;
+      os_corr_max = std::max(os_corr_max, std::fabs(os_corr.t));
+      os_prev_B = B, os_have_prev = true;
+      odom_increment(ostream, A, B, P, dod[i], cur_C);
+      os_extrap += (B.h > 0);
+      os_gap_max = std::max({os_gap_max, A.G, B.G});
+    }
     double due_i = -1;
     if (P.realtime > 0) {  // wait for this frame's time (a live sensor)
       if (rt_first < 0) rt_first = d.t[i], rt_wall0 = sec(t0, now());
@@ -1071,7 +1296,7 @@ int main(int argc, char** argv) {
       // a live system works on the newest frame: this one is dropped when the next has already arrived
       if (P.realtime_mode == 0 && i + 1 < n && run_scan[i + 1] && !seg_start[i + 1] &&
           rt_wall0 + (d.t[i + 1] - rt_first) / P.realtime <= sec(t0, now())) {
-        skip_acc = comp(skip_acc, dod[i]);
+        skip_acc = comp(skip_acc, use_os ? comp(os_corr, dod[i]) : dod[i]);
         ++pf_dropped, ++n_dropped;
         continue;
       }
@@ -1149,6 +1374,7 @@ int main(int argc, char** argv) {
     const int mode = P.gicp == 3 ? (scan_noise < P.gicp_noise ? 1 : 0) : P.gicp;
     n_gicp_scans += (mode == 1);
     Pose du = P.odom_prior ? dod[i] : last_d;
+    cur_odom_info = nullptr;
     bool weak_odom = false;  // --odom-stall: this scan's odometry not trusted (a freeze or its catch-up)
     if (P.odom_stall > 0 && P.odom_prior) {
       // frozen: no translation. The heading may still update (mit-csail: the position freezes for 2-3 scans while
@@ -1163,10 +1389,22 @@ int main(int argc, char** argv) {
       if (frozen) stall_head_live = (stall_run == 0 ? true : stall_head_live) && head_live;
       stall_run = frozen ? stall_run + 1 : 0;
     }
+    if (use_os) {
+      // the stream gives the increment a covariance: a stalled reading is kept as the mean but made wide (the scan
+      // match decides), not replaced
+      if (weak_odom) {
+        du = dod[i];
+        cur_C[0] += 0.05 * 0.05 + last_d.x * last_d.x, cur_C[4] += 0.05 * 0.05 + last_d.y * last_d.y;
+        cur_C[8] += 0.15 * 0.15 + last_d.t * last_d.t;
+      }
+      if (inv3(cur_C, cur_W)) cur_odom_info = cur_W;
+      os_sig_rot_max = std::max(os_sig_rot_max, std::sqrt(cur_C[8]));
+    }
     if (P.odom_calib && P.odom_prior) {  // calibrated odometry: scale and heading-rate bias estimated online
       const double dti2 = i + 1 < n ? d.t[i + 1] - d.t[i] : d.dt;
       du = {du.x * cal_scale, du.y * cal_scale, du.t + cal_bias * dti2};
     }
+    if (use_os) e_prev = comp(e_prev, os_corr);  // the late odometry correction (also the continuity anchor's)
     Pose b_pred = e_prev, e_pred = comp(b_pred, du);
     Pose b = b_pred, e = e_pred;
     M.new_scan();
@@ -1176,6 +1414,7 @@ int main(int argc, char** argv) {
     if (i > 0 && M.size() > 50 && P.rot_search > 0 && P.odom_prior) {
       double srot = weak_odom ? 0.15 : P.sig_rot_a + P.sig_rot_b * std::fabs(du.t);  // a freeze says nothing of turning
       if (P.odom_tau > 0) srot = std::hypot(srot, P.odom_tau * std::fabs(du.t) / std::max(dti, 1e-3));
+      if (cur_odom_info) srot = std::sqrt(cur_C[8]);  // the stream's heading sigma
       if (srot > P.rot_search * M_PI / 180) {
         ++n_rs;
         double sb, s0;
@@ -1320,6 +1559,38 @@ int main(int argc, char** argv) {
     t_crop += sec(c3, now());
     out[i] = b;
     tr_hist[i] = o.ncorr > 0 ? o.tratio : 0.0;
+    const bool tau_ok = o.ncorr > 0 && !fallback && o.kappa < 2 * noise_ema;
+    if (use_os && P.odom_sync && tau_ok && i > 0 && processed[i - 1] && tau_prev_ok) {
+      // online time offset: the shift that best matches the odometry's heading increments to the registered ones
+      // (scan to scan: the begin poses; within a sweep the end pose follows the odometry prior when beams carry no time)
+      tau_win.push_back({d.t[i - 1], d.t[i], wrap(out[i].t - out[i - 1].t)});
+      if (tau_win.size() > 400) tau_win.erase(tau_win.begin());
+      double excite = 0;
+      for (const auto& w : tau_win) excite += std::fabs(w.dth);
+      if (tau_win.size() >= 100 && tau_win.size() % 25 == 0 && excite > 1.0) {
+        auto cost = [&](double tau) {
+          double c = 0;
+          for (const auto& w : tau_win) {
+            const double av = d.t[std::min(i + 1, n - 1)] + tau + P.odom_wait;  // what has arrived by now
+            const double da = ostream.at(w.tb + tau, av).p.t - ostream.at(w.ta + tau, av).p.t;
+            c += std::min(std::fabs(wrap(da - w.dth)), 10 * M_PI / 180);
+          }
+          return c / tau_win.size();
+        };
+        double best = tau_est, cbest = cost(tau_est);
+        const double c0 = cbest;
+        for (double tt = tau_est - 0.3; tt <= tau_est + 0.3 + 1e-9; tt += 0.005) {
+          const double c = cost(tt);
+          if (c < cbest) cbest = c, best = tt;
+        }
+        if (cbest < 0.98 * c0) {
+          tau_est += 0.5 * (best - tau_est);
+          ++tau_updates;
+          tau_track.push_back({i, tau_est});
+        }
+      }
+    }
+    tau_prev_ok = tau_ok;
     if (P.odom_calib && i >= 20) {
       // compare the estimated motion over the last second with the raw odometry, only if every scan in the window
       // was well constrained; slow exponential average (the prior's pull fades as the estimate converges)
@@ -1629,6 +1900,20 @@ int main(int argc, char** argv) {
     char ob[160];
     std::snprintf(ob, sizeof(ob), ", \"rescue_tries\": %d, \"rescued\": %d, \"rescue_max_deg\": %.1f", n_rescue_tries, n_rescued,
                   rescue_max * 180 / M_PI);
+    ls += ob;
+  }
+  if (!ostream.empty() && !use_os) {
+    char ob[96];
+    std::snprintf(ob, sizeof(ob), ", \"odom_stream_rejected\": %.3f", os_bad_frac);
+    ls += ob;
+  }
+  if (use_os) {
+    char ob[320];
+    std::snprintf(ob, sizeof(ob), ", \"odom_stream\": %zu, \"odom_tau_s\": %.3f, \"odom_tau_updates\": %d, "
+                  "\"odom_extrapolated\": %d, \"odom_gap_max_s\": %.2f, \"odom_sig_rot_max_deg\": %.1f, "
+                  "\"odom_late_corrected\": %d, \"odom_late_corr_max_deg\": %.1f",
+                  ostream.t.size(), tau_est, tau_updates, os_extrap, os_gap_max, os_sig_rot_max * 180 / M_PI,
+                  os_corrected, os_corr_max * 180 / M_PI);
     ls += ob;
   }
   if (P.odom_seed > 0) {

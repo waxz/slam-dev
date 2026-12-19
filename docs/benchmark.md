@@ -95,6 +95,22 @@ short-term heading error goes from 70° to 3.9°. A wrong big loop then remained
 agreed with each other); corridor matches and the free-side check prevent it: **2.97 cm**. Graph mapping's 0.4 cm on this
 log stays out of reach.
 
+## Odometry stream, one back-end step, no FMA contraction (December 2026)
+
+Same configuration, built with `-ffp-contract=off` and the unified back-end step, on inputs that carry the odometry
+stream (`ODS1`; see [odometry_sync_and_threads.md](odometry_sync_and_threads.md)). Translation (cm) / rotation (deg).
+
+| log | committed code | unified step, no contraction | + odometry stream |
+|---|---|---|---|
+| intel | 1.51 / 0.26 | 1.51 / 0.26 | 1.51 / 0.26 (stream rejected: stamped on arrival) |
+| aces | 3.48 / 0.32 | 3.48 / 0.33 | **3.43 / 0.31** |
+| mit-killian | 2.76 / 0.32 | 2.75 / 0.32 | **2.61 / 0.29** |
+| mit-csail | 2.97 / 0.38 | 3.00 / 0.37 | 3.00 / 0.37 (no odometry messages) |
+| fr079 | 4.34 / 0.46 | 4.31 / 0.46 | **4.29 / 0.45** |
+
+The "committed code" column is the Dec 18 binary rerun now. The table above has the earlier published values, which
+differ in the last digit.
+
 ## Reproduce
 
 ```

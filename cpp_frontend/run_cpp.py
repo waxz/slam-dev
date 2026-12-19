@@ -56,7 +56,27 @@ def export(sim: Path, key: str = "odom_imu") -> Path:
         beam_time(d).astype("<f8").tofile(f)
         d["scans"].astype("<f4").tofile(f)
         odom_relative(d[key]).astype("<f8").tofile(f)
+        write_odom_stream(f, d)
     return out
+
+
+def write_odom_stream(f, d) -> None:
+    """The optional ODS1 block: every odometry message with its own stamp (``odom_stream_t`` (m,), ``odom_stream``
+    (m, 3) laser pose, optional ``odom_stream_cov`` (m, 6): motion since the previous message, body frame, xx xy xt
+    yy yt tt). The front end then builds each scan's odometry at run time (interpolated at the scan stamp + an online
+    time offset) with a covariance, instead of using the per-scan odometry above."""
+    if "odom_stream_t" not in d or len(d["odom_stream_t"]) < 2:
+        return
+    ts, P = np.asarray(d["odom_stream_t"], float), np.asarray(d["odom_stream"], float)
+    o = np.argsort(ts, kind="stable")
+    ts, P = ts[o], odom_relative(P[o])
+    cov = np.asarray(d["odom_stream_cov"], float)[o] if "odom_stream_cov" in d else None
+    f.write(b"ODS1")
+    np.array([len(ts), cov is not None], "<i4").tofile(f)
+    ts.astype("<f8").tofile(f)
+    P.astype("<f8").tofile(f)
+    if cov is not None:
+        cov.astype("<f8").tofile(f)
 
 
 def score(sim: Path, tum: Path) -> dict:
