@@ -244,6 +244,7 @@ struct Params {
   double map_opt_info = 0.1;
   bool async = false, omp = true;
   int async_delay = -1;  // --async-delay D: deterministic async (see KfParams::async_delay)
+  bool decouple = false;  // --decouple: the back end never writes the front end's poses (KfParams::decouple)
   bool kf_graph = false;  // submaps as pose-graph nodes with loop closure (global regret)
   bool loop = false;         // back end: keyframes, loop closure, pose graph (ct_backend.hpp)
   int median = 1;          // beam-median gate: 1 drop spikes, 2 also replace by the median
@@ -1068,6 +1069,7 @@ int main(int argc, char** argv) {
     else if (s == "--kf-unc") P.kf_unc = nxt();
     else if (s == "--kf-graph") P.kf_graph = true;
     else if (s == "--async") P.async = true;
+    else if (s == "--decouple") P.decouple = true;
     else if (s == "--async-delay") P.async = true, P.async_delay = static_cast<int>(nxt());
     else if (s == "--no-omp") P.omp = false;
     else if (s == "--map-opt") P.map_opt = static_cast<int>(nxt());
@@ -1281,6 +1283,7 @@ int main(int argc, char** argv) {
   KP.unc_ref = P.kf_unc;
   KP.graph = P.kf_graph;
   KP.async = P.async;
+  KP.decouple = P.decouple;
   KP.async_delay = P.async_delay;
   KP.omp = P.omp;
   KP.map_opt = P.map_opt;
@@ -2023,7 +2026,7 @@ int main(int argc, char** argv) {
     kmap.viewer_final();
     if (!write(std::string(argv[2]) + ".online.tum", false)) return 1;
     for (int i = 0; i < n; ++i)
-      if (scan_kf[i] >= 0) out[i] = comp(kmap.keyframe(scan_kf[i]).pose, scan_rel[i]);
+      if (scan_kf[i] >= 0) out[i] = comp(kmap.global_pose(scan_kf[i]), scan_rel[i]);
   }
   if (P.kfmap && !P.dump_graph.empty()) {
     FILE* fg = std::fopen(P.dump_graph.c_str(), "w");

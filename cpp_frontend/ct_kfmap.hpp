@@ -131,6 +131,10 @@ struct KfParams {
   int solver = 0;
 #endif
   bool async = false;  // loop search + optimisation on a worker thread (non-deterministic timing; off = reproducible)
+  // --decouple (docs/decoupled_backend.md, Q2 prototype): the back end's results never enter the front end. Every
+  // keyframe keeps its local pose (tracking map, window refinement, odometry edges); the back end keeps a correction
+  // per keyframe, global = D_k o local, and the output uses the global poses. No correction is handed to the tracker.
+  bool decouple = false;
   // --async-delay D (>= 0): deterministic async. A job is launched on the fixed keyframe schedule (every lc_every) and
   // applied exactly D keyframes later; the tracker waits for it there if the worker is not done. One job at a time,
   // nothing dropped: the result depends on D only, not on timing. -1: free running (apply when done, launch when free).
@@ -312,6 +316,8 @@ class KeyframeMap {
     }
   }
   const KfRec& keyframe(size_t k) const { return kf_[k]; }
+  // keyframe k's global pose: its pose (--decouple: the back end's correction composed with its local pose)
+  Pose global_pose(size_t k) const { return kp_.decouple ? comp(dcor(k), kf_[k].pose) : kf_[k].pose; }
 
   bool wants(double t, const Pose& p) const {
     if (kf_.empty()) return true;
@@ -953,14 +959,22 @@ class KeyframeMap {
     std::vector<int> starts;
     std::vector<std::pair<int, int>> loops;  // accepted loops (adaptive search: uncertainty through a loop)
     std::vector<int> places;                 // keyframes that are places (the worker must not read places_)
+    std::vector<Pose> L;                     // --decouple: the local poses when the snapshot was taken
     std::vector<std::vector<uint8_t>> gh;    // --async --free-space: the ghost flags as they were (the tracking
                                              // thread rewrites the keyframes' own while the worker reads these)
   };
+  // --decouple: keyframe k's correction (global = D_k o local); keyframes the back end has not optimised yet take the
+  // newest one
+  Pose dcor(size_t k) const { return k < dcor_.size() ? dcor_[k] : (dcor_.empty() ? Pose{0, 0, 0} : dcor_.back()); }
   Snap snapshot() const {
     Snap sn;
     sn.P.reserve(kf_.size());
     sn.K.reserve(kf_.size());
-    for (const KfRec& k : kf_) sn.P.push_back(k.pose), sn.K.push_back(&k);
+    for (size_t k = 0; k < kf_.size(); ++k) sn.P.push_back(global_pose(k)), sn.K.push_back(&kf_[k]);
+    if (kp_.decouple) {
+      sn.L.reserve(kf_.size());
+      for (const KfRec& k : kf_) sn.L.push_back(k.pose);
+    }
     sn.starts = starts_;
     sn.loops = loop_pairs_;
     sn.places = places_;
@@ -1162,6 +1176,7 @@ class KeyframeMap {
     bool pending = false;  // the step's back-end state after it: an optimisation still pending, the last one's keyframe
     int last_opt = 0;
     double step_s = 0;     // the step's compute time
+    std::vector<Pose> lsnap;  // --decouple: the local poses of the snapshot
   };
   // performance: the back end's time on the tracking thread (an inline step, or waiting at the --async-delay apply
   // point) and the steps' own compute time, accumulated until the front end takes them (take_perf)
@@ -1207,6 +1222,7 @@ class KeyframeMap {
     std::string* prev_buf = kf_ev_buf;
     kf_ev_buf = &o.events;
     o.before = sn.P;
+    o.lsnap = sn.L;
     for (int k : due) {
       std::vector<GEdge> f;
       search_loops(sn, k, f, o.st, wtmp_);
@@ -1243,7 +1259,11 @@ class KeyframeMap {
     if (evw_ && !o.events.empty()) evw_->line(std::move(o.events));
     pending_ = o.pending, last_opt_ = o.last_opt;  // the step's state (no other step ran meanwhile: one at a time)
     pf_step_s_ += o.step_s, pf_step_max_s_ = std::max(pf_step_max_s_, o.step_s), ++pf_steps_;
-    if (o.optimised) {
+    if (o.optimised && kp_.decouple) {  // the corrections only: the local poses stay the front end's
+      const size_t n = o.after.size();
+      dcor_.resize(n);
+      for (size_t k = 0; k < n; ++k) dcor_[k] = comp(o.after[k], inv(o.lsnap[k]));
+    } else if (o.optimised) {
       const size_t n = o.after.size();
       const Pose tc = comp(o.after[n - 1], inv(o.before[n - 1]));
       for (size_t k = 0; k < kf_.size(); ++k) kf_[k].pose = k < n ? o.after[k] : comp(tc, kf_[k].pose);
@@ -2234,9 +2254,14 @@ class KeyframeMap {
     if (kp_.graph && std::any_of(gedges_.begin(), gedges_.end(), [](const GEdge& e) { return e.loop; })) {
       Snap sn = snapshot();
       optimise(3 * kp_.gn_iters, sn.P, gedges_, st_);
-      for (size_t k = 0; k < sn.P.size(); ++k) kf_[k].pose = sn.P[k];
+      if (kp_.decouple) {
+        dcor_.resize(sn.P.size());
+        for (size_t k = 0; k < sn.P.size(); ++k) dcor_[k] = comp(sn.P[k], inv(sn.L[k]));
+      } else {
+        for (size_t k = 0; k < sn.P.size(); ++k) kf_[k].pose = sn.P[k];
+      }
     }
-    for (int it = 0; it < kp_.map_opt; ++it) map_optimise();
+    for (int it = 0; !kp_.decouple && it < kp_.map_opt; ++it) map_optimise();
   }
 
   // Map optimisation (offline, after the run): every keyframe is registered (GICP) against a global map rendered
@@ -2681,6 +2706,7 @@ class KeyframeMap {
   VoxelMap vm_, tmp_;
   mutable VoxelMap wtmp_;  // the worker thread's scratch map (never touched by the tracker)
   std::deque<KfRec> kf_;
+  std::vector<Pose> dcor_;  // --decouple: the back end's correction per keyframe (global = D_k o local)
   KfStats st_;
   int sub_first_ = 0, prev_first_ = 0, run_ = 0;
   std::deque<FsGrid> fs_;                // --free-space: each submap's grid (a deque: the worker holds pointers)
