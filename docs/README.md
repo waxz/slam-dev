@@ -14,6 +14,7 @@
 | [cad_optimizers.md](cad_optimizers.md) | evaluation: least squares vs evolution per segment, dynamic-programming segmentation, thousands of GPU worlds (measured) |
 | [cad_learned.md](cad_learned.md) | evaluation: a learned (mixture-of-experts) CAD restorer vs the geometric extractor; Daher et al.'s SLAM-to-CAD GAN |
 | [cad_fusion.md](cad_fusion.md) | **design (v2)**: per-submap extraction, witnesses, verified primitives, the fused map for matching, landmarks, drawing |
+| [semantic_map.md](semantic_map.md) | **semantic map management (generic)**: one object, one definition; observations vs objects, lifecycle, invariants, transactions; local merge and global rebase |
 | [wall_consistency.md](wall_consistency.md) | **one wall, one definition**: a doubled corridor wall on mit-csail traced to missing cross-pass loops (96 % of candidates rejected on score); wall factors, uncertainty-gated merge or conflict |
 | [cad_vs_points.md](cad_vs_points.md) | **CAD map vs point map on seven real runs**: figures, sizes (770–9,700× smaller), labels, DXF / SVG |
 | [cad_gaps.md](cad_gaps.md) | **the gap to a working CAD map**: measured state, the fused map (best tracking, loop closure ≈ point map), ten gaps, the shortest path |

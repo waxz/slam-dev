@@ -54,7 +54,11 @@ outliers.
 - mit-csail: pieces labelled clutter checked by eye (figure).
 - Runtime ≤ 0.2 s per submap.
 
-### A2. Online C1: global CAD with witnesses, live (5–7 days)
+### A2. Online C1: global CAD with witnesses (5–7 days)
+
+Now built as the generic semantic store of [semantic_map.md](semantic_map.md): walls first, with observations,
+objects, lifecycle and invariants. The quick tests Q16–Q18 come first.
+
 
 - Python sidecar on the event stream (`--cad viz`): submap primitives in submap frames; incremental association as
   submaps close and after optimisations. Witnesses and verdicts: verified, unverified, conflict.
