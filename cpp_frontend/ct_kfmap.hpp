@@ -207,6 +207,7 @@ class KeyframeMap {
   KeyframeMap(const KfParams& kp, const Params& fp) : kp_(kp), fp_(fp), vm_(fp), tmp_(fp), wtmp_(fp) {}
   ~KeyframeMap() {
     if (job_.valid()) job_.wait();
+    bk_join();
   }
 
   VoxelMap& map() { return vm_; }
@@ -551,7 +552,7 @@ class KeyframeMap {
     J.sms.erase(std::remove_if(J.sms.begin(), J.sms.end(), [&](int sm) { return sm >= nsub; }), J.sms.end());
     if (J.sms.empty()) return;
     J.P.reserve(kf_.size()), J.K.reserve(kf_.size());
-    for (const KfRec& k : kf_) J.P.push_back(k.pose), J.K.push_back(&k);
+    for (size_t k = 0; k < kf_.size(); ++k) J.P.push_back(global_pose(k)), J.K.push_back(&kf_[k]);
     J.starts.assign(starts_.begin(), starts_.begin() + nsub + 1);  // the closed submaps and where the open one starts
     for (int q = 0; q < nsub; ++q) J.G.push_back(&fs_[q]), J.box.push_back(fs_box_[q]);
     fs_job_ = std::async(std::launch::async, [this, J = std::move(J)]() { return fs_judge(J); });
@@ -574,7 +575,7 @@ class KeyframeMap {
   // a submap's grid box in the world (axis-aligned around its corners at the current origin pose)
   std::array<double, 4> fs_world_box(int sm) const {
     const std::array<double, 4>& b = fs_box_[sm];
-    const Pose& O = kf_[starts_[sm]].pose;
+    const Pose O = global_pose(starts_[sm]);
     const double c = std::cos(O.t), s = std::sin(O.t);
     std::array<double, 4> w{1e18, 1e18, -1e18, -1e18};
     for (double x : {b[0], b[2]})
@@ -605,8 +606,8 @@ class KeyframeMap {
     if (cross)
       for (int q = 0; q < (int)fs_.size() && q < (int)starts_.size(); ++q) {
         if (q == sm || fs_[q].empty()) continue;
-        const Pose& A = kf_[starts_[q]].pose;
-        const Pose& B = kf_[o].pose;
+        const Pose A = global_pose(starts_[q]);  // submap origins: global (their shapes are local)
+        const Pose B = global_pose(o);
         if (std::hypot(A.x - B.x, A.y - B.y) > kp_.fs_cross_r) continue;
         if (!fs_overlap(q, sm)) continue;  // their grids cannot share a cell
         others.push_back(q), to_other.push_back(comp(inv(A), B));
@@ -965,7 +966,15 @@ class KeyframeMap {
   };
   // --decouple: keyframe k's correction (global = D_k o local); keyframes the back end has not optimised yet take the
   // newest one
-  Pose dcor(size_t k) const { return k < dcor_.size() ? dcor_[k] : (dcor_.empty() ? Pose{0, 0, 0} : dcor_.back()); }
+  double pose_dist(int a, int b) const {
+    const Pose A = global_pose(a), B = global_pose(b);
+    return std::hypot(A.x - B.x, A.y - B.y);
+  }
+  Pose dcor_at(size_t k) const { return k < dcor_.size() ? dcor_[k] : (dcor_.empty() ? Pose{0, 0, 0} : dcor_.back()); }
+  Pose dcor(size_t k) const {  // the tracker's read (the back end may be writing on its thread)
+    std::lock_guard<std::mutex> lk(dc_mu_);
+    return dcor_at(k);
+  }
   Snap snapshot() const {
     Snap sn;
     sn.P.reserve(kf_.size());
@@ -1086,6 +1095,11 @@ class KeyframeMap {
   void graph_step() {
     const int cur = (int)kf_.size() - 1;
     sub_of_.push_back(kf_[cur].submap);
+    if (kp_.decouple) {  // the back end has its own edges, schedule and poses: hand the settled keyframes over
+      bk_handover(false);
+      bk_merge_stats();
+      return;
+    }
     // intra-submap edges: to its own submap origin and to the previous submap's origin (it was matched against both)
     const int sm = kf_[cur].submap;
     if (cur != origin_of(sm)) add_graph_edge(origin_of(sm), cur);
@@ -1253,6 +1267,170 @@ class KeyframeMap {
 
   // apply a finished job: optimised poses for the keyframes it saw, the newest of them's correction for the ones
   // added since; new loop edges; statistics
+  // ---- --decouple: the back end (docs/decoupled_backend.md, D2) -------------------------------------------------
+  // The tracker hands each keyframe over once it has left the refinement window (its local pose is final): a pointer
+  // to its record (points, normals, path, uncertainty: never written again), its local pose, whether it is a place,
+  // whether a segment starts there. The back end owns everything it reads after that: the local poses as handed over,
+  // the submap starts, the places, the graph edges, the loop pairs, the corrections. It processes the keyframes in
+  // order and runs a step when one is due, counted in keyframes. Its result is therefore a function of the hand-over
+  // sequence only: the same inline (synchronous) or on its thread (--async), at any speed, and the tracker never
+  // waits for it. The corrections are published under a lock; the tracker reads them for output only.
+  struct BkKf {
+    int k;
+    Pose L;
+    const KfRec* rec;
+    bool place, seg;
+  };
+  std::vector<Pose> bL_;              // local poses as handed over
+  std::vector<const KfRec*> bK_;      // their records
+  std::vector<int> bstarts_, bplaces_;
+  int bk_seg_kf_ = -1, bk_last_step_ = 0;
+  int hand_next_ = 0;                 // tracker: the next keyframe to hand over
+  std::mutex bq_mu_;
+  std::condition_variable bq_cv_;
+  std::deque<BkKf> bq_;
+  bool bq_stop_ = false;
+  std::thread bk_th_;
+  mutable std::mutex dc_mu_;          // guards dcor_ (written by the back end, read by the tracker)
+  std::mutex bst_mu_;                 // guards bst_ and the back end's perf sums
+  KfStats bst_;                       // the back end's statistics not merged yet
+  double bpf_step_s_ = 0, bpf_step_max_s_ = 0;
+  int bpf_steps_ = 0;
+  std::atomic<int> bk_opts_{0};       // optimisations applied (the viewer re-sends poses)
+
+  void bk_edge(int a, int b) {  // add_graph_edge on the back end's local poses
+    const Pose z = comp(inv(bL_[a]), bL_[b]);
+    const double dist = std::hypot(z.x, z.y);
+    const double st = kp_.g_sig_t + kp_.g_sig_tk * dist;
+    double sr = kp_.g_sig_r + kp_.g_sig_rk * dist;
+    if (bk_seg_kf_ >= 0 && a < bk_seg_kf_ && b >= bk_seg_kf_) {
+      gedges_.push_back({a, b, z, 1e-6, 1e-4, false});
+      return;
+    }
+    if (kp_.g_sig_turn > 0) sr = std::hypot(sr, kp_.g_sig_turn * std::fabs(bK_[b]->turn - bK_[a]->turn));
+    gedges_.push_back({a, b, z, 1 / (st * st), 1 / (sr * sr), false});
+  }
+  Snap bk_snapshot() const {
+    Snap sn;
+    const size_t n = bL_.size();
+    sn.P.resize(n);
+    for (size_t k = 0; k < n; ++k) sn.P[k] = comp(dcor_at(k), bL_[k]);
+    sn.L = bL_;
+    sn.K = bK_;
+    sn.starts = bstarts_;
+    sn.loops = loop_pairs_;
+    sn.places = bplaces_;
+    if (kp_.free_space) {  // the ghost flags of submaps the tracker has closed (final): the others are not searched
+      const int nsub = (int)bstarts_.size();
+      sn.gh.resize(n);
+      for (size_t k = 0; k < n; ++k)
+        if (bK_[k]->submap < nsub - kp_.render_submaps - 1) sn.gh[k] = bK_[k]->gh;
+    }
+    return sn;
+  }
+  void bk_apply(JobOut o) {
+    gedges_.insert(gedges_.end(), o.found.begin(), o.found.end());
+    loop_pairs_.insert(loop_pairs_.end(), o.pairs.begin(), o.pairs.end());
+    if (evw_ && !o.events.empty()) evw_->line(std::move(o.events));
+    pending_ = o.pending, last_opt_ = o.last_opt;
+    if (o.optimised) {
+      const size_t n = o.after.size();
+      std::vector<Pose> d(n);
+      for (size_t k = 0; k < n; ++k) d[k] = comp(o.after[k], inv(o.lsnap[k]));
+      std::lock_guard<std::mutex> lk(dc_mu_);
+      dcor_.swap(d);
+    }
+    bk_opts_ += o.st.optimisations;
+    std::lock_guard<std::mutex> lk(bst_mu_);
+    merge_stats(bst_, o.st);
+    bpf_step_s_ += o.step_s, bpf_step_max_s_ = std::max(bpf_step_max_s_, o.step_s), ++bpf_steps_;
+  }
+  void bk_process(const BkKf& e) {
+    const int k = e.k;
+    bL_.push_back(e.L), bK_.push_back(e.rec);
+    const int sm = e.rec->submap;
+    while ((int)bstarts_.size() <= sm) bstarts_.push_back(k);
+    if (e.seg) bk_seg_kf_ = k;
+    if (e.place) bplaces_.push_back(k);
+    if (k != bstarts_[sm]) bk_edge(bstarts_[sm], k);
+    if (sm > 0) bk_edge(bstarts_[sm - 1], k);
+    if (sm == 0 && k == 0) return;
+    std::vector<int> due;
+    for (int j = bk_last_step_ + 1; j <= k; ++j)
+      if (j % kp_.lc_every == 0) due.push_back(j);
+    if (due.empty() && !(pending_ && k - last_opt_ >= kp_.opt_every)) return;
+    bk_last_step_ = k;
+    Snap sn = bk_snapshot();
+    std::vector<GEdge> edges = gedges_;
+    bk_apply(step(sn, edges, pending_, last_opt_, k, due));
+  }
+  void bk_run() {  // the back end's thread: the hand-overs in order
+    std::unique_lock<std::mutex> lk(bq_mu_);
+    for (;;) {
+      bq_cv_.wait(lk, [this] { return bq_stop_ || !bq_.empty(); });
+      if (bq_.empty()) return;  // stopped and drained
+      BkKf e = bq_.front();
+      bq_.pop_front();
+      lk.unlock();
+      bk_process(e);
+      lk.lock();
+    }
+  }
+  // tracker: hand over the keyframes that left the refinement window (all of them at the end)
+  void bk_handover(bool all) {
+    const int upto = all || kp_.win <= 1 ? (int)kf_.size() : (int)kf_.size() - kp_.win;
+    for (; hand_next_ < upto; ++hand_next_) {
+      const int k = hand_next_;
+      const BkKf e{k, kf_[k].pose, &kf_[k], std::binary_search(places_.begin(), places_.end(), k), seg_kf_ == k};
+      if (!kp_.async) { bk_process(e); continue; }
+      {
+        std::lock_guard<std::mutex> lk(bq_mu_);
+        bq_.push_back(e);
+      }
+      bq_cv_.notify_one();
+      if (!bk_th_.joinable()) bk_th_ = std::thread([this] { bk_run(); });
+    }
+  }
+  void bk_join() {
+    if (!bk_th_.joinable()) return;
+    {
+      std::lock_guard<std::mutex> lk(bq_mu_);
+      bq_stop_ = true;
+    }
+    bq_cv_.notify_one();
+    bk_th_.join();
+  }
+  // tracker: the back end's statistics and step times into the totals
+  void bk_merge_stats() {
+    std::lock_guard<std::mutex> lk(bst_mu_);
+    merge_stats(st_, bst_);
+    bst_ = KfStats{};
+    pf_step_s_ += bpf_step_s_, pf_step_max_s_ = std::max(pf_step_max_s_, bpf_step_max_s_), pf_steps_ += bpf_steps_;
+    bpf_step_s_ = bpf_step_max_s_ = 0, bpf_steps_ = 0;
+  }
+
+  // a step's statistics into the totals (sums, and maxima where a maximum)
+  static void merge_stats(KfStats& A, const KfStats& B) {
+    A.loop_checks += B.loop_checks, A.loop_cands += B.loop_cands, A.loops += B.loops;
+    A.rej_score += B.rej_score, A.rej_ambiguous += B.rej_ambiguous, A.rej_degenerate += B.rej_degenerate;
+    A.rej_inlier += B.rej_inlier, A.rej_consistency += B.rej_consistency;
+    A.optimisations += B.optimisations, A.loop_s += B.loop_s, A.lt_cloud += B.lt_cloud, A.lt_grid += B.lt_grid, A.lt_blur += B.lt_blur,
+    A.lt_coarse += B.lt_coarse, A.lt_refine += B.lt_refine,
+    A.lt_pyr += B.lt_pyr, A.lt_bnb += B.lt_bnb, A.bnb_nodes += B.bnb_nodes, A.bnb_nodes2 += B.bnb_nodes2, A.lt_bnb2 += B.lt_bnb2, A.pyr_built += B.pyr_built,
+    A.pyr_hits += B.pyr_hits, A.opt_s += B.opt_s;
+    A.pyr_mb_max = std::max(A.pyr_mb_max, B.pyr_mb_max);
+    for (int q = 0; q < 5; ++q) A.loops_src[q] += B.loops_src[q];
+    A.cand_sc += B.cand_sc, A.sc_queries += B.sc_queries;
+    // the adaptive search's counters (places is counted by the tracker)
+    A.cand_radius += B.cand_radius, A.cand_overlap += B.cand_overlap, A.cand_place += B.cand_place;
+    A.wide_checks += B.wide_checks, A.big_held += B.big_held, A.big_confirmed += B.big_confirmed;
+    A.big_expired += B.big_expired, A.big_rej_nb += B.big_rej_nb, A.degen_hidden += B.degen_hidden;
+    A.degen_kept += B.degen_kept, A.ridge_kept += B.ridge_kept, A.rej_degen_big += B.rej_degen_big;
+    A.max_win_t = std::max(A.max_win_t, B.max_win_t), A.max_win_r = std::max(A.max_win_r, B.max_win_r);
+    A.max_big_t = std::max(A.max_big_t, B.max_big_t), A.max_big_r = std::max(A.max_big_r, B.max_big_r);
+    A.max_opt_correction = std::max(A.max_opt_correction, B.max_opt_correction);
+  }
+
   void apply(JobOut o) {
     gedges_.insert(gedges_.end(), o.found.begin(), o.found.end());
     loop_pairs_.insert(loop_pairs_.end(), o.pairs.begin(), o.pairs.end());
@@ -1268,24 +1446,7 @@ class KeyframeMap {
       const Pose tc = comp(o.after[n - 1], inv(o.before[n - 1]));
       for (size_t k = 0; k < kf_.size(); ++k) kf_[k].pose = k < n ? o.after[k] : comp(tc, kf_[k].pose);
     }
-    st_.loop_checks += o.st.loop_checks, st_.loop_cands += o.st.loop_cands, st_.loops += o.st.loops;
-    st_.rej_score += o.st.rej_score, st_.rej_ambiguous += o.st.rej_ambiguous, st_.rej_degenerate += o.st.rej_degenerate;
-    st_.rej_inlier += o.st.rej_inlier, st_.rej_consistency += o.st.rej_consistency;
-    st_.optimisations += o.st.optimisations, st_.loop_s += o.st.loop_s, st_.lt_cloud += o.st.lt_cloud, st_.lt_grid += o.st.lt_grid, st_.lt_blur += o.st.lt_blur,
-    st_.lt_coarse += o.st.lt_coarse, st_.lt_refine += o.st.lt_refine,
-    st_.lt_pyr += o.st.lt_pyr, st_.lt_bnb += o.st.lt_bnb, st_.bnb_nodes += o.st.bnb_nodes, st_.bnb_nodes2 += o.st.bnb_nodes2, st_.lt_bnb2 += o.st.lt_bnb2, st_.pyr_built += o.st.pyr_built,
-    st_.pyr_hits += o.st.pyr_hits, st_.opt_s += o.st.opt_s;
-    st_.pyr_mb_max = std::max(st_.pyr_mb_max, o.st.pyr_mb_max);
-    for (int q = 0; q < 5; ++q) st_.loops_src[q] += o.st.loops_src[q];
-    st_.cand_sc += o.st.cand_sc, st_.sc_queries += o.st.sc_queries;
-    // the adaptive search's counters (places is counted by the tracker)
-    st_.cand_radius += o.st.cand_radius, st_.cand_overlap += o.st.cand_overlap, st_.cand_place += o.st.cand_place;
-    st_.wide_checks += o.st.wide_checks, st_.big_held += o.st.big_held, st_.big_confirmed += o.st.big_confirmed;
-    st_.big_expired += o.st.big_expired, st_.big_rej_nb += o.st.big_rej_nb, st_.degen_hidden += o.st.degen_hidden;
-    st_.degen_kept += o.st.degen_kept, st_.ridge_kept += o.st.ridge_kept, st_.rej_degen_big += o.st.rej_degen_big;
-    st_.max_win_t = std::max(st_.max_win_t, o.st.max_win_t), st_.max_win_r = std::max(st_.max_win_r, o.st.max_win_r);
-    st_.max_big_t = std::max(st_.max_big_t, o.st.max_big_t), st_.max_big_r = std::max(st_.max_big_r, o.st.max_big_r);
-    st_.max_opt_correction = std::max(st_.max_opt_correction, o.st.max_opt_correction);
+    merge_stats(st_, o.st);
     st_.async_applied += kp_.async;
   }
 
@@ -2235,6 +2396,19 @@ class KeyframeMap {
     pf_block_s_ = pf_block_max_s_ = pf_step_s_ = pf_step_max_s_ = 0, pf_steps_ = 0;
   }
   void finish() {
+    if (kp_.decouple) {
+      bk_handover(true);
+      bk_join();
+      if (kp_.graph && std::any_of(gedges_.begin(), gedges_.end(), [](const GEdge& e) { return e.loop; })) {
+        Snap sn = bk_snapshot();
+        optimise(3 * kp_.gn_iters, sn.P, gedges_, bst_);
+        std::lock_guard<std::mutex> lk(dc_mu_);
+        dcor_.resize(sn.P.size());
+        for (size_t k = 0; k < sn.P.size(); ++k) dcor_[k] = comp(sn.P[k], inv(sn.L[k]));
+      }
+      bk_merge_stats();
+      return;
+    }
     if (job_.valid()) apply(job_.get());
     if (kp_.async && kp_.async_delay < 0) {
       if (kp_.graph && !kf_.empty() && (int)kf_.size() - 1 - last_launch_ >= kp_.lc_every) {
@@ -2738,7 +2912,7 @@ class KeyframeMap {
     parts->reserve((size_t)(end - o));
     const Pose io = inv(kf_[o].pose);
     for (int k = o; k < end; ++k) parts->push_back({comp(io, kf_[k].pose), &kf_[k], kf_[k].gh, kf_[k].gx});
-    const Pose op = kf_[o].pose;
+    const Pose op = global_pose(o);
     std::shared_ptr<const FsGrid> grid;
     if (kp_.free_space && sm < (int)fs_.size()) {
       const bool open = sm + 1 >= (int)starts_.size();
@@ -2793,10 +2967,13 @@ class KeyframeMap {
     if (!evw_) return;
     auto sm = std::make_shared<std::vector<Pose>>();
     sm->reserve(starts_.size());
-    for (size_t q = 0; q < starts_.size(); ++q) sm->push_back(kf_[starts_[q]].pose);
+    for (size_t q = 0; q < starts_.size(); ++q) sm->push_back(global_pose(starts_[q]));
     const size_t from = all ? 0 : ev_traj_sent_ - ev_traj_sent_ % 4;
     auto tr = std::make_shared<std::vector<std::pair<float, float>>>();
-    for (size_t k = from; k < kf_.size(); k += 4) tr->push_back({(float)kf_[k].pose.x, (float)kf_[k].pose.y});
+    for (size_t k = from; k < kf_.size(); k += 4) {
+      const Pose g = global_pose(k);
+      tr->push_back({(float)g.x, (float)g.y});
+    }
     ev_traj_sent_ = kf_.size();
     evw_->push(-1, [sm, tr, from]() {
       std::string out = "{\"e\":\"poses\",\"sm\":[";
@@ -2827,7 +3004,7 @@ class KeyframeMap {
         for (int sm = ev_closed_; sm < closed; ++sm) fs_queue_.insert(sm);
         for (int sm = 0; sm < ev_closed_; ++sm)
           for (int q = ev_closed_; q < closed; ++q)
-            if (std::hypot(kf_[starts_[sm]].pose.x - kf_[starts_[q]].pose.x, kf_[starts_[sm]].pose.y - kf_[starts_[q]].pose.y) <=
+            if (pose_dist(starts_[sm], starts_[q]) <=
                     kp_.fs_cross_r && fs_overlap(sm, q)) {
               fs_queue_.insert(sm);
               break;
@@ -2845,7 +3022,7 @@ class KeyframeMap {
       for (int sm = 0; sm < ev_closed_; ++sm) {
         bool near = false;
         for (int q = ev_closed_; q < closed && !near; ++q)
-          near = std::hypot(kf_[starts_[sm]].pose.x - kf_[starts_[q]].pose.x, kf_[starts_[sm]].pose.y - kf_[starts_[q]].pose.y) <=
+          near = pose_dist(starts_[sm], starts_[q]) <=
                      kp_.fs_cross_r && fs_overlap(sm, q);
         if (near && fs_classify(sm, true)) ev_submap(sm);
       }

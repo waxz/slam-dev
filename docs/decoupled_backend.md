@@ -64,14 +64,17 @@ can matter. Q1 measures it.
 | Q1 ✗ | *(measured)* | **fails the gate**: the window bends. Over aces / intel / mit-killian / fr079 (100 / 479 / 595 / 169 applied optimisations) the non-rigid part is p50 0.5–0.9 cm, p99 8–11 cm, max 12–22 cm (rotation p99 0.5–1.3°); 32–46 % of the corrections bend the window by more than 1 cm. The back end corrects drift inside the 2 active submaps, which a fully decoupled tracker would no longer see. Q2 decides whether that costs accuracy; if it does, the fallback is to adopt corrections at submap boundaries (below) |
 | Q2 | prototype `--decouple`: `apply()` writes `G` into a separate array; the front end keeps `L`; no `corr` to the tracker; output `G` | relation error within ±3 % of today's synchronous run on the five Freiburg logs; synchronous and asynchronous runs byte-identical |
 | Q2 ✓ | *(measured, `--decouple`: per-keyframe corrections, global = D_k ∘ local; the tracker keeps its local poses and map; synchronous)* | **passes**: the same accuracy on every log (cm / deg, coupled → decoupled): intel 1.5 / 0.26 → 1.5 / 0.25, aces 3.4 / 0.31 → 3.4 / 0.31, mit-killian 2.6 / 0.29 → 2.6 / 0.29, mit-csail 3.0 / 0.37 → 3.0 / 0.38, fr079 4.3 / 0.45 → 4.3 / 0.46. The window bending of Q1 does not cost accuracy: the tracker does as well in its own local frame, and the submap-boundary fallback is not needed. Without the flag the runs are byte-identical to before (five logs). Decoupled synchronous and `--async-delay 3` are not identical yet: the back end still runs on the tracker's schedule (D2) |
-| Q3 | mit-killian at 10×, asynchronous, decoupled | the tracking thread's worst frame: no back-end wait at all (today up to 252 ms with `--async-delay 3`) |
+| Q3 ✓ | mit-killian at 10×, asynchronous, decoupled (D2, viewer options, free space, events) | **done**: cycle mean 9.8 ms, worst frame 56 ms, p99 17 ms (`--async-delay 3`: 17.4 / 252 / 149 ms; before the free-space fix 33.4 / 2,125 / 1,450 ms); the back end's time on the tracking thread 0.0 ms per frame (max 2.1 ms) |
+| *(was)* | mit-killian at 10×, asynchronous, decoupled | the tracking thread's worst frame: no back-end wait at all (today up to 252 ms with `--async-delay 3`) |
 
 ## Milestones (after the quick tests)
 
 | | work | check |
 |---|---|---|
-| D1 | split `KfRec`: an immutable record plus the back end's pose arrays; the front end's window refinement on local poses | file runs byte-identical to Q2's prototype |
-| D2 | the back end on its own thread, fed by a keyframe queue, with a keyframe-counted schedule; free `--async` and `--async-delay` removed (one mode); `--sync` runs the same back end inline | sync = async byte-identical on all logs, at any speed; worst frame on killian at 10× within the budget |
+| D1 ✓ | *(done with D2)* the keyframe handed over once it leaves the refinement window (its local pose final); the back end reads only the record pointer and its own copies | — |
+| *(was)* D1 | split `KfRec`: an immutable record plus the back end's pose arrays; the front end's window refinement on local poses | file runs byte-identical to Q2's prototype |
+| D2 ✓ | `--decouple`: the back end processes the hand-overs in order (inline synchronous, or on its thread with `--async`), keyframe-counted schedule, its own edges, submap starts, places, loop pairs, corrections (published under a lock) | **done**: synchronous = asynchronous byte-identical on all five Freiburg logs, and on mit-killian with the viewer's options, free space and events at 10×; accuracy unchanged; default runs (no `--decouple`) byte-identical to before |
+| *(was)* D2 | the back end on its own thread, fed by a keyframe queue, with a keyframe-counted schedule; free `--async` and `--async-delay` removed (one mode); `--sync` runs the same back end inline | sync = async byte-identical on all logs, at any speed; worst frame on killian at 10× within the budget |
 | D3 | free space and the viewer output on the back end | the viewer unchanged; the tracking thread's viewer phase 0 |
 | D4 | the back end behind fastmq (`slam.pose`, `slam.submap`, ...) as in process_split | M3–M5 of process_split |
 
