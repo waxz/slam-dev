@@ -61,6 +61,7 @@ can matter. Q1 measures it.
 | | test | gate |
 |---|---|---|
 | Q1 | probe in `apply()`: for every applied optimisation, the **non-rigid** part of the correction within the active window (2 submaps). Fit the rigid transform of the newest keyframe; the deviation of every other active keyframe from it; distribution over aces, mit-killian, intel | p99 below the scan matcher's noise (about 1 cm, 0.1°): then decoupling cannot change tracking |
+| Q1 ✗ | *(measured)* | **fails the gate**: the window bends. Over aces / intel / mit-killian / fr079 (100 / 479 / 595 / 169 applied optimisations) the non-rigid part is p50 0.5–0.9 cm, p99 8–11 cm, max 12–22 cm (rotation p99 0.5–1.3°); 32–46 % of the corrections bend the window by more than 1 cm. The back end corrects drift inside the 2 active submaps, which a fully decoupled tracker would no longer see. Q2 decides whether that costs accuracy; if it does, the fallback is to adopt corrections at submap boundaries (below) |
 | Q2 | prototype `--decouple`: `apply()` writes `G` into a separate array; the front end keeps `L`; no `corr` to the tracker; output `G` | relation error within ±3 % of today's synchronous run on the five Freiburg logs; synchronous and asynchronous runs byte-identical |
 | Q3 | mit-killian at 10×, asynchronous, decoupled | the tracking thread's worst frame: no back-end wait at all (today up to 252 ms with `--async-delay 3`) |
 
@@ -72,6 +73,13 @@ can matter. Q1 measures it.
 | D2 | the back end on its own thread, fed by a keyframe queue, with a keyframe-counted schedule; free `--async` and `--async-delay` removed (one mode); `--sync` runs the same back end inline | sync = async byte-identical on all logs, at any speed; worst frame on killian at 10× within the budget |
 | D3 | free space and the viewer output on the back end | the viewer unchanged; the tracking thread's viewer phase 0 |
 | D4 | the back end behind fastmq (`slam.pose`, `slam.submap`, ...) as in process_split | M3–M5 of process_split |
+
+## If Q2 shows a cost: corrections at submap boundaries
+
+The front end adopts the back end's poses for its local map only when a new submap opens: it takes the result for the
+keyframes up to one submap back, counted in keyframes, so it stays reproducible. It waits only if the back end has
+fallen a whole submap behind, which is rare, against every `--async-delay` keyframes today. Between boundaries it
+tracks undisturbed. The window then gets the back end's in-window corrections, one submap late.
 
 ## Risks
 
