@@ -7,6 +7,7 @@
 | [datasets.md](datasets.md) | the data in use and for future tests: Freiburg, OpenLORIS, the simulator, Cartographer's public bags (evaluated, first picks) |
 | [openloris.md](openloris.md) | OpenLORIS-Scene: download, conversion (`scripts/openloris_reader.py`), the ground truth's frame, results |
 | [options.md](options.md) | every `ct_frontend` option, with its measured effect |
+| [decoupled_backend.md](decoupled_backend.md) | **plan: a front end that never waits**: local SLAM (local poses, never written by the back end) and global SLAM (in-order keyframe queue, keyframe-counted schedule): reproducible and non-blocking; quick tests Q1–Q3, milestones D1–D4 |
 | [process_split.md](process_split.md) | **design: three processes over fastmq** (data loader, SLAM, web UI): topics and their modes, determinism in replay, milestones M0–M5 with checks, risks |
 | [revisit_events.md](revisit_events.md) | **evaluation: revisits as events** (reduced pose graph): on mit-killian half the submaps add < 25 % new area, 2,420 loops onto 139 submaps; design, risks, quick tests |
 | [odometry_sync_and_threads.md](odometry_sync_and_threads.md) | **real-time odometry and a deterministic back end**: the stamped odometry stream (interpolation at run time, covariance, late correction, online time offset); one back-end step for sync and async (`--async-delay`); lessons learned |

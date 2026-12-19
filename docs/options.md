@@ -4,6 +4,12 @@
 ct_frontend <scans_odom_imu_bt.bin> <out.tum> [options]
 ```
 
+The input can also be **sensor topics** (`ct_frontend fastmq:PREFIX out.tum ...`): what `data_loader in.bin --prefix
+PREFIX --speed s` (or a driver) publishes over fastmq ([process_split.md](process_split.md), `sensor_topics.hpp`). The
+loader replays the file at its stamps × speed (0: as fast as SLAM takes it), with back-pressure; the front end then
+gives the same trajectory as the file run (aces, the front end at both speeds: byte-identical). Both are built when
+fastmq's headers are found (`FASTMQ_INCLUDE_DIR`, default: a fastmq checkout next to this repository).
+
 Without `--slam` it runs the front end alone (scan-to-map tracking). Every option below is off by default, and the
 default output does not change when an option is added to the code. The benchmark configuration is in
 [benchmark.md](benchmark.md).

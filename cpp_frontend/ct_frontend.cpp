@@ -42,6 +42,10 @@
 #include <list>
 #include <tuple>
 #include <mutex>
+#include "scan_file.hpp"
+#ifdef CT_WITH_FASTMQ
+#include "sensor_topics.hpp"
+#endif
 #include <condition_variable>
 #include <cstdarg>
 #ifdef CT_WITH_CERES
@@ -400,50 +404,6 @@ inline void add_res(double H[6][6], double g[6], const double J[6], double r, do
   }
 }
 
-struct Data {
-  int n = 0, N = 0;
-  double dt = 0;
-  std::vector<double> t, ang, beam_time, odom;
-  std::vector<float> scans;
-  // optional ODS1 block: the odometry stream (laser pose in the odometry frame at each message's own stamp) and,
-  // if given, each message's covariance of the motion since the previous message (body frame, xx xy xt yy yt tt)
-  std::vector<double> os_t, os_p, os_cov;
-};
-
-bool load(const char* path, Data& d) {
-  FILE* f = std::fopen(path, "rb");
-  if (!f) return false;
-  int32_t hdr[2];
-  bool ok = std::fread(hdr, 4, 2, f) == 2;
-  d.n = hdr[0]; d.N = hdr[1];
-  ok = ok && std::fread(&d.dt, 8, 1, f) == 1;
-  d.t.resize(d.n); d.ang.resize(d.N); d.beam_time.resize(d.N); d.scans.resize(static_cast<size_t>(d.n) * d.N);
-  d.odom.resize(3 * static_cast<size_t>(d.n));
-  ok = ok && std::fread(d.t.data(), 8, d.n, f) == static_cast<size_t>(d.n);
-  ok = ok && std::fread(d.ang.data(), 8, d.N, f) == static_cast<size_t>(d.N);
-  ok = ok && std::fread(d.beam_time.data(), 8, d.N, f) == static_cast<size_t>(d.N);
-  ok = ok && std::fread(d.scans.data(), 4, d.scans.size(), f) == d.scans.size();
-  ok = ok && std::fread(d.odom.data(), 8, d.odom.size(), f) == d.odom.size();
-  char magic[4];
-  const size_t got = ok ? std::fread(magic, 1, 4, f) : 0;
-  if (ok && got == 4 && std::memcmp(magic, "ODS1", 4) == 0) {
-    int32_t h2[2];
-    ok = std::fread(h2, 4, 2, f) == 2 && h2[0] >= 0;
-    if (ok) {
-      const size_t m = static_cast<size_t>(h2[0]);
-      d.os_t.resize(m), d.os_p.resize(3 * m);
-      ok = std::fread(d.os_t.data(), 8, m, f) == m && std::fread(d.os_p.data(), 8, 3 * m, f) == 3 * m;
-      if (ok && h2[1]) d.os_cov.resize(6 * m), ok = std::fread(d.os_cov.data(), 8, 6 * m, f) == 6 * m;
-    }
-    char extra;
-    ok = ok && std::fread(&extra, 1, 1, f) == 0;
-  } else {
-    ok = ok && got == 0;  // nothing else may follow (the old format carried a start pose)
-  }
-  std::fclose(f);
-  return ok;
-}
-
 // The odometry stream (ODS1), queried causally: what a live system knows at a given time.
 struct OdomStream {
   std::vector<double> t, x, y, th;  // th unwrapped
@@ -456,6 +416,12 @@ struct OdomStream {
       x[k] = d.os_p[3 * k], y[k] = d.os_p[3 * k + 1], th[k] = d.os_p[3 * k + 2];
       if (k) th[k] = th[k - 1] + wrap(th[k] - th[k - 1]);
     }
+  }
+  // a message as it arrives (topic input): the heading unwrapped as in set()
+  void append(double ts, double px, double py, double pth, const double* c6) {
+    const double u = th.empty() ? pth : th.back() + wrap(pth - th.back());
+    t.push_back(ts), x.push_back(px), y.push_back(py), th.push_back(u);
+    if (c6) cov.insert(cov.end(), c6, c6 + 6);
   }
   struct Q {
     Pose p;               // pose at tq
@@ -525,6 +491,105 @@ void odom_increment(const OdomStream& os, const OdomStream::Q& A, const OdomStre
     C[0] += bl * bl + el * el, C[4] += bl * bl + el * el, C[8] += br * br + er * er;
   }
 }
+
+#ifdef CT_WITH_FASTMQ
+// Input from sensor topics (`fastmq:PREFIX`, sensor_topics.hpp; data_loader or a driver publishes them). The same Data
+// is filled as the messages arrive: scan i is processed once scan i+1 is there (its stamp ends the sweep), and an
+// odometry query at time t waits for the stream to pass t. The loader publishes in stamp order, so the front end then
+// holds exactly the messages a file run uses at that point: the run is the same as the file run.
+class TopicInput {
+ public:
+  explicit TopicInput(const std::string& prefix)
+      : meta_(sensor_topics::topic(prefix, "meta"), opts()), scan_(sensor_topics::topic(prefix, "scan"), opts()),
+        odom_(sensor_topics::topic(prefix, "odom"), opts()) {}
+  // the META message: sizes, beam geometry, the first and last stamps; Data sized for every scan
+  bool init(Data& d) {
+    auto* b = new sensor_topics::MetaBlob{};
+    bool got = false;
+    for (int k = 0; k < 600 && !got; ++k) got = meta_.receive(*b, std::chrono::milliseconds(100)) && b->type == sensor_topics::META;
+    if (got) {
+      std::memcpy(&h_, b->data, sizeof h_);
+      d.n = (int)h_.n_scans, d.N = (int)h_.beams, d.dt = h_.scan_period;
+      d.ang.resize(d.N), d.beam_time.resize(d.N);
+      std::memcpy(d.ang.data(), b->data + sizeof h_, 8 * (size_t)d.N);
+      std::memcpy(d.beam_time.data(), b->data + sizeof h_ + 8 * (size_t)d.N, 8 * (size_t)d.N);
+      d.t.assign(d.n, 0.0), d.scans.assign((size_t)d.n * d.N, 0.f), d.odom.assign(3 * (size_t)d.n, 0.0);
+      d.t.front() = h_.t_first, d.t.back() = h_.t_last;
+    }
+    delete b;
+    return got;
+  }
+  const sensor_topics::MetaHead& meta() const { return h_; }
+  int received() const { return got_; }
+  bool scans_ended() const { return scan_end_; }
+  // block until scan k has arrived (true) or the scans ended before it (false); the odometry is drained meanwhile
+  bool need(Data& d, int k, OdomStream* os) {
+    while (got_ <= k && !scan_end_) {
+      if (!pump_scan(d) && !(os && pump_odom(*os))) std::this_thread::sleep_for(std::chrono::microseconds(50));
+    }
+    return got_ > k;
+  }
+  // block until the odometry stream has a message stamped after t (or has ended): every message up to t is then held
+  void odom_until(Data& d, OdomStream& os, double t) {
+    while (!odom_end_ && (os.t.size() < 2 || os.t.back() <= t)) {
+      if (!pump_odom(os) && !pump_scan(d)) std::this_thread::sleep_for(std::chrono::microseconds(50));
+    }
+  }
+  // the stream's implausible pairs so far (the load-time check of a file run, made as messages arrive)
+  long pairs() const { return pairs_; }
+  long bad() const { return bad_; }
+
+ private:
+  static fastmq::NodeOptions opts() {
+    fastmq::NodeOptions o;
+    o.policy = fastmq::WaitPolicy::Hybrid;
+    o.connect_timeout = std::chrono::milliseconds(60000);
+    return o;
+  }
+  bool pump_scan(Data& d) {
+    if (scan_end_ || !scan_.try_receive(sb_)) return false;
+    if (sb_.type == sensor_topics::END) { scan_end_ = true; return true; }
+    sensor_topics::ScanHead hd;
+    std::memcpy(&hd, sb_.data, sizeof hd);
+    const int i = hd.index;
+    if (i < 0 || i >= d.n || (int)hd.beams != d.N) return true;
+    d.t[i] = hd.stamp;
+    std::memcpy(&d.odom[3 * (size_t)i], hd.odom, sizeof hd.odom);
+    std::memcpy(&d.scans[(size_t)i * d.N], sb_.data + sizeof hd, 4 * (size_t)d.N);
+    got_ = std::max(got_, i + 1);
+    return true;
+  }
+  bool pump_odom(OdomStream& os) {
+    if (odom_end_ || !odom_.try_receive(ob_)) return false;
+    if (ob_.type == sensor_topics::END) { odom_end_ = true; return true; }
+    sensor_topics::OdomMsg m;
+    std::memcpy(&m, ob_.data, sizeof m);
+    if (!os.t.empty()) {
+      const double dt = m.stamp - os.t.back();
+      const double ds = std::hypot(m.x - os.x.back(), m.y - os.y.back());
+      const double dth = std::fabs(wrap(m.th - os.th.back()));
+      if (!(ds < 1e-4 && dth < 1e-4)) bad_ += (dt <= 0 || ds > vmax_ * dt + 0.01 || dth > wmax_ * dt + 0.01);
+      ++pairs_;
+    }
+    os.append(m.stamp, m.x, m.y, m.th, m.has_cov ? m.cov : nullptr);
+    return true;
+  }
+ public:
+  void set_plausible(double vmax, double wmax) { vmax_ = vmax, wmax_ = wmax; }
+
+ private:
+  fastmq::InlineSubscriber<sensor_topics::MetaBlob, sensor_topics::kMetaCap> meta_;
+  fastmq::InlineSubscriber<sensor_topics::ScanBlob, sensor_topics::kScanCap> scan_;
+  fastmq::InlineSubscriber<sensor_topics::OdomBlob, sensor_topics::kOdomCap> odom_;
+  sensor_topics::MetaHead h_{};
+  sensor_topics::ScanBlob sb_{};
+  sensor_topics::OdomBlob ob_{};
+  int got_ = 0;
+  bool scan_end_ = false, odom_end_ = false;
+  long pairs_ = 0, bad_ = 0;
+  double vmax_ = 2.0, wmax_ = 4.0;
+};
+#endif
 
 bool inv3(const double C[9], double W[9]) {
   const double a = C[0], b = C[1], c = C[2], d = C[3], e = C[4], f = C[5], g = C[6], h = C[7], i = C[8];
@@ -1075,7 +1140,24 @@ int main(int argc, char** argv) {
     else { std::fprintf(stderr, "unknown option %s\n", s.c_str()); return 2; }
   }
   Data d;
-  if (!load(argv[1], d)) { std::fprintf(stderr, "cannot read %s\n", argv[1]); return 1; }
+  // the input: a file, or sensor topics (`fastmq:PREFIX`: data_loader or a driver publishes them; filled as they come)
+  bool from_topics = false;
+#ifdef CT_WITH_FASTMQ
+  std::unique_ptr<TopicInput> topics;
+  if (std::strncmp(argv[1], "fastmq:", 7) == 0) {
+    from_topics = true;
+    try {
+      topics = std::make_unique<TopicInput>(argv[1] + 7);
+    } catch (const std::exception& ex) {
+      std::fprintf(stderr, "cannot connect to %s: %s\n", argv[1], ex.what());
+      return 1;
+    }
+    topics->set_plausible(P.odom_vmax, P.odom_wmax);
+    if (!topics->init(d)) { std::fprintf(stderr, "no meta message on %s\n", argv[1]); return 1; }
+    P.realtime = 0;  // the publisher paces the input
+  }
+#endif
+  if (!from_topics && !load(argv[1], d)) { std::fprintf(stderr, "cannot read %s\n", argv[1]); return 1; }
   const int n = d.n, N = d.N;
   // the odometry stream (ODS1): per-scan odometry built causally at run time, with a covariance per increment
   OdomStream ostream;
@@ -1096,7 +1178,10 @@ int main(int argc, char** argv) {
                            "(stamps not when the poses were taken); using the per-scan odometry\n",
                    100 * os_bad_frac, P.odom_vmax, P.odom_wmax);
   }
-  const bool use_os = !ostream.empty() && os_bad_frac <= P.odom_bad_max;
+  bool use_os = !ostream.empty() && os_bad_frac <= P.odom_bad_max;
+#ifdef CT_WITH_FASTMQ
+  if (from_topics) use_os = P.odom_stream && P.odom_prior && topics->meta().has_stream;  // checked as messages arrive
+#endif
   double tau_est = P.odom_offset;  // odometry-to-scan time offset (s), estimated online
   double cur_C[9] = {}, cur_W[9] = {};
   const double* cur_odom_info = nullptr;  // the current scan's odometry information (the matcher's prior)
@@ -1115,12 +1200,17 @@ int main(int argc, char** argv) {
 
   // odometry delta of each sweep i: from t_i to t_{i+1}, in the body frame at t_i
   std::vector<Pose> dod(n);
-  for (int i = 0; i + 1 < n; ++i) {
-    const Pose a{d.odom[3 * i], d.odom[3 * i + 1], d.odom[3 * i + 2]};
-    const Pose b{d.odom[3 * i + 3], d.odom[3 * i + 4], d.odom[3 * i + 5]};
-    dod[i] = comp(inv(a), b);
-  }
-  if (n > 1) dod[n - 1] = dod[n - 2];
+  int dod_done = 0;  // dod[0, dod_done) computed (topic input: as the scans arrive)
+  auto fill_dod = [&](int have) {  // scans [0, have) are in d
+    for (; dod_done + 1 < have; ++dod_done) {
+      const int i = dod_done;
+      const Pose a{d.odom[3 * i], d.odom[3 * i + 1], d.odom[3 * i + 2]};
+      const Pose b{d.odom[3 * i + 3], d.odom[3 * i + 4], d.odom[3 * i + 5]};
+      dod[i] = comp(inv(a), b);
+    }
+    if (have == n && n > 1 && dod_done == n - 1) dod[n - 1] = dod[n - 2], dod_done = n;
+  };
+  if (!from_topics) fill_dod(n);
 
   // basin test: perturbations (translation m, rotation rad) with random directions;
   // mode 0 moves only the initial guess, mode 1 also the continuity anchor (a wrong prediction)
@@ -1290,6 +1380,10 @@ int main(int argc, char** argv) {
   double rt_first = -1, rt_wall0 = 0;  // --realtime: the first scan's log time and wall time
   // the sensor's frame period (median interval of the log): the budget per frame is period / speed
   double sensor_period = 0.1;
+#ifdef CT_WITH_FASTMQ
+  if (from_topics) sensor_period = topics->meta().period_median;  // the same median, taken by the publisher
+  else
+#endif
   {
     std::vector<double> dts;
     for (int k = 1; k < n; ++k)
@@ -1328,6 +1422,24 @@ int main(int argc, char** argv) {
   }
   int last_run = -1, n_segs = 0;
   for (int i = 0; i < n; ++i) {
+#ifdef CT_WITH_FASTMQ
+    if (from_topics) {  // scan i and the next one (its stamp ends the sweep) from the topics
+      if (!topics->need(d, i, &ostream)) {
+        std::fprintf(stderr, "the scans ended after %d of %d\n", topics->received(), n);
+        break;
+      }
+      topics->need(d, std::min(i + 1, n - 1), &ostream);
+      fill_dod(topics->received());
+      // the stream's stamps checked as they arrive (a file run checks them at load): rejected once 50 pairs show
+      // more than odom_bad_max implausible ones; the per-scan odometry from then on
+      if (use_os && topics->pairs() >= 50 && (double)topics->bad() / topics->pairs() > P.odom_bad_max) {
+        use_os = false, os_bad_frac = (double)topics->bad() / topics->pairs();
+        std::fprintf(stderr, "odometry stream rejected at scan %d: %.1f %% of %ld message pairs imply more than %.1f m/s "
+                             "or %.1f rad/s; using the per-scan odometry\n", i, 100 * os_bad_frac, topics->pairs(),
+                     P.odom_vmax, P.odom_wmax);
+      }
+    }
+#endif
     if (!run_scan[i]) continue;
     if ((last_run >= 0 && seg_start[i]) || (last_run < 0 && i > 0 && !si_t.empty())) {
       // a later segment (or the first one, with --seg-init): its start pose; later ones get a weak link in the graph
@@ -1354,6 +1466,9 @@ int main(int argc, char** argv) {
     if (use_os) {  // this sweep's odometry from the stream: what has arrived by its end (+ odom_wait)
       const double tb_s = i + 1 < n ? d.t[i + 1] : d.t[i] + d.dt;
       const double avail = tb_s + tau_est + P.odom_wait;
+#ifdef CT_WITH_FASTMQ
+      if (from_topics) topics->odom_until(d, ostream, avail);  // every message up to `avail` is then held
+#endif
       const OdomStream::Q A = ostream.at(d.t[i] + tau_est, avail, P.odom_extrap_max);
       const OdomStream::Q B = ostream.at(tb_s + tau_est, avail, P.odom_extrap_max);
       // late correction: this sweep's start was predicted as the last sweep's end (os_prev_B); newer messages may
@@ -1653,6 +1768,9 @@ int main(int argc, char** argv) {
       double excite = 0;
       for (const auto& w : tau_win) excite += std::fabs(w.dth);
       if (tau_win.size() >= 100 && tau_win.size() % 25 == 0 && excite > 1.0) {
+#ifdef CT_WITH_FASTMQ
+        if (from_topics) topics->odom_until(d, ostream, d.t[std::min(i + 1, n - 1)] + tau_est + 0.3 + P.odom_wait);
+#endif
         auto cost = [&](double tau) {
           double c = 0;
           for (const auto& w : tau_win) {
