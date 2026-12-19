@@ -44,15 +44,41 @@ Full-resolution image and interactive map (zoom to the 5 cm cells, hover readout
 The five classic 2-D logs have **no ground-truth trajectory**. Their reference is a set of manually verified relative
 poses between pairs of scans (Kümmerle et al. 2009): the "relations".
 
-| log | relations | ours: translation (cm) | ours: rotation (°) | worst | Cartographer [H16] | graph mapping [K09] | GMapping / RBPF [K09] |
-|---|---|---|---|---|---|---|---|
-| intel | 2,984 | **1.48** ± 1.05 | **0.25** ± 0.25 | 10.2 cm, 3.2° | 2.29 / 0.45 | 3.1 / 1.3 | 7.0 / 3.0 |
-| aces | 1,279 | **3.39** ± 3.27 | **0.31** ± 0.29 | 41.6 cm, 2.0° | 3.75 / 0.37 | 4.4 / 0.40 | 6.0 / 1.2 |
-| mit-killian | 4,677 | **2.62** ± 2.36 | **0.29** ± 0.26 | 76.0 cm, 3.0° | 3.95 / 0.35 | 5.0 / 0.50 | 12.2 / 0.8 |
-| mit-csail | 1,172 | 2.98 ± 3.18 | 0.38 ± 0.40 | 56.4 cm, 4.6° | 3.19 / 0.37 | **0.4 / 0.05** | 4.9 / 0.6 |
-| fr079 | 1,685 | **4.32** ± 3.35 | **0.46** ± 0.49 | 21.8 cm, 5.3° | 4.52 / 0.54 | 5.6 / 0.60 | 6.1 / 0.6 |
+<!-- tables:freiburg -->
+**Translational error (m), mean ± std**
 
-The comparison columns give translation (cm) / rotation (°), as reported by their authors:
+| log | relations | Ours | Cartographer [H16] | Graph mapping [K09] | RBPF, 50 particles [K09] | Scan matching [K09] |
+|---|---:|---:|---:|---:|---:|---:|
+| intel | 2,984 | **0.015 ± 0.010** | 0.023 ± 0.024 | 0.031 ± 0.026 | 0.070 ± 0.083 | 0.220 ± 0.296 |
+| aces | 1,279 | **0.034 ± 0.033** | 0.037 ± 0.043 | 0.044 ± 0.044 | 0.060 ± 0.049 | 0.173 ± 0.614 |
+| mit-killian | 4,677 | **0.026 ± 0.024** | 0.040 ± 0.049 | 0.050 ± 0.056 | 0.122 ± 0.386 | 1.651 ± 4.138 |
+| mit-csail | 1,172 | 0.030 ± 0.032 | 0.032 ± 0.036 | **0.004 ± 0.009** | 0.049 ± 0.049 | 0.106 ± 0.325 |
+| fr079 | 1,685 | **0.043 ± 0.033** | 0.045 ± 0.035 | 0.056 ± 0.042 | 0.061 ± 0.044 | 0.258 ± 0.427 |
+
+**Rotational error (deg), mean ± std**
+
+| log | relations | Ours | Cartographer [H16] | Graph mapping [K09] | RBPF, 50 particles [K09] | Scan matching [K09] |
+|---|---:|---:|---:|---:|---:|---:|
+| intel | 2,984 | **0.25 ± 0.25** | 0.45 ± 1.33 | 1.3 ± 4.7 | 3.0 ± 5.3 | 1.7 ± 4.8 |
+| aces | 1,279 | **0.31 ± 0.29** | 0.37 ± 0.47 | 0.4 ± 0.4 | 1.2 ± 1.3 | 1.2 ± 1.5 |
+| mit-killian | 4,677 | **0.29 ± 0.26** | 0.35 ± 0.35 | 0.5 ± 0.5 | 0.8 ± 0.81 | 2.3 ± 4.5 |
+| mit-csail | 1,172 | 0.38 ± 0.40 | 0.37 ± 0.36 | **0.05 ± 0.08** | 0.6 ± 1.21 | 1.4 ± 4.5 |
+| fr079 | 1,685 | **0.46 ± 0.49** | 0.54 ± 0.72 | 0.6 ± 0.6 | 0.6 ± 0.61 | 1.7 ± 2.1 |
+
+**Worst relation (translation, rotation)**
+
+| log | Ours | Cartographer [H16] | Graph mapping [K09] | RBPF, 50 particles [K09] | Scan matching [K09] |
+|---|---:|---:|---:|---:|---:|
+| intel | 0.102 m, 3.2° | – | 0.229 m, 6.4° | 0.698 m, 34.7° | 1.168 m, 4.5° |
+| aces | 0.416 m, 2.0° | – | 0.347 m, 3.5° | 0.433 m, 7.9° | 4.869 m, 12.1° |
+| mit-killian | 0.760 m, 3.0° | – | 0.765 m, 5.4° | 2.513 m, 7.4° | 19.467 m, 21.6° |
+| mit-csail | 0.564 m, 4.6° | – | 0.096 m, 0.8° | 0.508 m, 18.2° | 3.570 m, 26.3° |
+| fr079 | 0.218 m, 5.3° | – | 0.459 m, 5.4° | 0.856 m, 6.4° | 2.280 m, 9.9° |
+
+Mean ± standard deviation over all relations of each log (Kümmerle et al. 2009, Eq. 4). The errors are non-negative with a long tail, so the standard deviation can exceed the mean, as in the published tables. Bold: the lowest mean in the row. Published values as reported by their authors (translation rounded to 1 mm). Cartographer [H16] reports no maxima.
+<!-- /tables:freiburg -->
+
+Sources of the published results (`scripts/published_results.py`):
 - **[K09]** Kümmerle et al., *On Measuring the Accuracy of SLAM Algorithms*, Autonomous Robots 2009. Its graph mapping
   and RBPF results used scan matching as a preprocessing step for the odometry.
 - **[H16]** Hess et al., *Real-Time Loop Closure in 2D LIDAR SLAM*, ICRA 2016, tuned per dataset by its authors.
@@ -65,14 +91,16 @@ Our settings were developed on these logs, so this is **not a held-out test**.
 
 ### Datasets with a ground-truth trajectory: ATE and RPE
 
-| dataset | poses | ATE RMSE (cm) | ATE max (cm) | RPE over 1 m: cm (%) / ° | RPE over 10 m: cm (%) / ° |
-|---|---|---|---|---|---|
-| sim: office_ring | 5,744 | 3.8 | 13.7 | 1.4 (1.4 %) / 0.06 | 3.3 (0.3 %) / 0.07 |
-| sim: rooms | 2,328 | 0.3 | 4.3 | 0.2 (0.2 %) / 0.03 | 0.4 (0.0 %) / 0.03 |
-| sim: hub | 6,462 | 3.6 | 12.0 | 1.3 (1.3 %) / 0.05 | 3.6 (0.4 %) / 0.09 |
-| sim: corridor | 1,934 | 15.1 | 36.0 | 1.7 (1.7 %) / 0.06 | 6.5 (0.6 %) / 0.07 |
-| OpenLORIS cafe1-1 | 2,279 | 4.8 | 14.9 | 2.7 (2.7 %) / 0.31 | 7.6 (0.8 %) / 0.38 |
-| OpenLORIS cafe1-2 | 3,603 | 5.5 | 19.0 | 3.8 (3.8 %) / 0.45 | 9.4 (0.9 %) / 0.77 |
+<!-- tables:gt -->
+| dataset | poses | ATE RMSE (cm) | ATE max (cm) | RPE 1 m: translation (cm) | RPE 1 m: rotation (°) | RPE 10 m: translation (cm) | RPE 10 m: rotation (°) |
+|---|---:|---:|---:|---:|---:|---:|---:|
+| sim: office_ring | 5,744 | 3.8 | 13.7 | 1.4 | 0.06 | 3.3 | 0.07 |
+| sim: rooms | 2,328 | 0.3 | 4.3 | 0.2 | 0.03 | 0.4 | 0.03 |
+| sim: hub | 6,462 | 3.6 | 12.0 | 1.3 | 0.05 | 3.6 | 0.09 |
+| sim: corridor | 1,934 | 15.1 | 36.0 | 1.7 | 0.06 | 6.5 | 0.07 |
+| OpenLORIS cafe1-1 | 2,279 | 4.8 | 14.9 | 2.7 | 0.31 | 7.6 | 0.38 |
+| OpenLORIS cafe1-2 | 3,603 | 5.5 | 19.0 | 3.8 | 0.45 | 9.4 | 0.77 |
+<!-- /tables:gt -->
 
 Configuration: the Freiburg one without `--odom-tau` and `--rot-search`, because these sources have timely odometry
 (the run manager does the same).

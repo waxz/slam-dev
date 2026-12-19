@@ -8,17 +8,17 @@ docs/figures/benchmark/metrics.json (benchmark_figures.py), so the numbers are t
 from __future__ import annotations
 
 import argparse
+import sys
 import html
 import json
 from pathlib import Path
 
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+import benchmark_tables as BT  # noqa: E402  (the result tables, shared with the README)
+
 ORDER = ["intel", "aces", "mit-killian", "mit-csail", "fr079", "office_ring", "rooms", "hub", "corridor", "cafe1-1", "cafe1-2"]
 LABEL = {"office_ring": "sim: office_ring", "rooms": "sim: rooms", "hub": "sim: hub", "corridor": "sim: corridor",
          "cafe1-1": "OpenLORIS cafe1-1", "cafe1-2": "OpenLORIS cafe1-2"}
-# published results on the Freiburg logs (translation cm / rotation deg): Cartographer [H16], graph mapping and RBPF [K09]
-PUBLISHED = {"intel": ("2.29 / 0.45", "3.1 / 1.3", "7.0 / 3.0"), "aces": ("3.75 / 0.37", "4.4 / 0.40", "6.0 / 1.2"),
-             "mit-killian": ("3.95 / 0.35", "5.0 / 0.50", "12.2 / 0.8"), "mit-csail": ("3.19 / 0.37", "0.4 / 0.05", "4.9 / 0.6"),
-             "fr079": ("4.52 / 0.54", "5.6 / 0.60", "6.1 / 0.6")}
 
 CSS = """
 :root { --ink:#191919; --muted:#666; --line:#e5e7eb; --soft:#f6f7f9; --accent:#f47230; --gt:#15803d; }
@@ -61,24 +61,16 @@ def main():
     M = json.loads((docs / "figures/benchmark/metrics.json").read_text())
     fb = "figures/benchmark"
 
-    rel_rows, gt_rows, cards = [], [], []
+    cards = []
     for n in ORDER:
         m = M.get(n)
         if not m:
             continue
         lab = html.escape(LABEL.get(n, n))
         if m["reference"] == "relations":
-            p = PUBLISHED.get(n, ("–", "–", "–"))
-            rel_rows.append(f"<tr><td>{lab}</td><td>{m['relations']:,}</td><td><b>{100 * m['trans_m_mean_std'][0]:.2f}</b> ± "
-                            f"{100 * m['trans_m_mean_std'][1]:.2f}</td><td><b>{m['rot_deg_mean_std'][0]:.2f}</b> ± "
-                            f"{m['rot_deg_mean_std'][1]:.2f}</td><td>{100 * m['trans_m_max']:.1f} cm, {m['rot_deg_max']:.1f}°</td>"
-                            f"<td>{p[0]}</td><td>{p[1]}</td><td>{p[2]}</td></tr>")
             metric = f"relations: {100 * m['trans_m_mean_std'][0]:.2f} cm / {m['rot_deg_mean_std'][0]:.2f}°"
         else:
             r1, r10 = m.get("rpe_1m", {}), m.get("rpe_10m", {})
-            gt_rows.append(f"<tr><td>{lab}</td><td>{m['poses']:,}</td><td><b>{cm(m['ate_rmse_m'])}</b></td><td>{cm(m['ate_max_m'])}</td>"
-                           f"<td>{cm(r1['trans_m'])} ({r1['pct']:.1f} %) / {r1['rot_deg']:.2f}</td>"
-                           f"<td>{cm(r10['trans_m'])} ({r10['pct']:.1f} %) / {r10['rot_deg']:.2f}</td></tr>")
             metric = f"ATE {cm(m['ate_rmse_m'])} cm · RPE 1 m {cm(r1['trans_m'])} cm"
         cards.append(f'<div class="card"><a href="{fb}/html/{n}.html"><img src="{fb}/{n}.png" alt="{lab} map" loading="lazy"></a>'
                      f'<div class="b"><div class="n">{lab}</div><div class="m">{html.escape(metric)}</div>'
@@ -109,16 +101,15 @@ interactive page (zoom to the cells, hover readouts).</p>
 
 <h2>Freiburg logs: relation error</h2>
 <p class="note">No ground-truth trajectory exists for these logs: the reference is a set of manually verified relative
-poses between pairs of scans (Kümmerle et al. 2009). Translation in cm, rotation in degrees.</p>
-<table><tr><th>log</th><th>relations</th><th>ours: translation</th><th>ours: rotation</th><th>worst</th>
-<th>Cartographer [H16]</th><th>graph mapping [K09]</th><th>RBPF [K09]</th></tr>{''.join(rel_rows)}</table>
+poses between pairs of scans (Kümmerle et al. 2009). Laid out as in the published tables: one table per error, a column
+per method.</p>
+{BT.render_html(M)}
 <p class="note">[K09] Kümmerle et al., <i>On Measuring the Accuracy of SLAM Algorithms</i>, Autonomous Robots 2009 (graph
 mapping and RBPF used scan matching to preprocess the odometry). [H16] Hess et al., <i>Real-Time Loop Closure in 2D LIDAR
 SLAM</i>, ICRA 2016 (tuned per dataset). Our settings were developed on these logs: not a held-out test.</p>
 
 <h2>Datasets with a ground-truth trajectory</h2>
-<table><tr><th>dataset</th><th>poses</th><th>ATE RMSE (cm)</th><th>ATE max (cm)</th><th>RPE 1 m: cm (%) / °</th>
-<th>RPE 10 m: cm (%) / °</th></tr>{''.join(gt_rows)}</table>
+{BT.render_gt_html(M)}
 <p class="note">The simulations have an exact ground truth but are our own environments. OpenLORIS's ground truth comes from
 offline laser SLAM on the same scans. These sources have timely odometry and run without <code>--odom-tau</code> /
 <code>--rot-search</code> (with them: office_ring 142 cm, hub 58 cm, cafe1-2 571 cm).</p>
