@@ -117,6 +117,66 @@ loop closure / optimisation ── REBASE (transaction) ──► affected objec
   (walls and rooms as graph nodes; no lifecycle against copies), C-Blox (merge submaps only when the relative pose is
   certain: the same gate, for TSDF volumes).
 
+## Related work, feasibility and what is new (search, December 2026)
+
+| work | what it does | relation to this design |
+|---|---|---|
+| **Hydra** (Hughes, Chang, Carlone, RSS 2022, [2201.13360](https://arxiv.org/abs/2201.13360)) | 3-D scene graph (objects, places, rooms) built online; after a loop closure **all layers are corrected at once by an embedded deformation graph**, not rebuilt | our **rebase**. Proven at scale; it corrects geometry, not identity (copies are not reconciled in single-robot Hydra) |
+| **Hydra-Multi** (Chang et al., IROS 2023, [2304.13487](https://arxiv.org/abs/2304.13487)) | joins several robots' scene graphs; **redundant object nodes are reconciled**: candidates aligned by ICP, merges added to the deformation graph, kept only if robust inlier selection (GNC) accepts them | our **merge** with verification. Across robots, for objects; the merge feeds back into the optimisation |
+| **Khronos** (Schmid et al., RSS 2024, [2402.13817](https://arxiv.org/abs/2402.13817)) | spatio-temporal metric-semantic SLAM: short-term **fragments** reconciled into objects, with changes over time | our observations → objects, and **retire / split** for changes |
+| **Panoptic Multi-TSDFs** (Schmid et al., ICRA 2022, [2109.10165](https://arxiv.org/abs/2109.10165)) | one submap per object, background, free space; **the object is the unit of change**; long-term consistency online | objects as the unit of maintenance; free space as evidence |
+| **RFS-SLAM** (Mullane et al., T-RO 2011) and PMBM filters | landmarks as random finite sets: **birth, death and existence probability** inside the estimator; data association folded in | the principled form of our **lifecycle** (candidate → confirmed → retired); ours is a rule-based approximation |
+| Constellation map merging (Frey, Steiner, How, 2019, [1809.09646](https://arxiv.org/abs/1809.09646)) | duplicate object landmarks found as consistent constellations when merging maps | association by groups, not single objects: a guard against repetitive structure |
+| Redundant line merging, 2-D lidar (CAE-RLSM, [1901.01766](https://arxiv.org/abs/1901.01766)) | online clustering and merging of line segments that are the same wall, **independent of loop closure and optimisation** | the closest 2-D work: merging for compactness, with no feedback to the poses and no uncertainty gate |
+| Multi-session lidar lines and planes ([2307.07126](https://arxiv.org/abs/2307.07126)) | landmark instances repeated across submaps merged (graph matching or centroid distance) to shrink the map | merge for size, 3-D |
+| S-Graphs; "When to Trust the BIM"; C-Blox | walls and rooms as graph nodes; witness counting against a prior; merging submaps only when certain | earlier in [papers/innovation.md](papers/innovation.md) |
+
+**Feasibility.** Every mechanism has been shown to work somewhere:
+- deformation-based correction after loop closure (Hydra);
+- verified, robust object merging feeding the optimisation (Hydra-Multi);
+- fragments into objects, with change (Khronos);
+- object-level change in submaps (Panoptic Multi-TSDFs);
+- a principled existence lifecycle (RFS / PMBM);
+- line merging in 2-D lidar (CAE-RLSM).
+
+Our scale is small (hundreds of walls, 2-D), and we have measured the pieces (Q1, Q2, Q13–Q15). The open technical
+risks are:
+- **association under repetition** (doors at a fixed spacing, symmetric rooms): mitigated by constellations (Frey) and
+  by factors across a wall only;
+- **the uncertainty** for the gate: Ceres covariance blocks are costly, so an approximation from the path since the
+  last common loop is the start;
+- **churn** after rebases (objects merging and splitting back and forth): hysteresis, and confirmation by several
+  witnesses.
+
+**What is new, honestly.**
+- **Not new:**
+  - objects with identity, and merging duplicates (Hydra-Multi, constellations, line merging);
+  - an existence lifecycle (RFS);
+  - correction after loop closure (Hydra);
+  - object-level change (Panoptic, Khronos).
+- **New as far as found:**
+  1. **Structure as a loop source where scan matching fails.** A wall seen on two passes, consistent within the
+     submaps' relative uncertainty, becomes a factor **across the wall only**. On mit-csail 96 % of loop candidates
+     were rejected, and 80 % of consistent cross-pass walls had no loop; Hydra-Multi's merges are verified by ICP
+     alignment, which is what fails in a corridor.
+  2. **One-definition invariants enforced in the SLAM loop**, for the whole 2-D CAD layer, with the submap uncertainty
+     as the gate between update, conflict and retire. Line merging in 2-D lidar (CAE-RLSM) is for compactness, with no
+     feedback, no gate, no conflict state.
+  3. **Free space as the evidence that retires an object** (another pass saw through it), in 2-D, so a moved object or
+     a ghost becomes transient instead of a second wall.
+  4. **CAD relations as maintained objects:** virtual lines, doors, corners, rooms survive merges and rebases.
+  5. **Verification by use** (Q4): the maintained map must localize another run at least as well as the point map.
+- **The software framing** (single source of truth, event sourcing, merge / rebase) is a clear way to specify and
+  test the system (the invariants become counters). It is presentation, not the scientific claim.
+
+**Suggested claim.** *2-D lidar SLAM with single-definition structural objects: uncertainty-gated merging that turns
+consistent walls into across-wall loop constraints, free-space retirement of ghosts, and CAD relations maintained
+through loop closures.* Baselines:
+- our point-only SLAM;
+- the per-run CAD extraction (`cad_cv`);
+- a CAE-RLSM-style merge without feedback;
+- landmarks without the uncertainty gate (expected: wrong merges in repetitive corridors).
+
 ## Quick tests before building it (as before: short, then long)
 
 - **Q16 (offline, Python, on exported runs: mit-csail and the simulator's office_ring, hub, rooms).**
