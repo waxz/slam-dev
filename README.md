@@ -22,21 +22,22 @@ trajectory, red the live scan, blue the robot. Synchronous runs with `--free-spa
 passed, dark where they ended. Where the dataset has a ground-truth trajectory it is drawn in green after the best
 rigid fit.*
 
+**Benchmark site:** <https://waxz.github.io/slam-dev/> (GitHub Pages from `docs/`: the run GIFs, the maps, the results).
 Full-resolution image and interactive map (zoom to the 5 cm cells, hover readouts) per dataset:
 
 | dataset | image | interactive |
 |---|---|---|
-| intel | [intel.png](docs/figures/benchmark/intel.png) | [open](https://htmlpreview.github.io/?https://github.com/waxz/slam-dev/blob/main/docs/figures/benchmark/html/intel.html) |
-| aces | [aces.png](docs/figures/benchmark/aces.png) | [open](https://htmlpreview.github.io/?https://github.com/waxz/slam-dev/blob/main/docs/figures/benchmark/html/aces.html) |
-| mit-killian | [mit-killian.png](docs/figures/benchmark/mit-killian.png) | [open](https://htmlpreview.github.io/?https://github.com/waxz/slam-dev/blob/main/docs/figures/benchmark/html/mit-killian.html) |
-| mit-csail | [mit-csail.png](docs/figures/benchmark/mit-csail.png) | [open](https://htmlpreview.github.io/?https://github.com/waxz/slam-dev/blob/main/docs/figures/benchmark/html/mit-csail.html) |
-| fr079 | [fr079.png](docs/figures/benchmark/fr079.png) | [open](https://htmlpreview.github.io/?https://github.com/waxz/slam-dev/blob/main/docs/figures/benchmark/html/fr079.html) |
-| office_ring | [office_ring.png](docs/figures/benchmark/office_ring.png) | [open](https://htmlpreview.github.io/?https://github.com/waxz/slam-dev/blob/main/docs/figures/benchmark/html/office_ring.html) |
-| rooms | [rooms.png](docs/figures/benchmark/rooms.png) | [open](https://htmlpreview.github.io/?https://github.com/waxz/slam-dev/blob/main/docs/figures/benchmark/html/rooms.html) |
-| hub | [hub.png](docs/figures/benchmark/hub.png) | [open](https://htmlpreview.github.io/?https://github.com/waxz/slam-dev/blob/main/docs/figures/benchmark/html/hub.html) |
-| corridor | [corridor.png](docs/figures/benchmark/corridor.png) | [open](https://htmlpreview.github.io/?https://github.com/waxz/slam-dev/blob/main/docs/figures/benchmark/html/corridor.html) |
-| cafe1-1 | [cafe1-1.png](docs/figures/benchmark/cafe1-1.png) | [open](https://htmlpreview.github.io/?https://github.com/waxz/slam-dev/blob/main/docs/figures/benchmark/html/cafe1-1.html) |
-| cafe1-2 | [cafe1-2.png](docs/figures/benchmark/cafe1-2.png) | [open](https://htmlpreview.github.io/?https://github.com/waxz/slam-dev/blob/main/docs/figures/benchmark/html/cafe1-2.html) |
+| intel | [intel.png](docs/figures/benchmark/intel.png) | [open](https://waxz.github.io/slam-dev/figures/benchmark/html/intel.html) |
+| aces | [aces.png](docs/figures/benchmark/aces.png) | [open](https://waxz.github.io/slam-dev/figures/benchmark/html/aces.html) |
+| mit-killian | [mit-killian.png](docs/figures/benchmark/mit-killian.png) | [open](https://waxz.github.io/slam-dev/figures/benchmark/html/mit-killian.html) |
+| mit-csail | [mit-csail.png](docs/figures/benchmark/mit-csail.png) | [open](https://waxz.github.io/slam-dev/figures/benchmark/html/mit-csail.html) |
+| fr079 | [fr079.png](docs/figures/benchmark/fr079.png) | [open](https://waxz.github.io/slam-dev/figures/benchmark/html/fr079.html) |
+| office_ring | [office_ring.png](docs/figures/benchmark/office_ring.png) | [open](https://waxz.github.io/slam-dev/figures/benchmark/html/office_ring.html) |
+| rooms | [rooms.png](docs/figures/benchmark/rooms.png) | [open](https://waxz.github.io/slam-dev/figures/benchmark/html/rooms.html) |
+| hub | [hub.png](docs/figures/benchmark/hub.png) | [open](https://waxz.github.io/slam-dev/figures/benchmark/html/hub.html) |
+| corridor | [corridor.png](docs/figures/benchmark/corridor.png) | [open](https://waxz.github.io/slam-dev/figures/benchmark/html/corridor.html) |
+| cafe1-1 | [cafe1-1.png](docs/figures/benchmark/cafe1-1.png) | [open](https://waxz.github.io/slam-dev/figures/benchmark/html/cafe1-1.html) |
+| cafe1-2 | [cafe1-2.png](docs/figures/benchmark/cafe1-2.png) | [open](https://waxz.github.io/slam-dev/figures/benchmark/html/cafe1-2.html) |
 
 ### Freiburg logs: relation error
 
@@ -132,6 +133,7 @@ Method details, our own GMapping and Cartographer runs, worst cases and history:
 cpp_frontend/build/ct_frontend <dataset>/scans_odom_imu_bt.bin <name>.tum <options>
 python scripts/eval_relations.py <freiburg>/raw/<name>.relations <name>.tum:ours           # relation error
 python scripts/benchmark_figures.py docs/figures/benchmark <name>=<dataset_dir>:<name>.tum ...   # figures, HTML, ATE, RPE
+python scripts/benchmark_site.py                                                         # docs/index.html (the GitHub Pages site)
 cpp_frontend/build/ct_frontend <...> --free-space --events run.jsonl                     # a run with its event log
 python scripts/events_gif.py run.jsonl run.gif --frames 120 --title <name>               # the GIF of the run
 ```

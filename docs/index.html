@@ -1,0 +1,78 @@
+<!doctype html>
+<html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1">
+<title>slam-dev · 2-D lidar SLAM benchmark</title><style>
+:root { --ink:#191919; --muted:#666; --line:#e5e7eb; --soft:#f6f7f9; --accent:#f47230; --gt:#15803d; }
+* { box-sizing: border-box; }
+body { margin: 0; font: 15px/1.55 system-ui, -apple-system, Segoe UI, sans-serif; color: var(--ink); background: #fff; }
+main { max-width: 1180px; margin: 0 auto; padding: 28px 22px 60px; }
+h1 { font-size: 28px; margin: 0 0 4px; } h2 { font-size: 21px; margin: 38px 0 10px; } h3 { font-size: 16px; margin: 22px 0 6px; }
+.sub { color: var(--muted); margin: 0 0 18px; }
+.gifs { display: grid; grid-template-columns: 1fr 1fr; gap: 14px; }
+.gifs figure, .card { margin: 0; border: 1px solid var(--line); border-radius: 8px; background: #fff; overflow: hidden; }
+.gifs img { width: 100%; display: block; }
+figcaption { font-size: 13px; color: var(--muted); padding: 8px 12px; border-top: 1px solid var(--line); }
+table { border-collapse: collapse; width: 100%; font-size: 14px; margin: 6px 0 4px; }
+th, td { padding: 6px 9px; border-bottom: 1px solid var(--line); text-align: right; white-space: nowrap; }
+th { background: var(--soft); font-weight: 600; } td:first-child, th:first-child { text-align: left; }
+td b { color: var(--ink); } .note { color: var(--muted); font-size: 13px; }
+.grid { display: grid; grid-template-columns: repeat(auto-fill, minmax(260px, 1fr)); gap: 14px; }
+.card img { width: 100%; height: 190px; object-fit: contain; background: #fff; display: block; border-bottom: 1px solid var(--line); }
+.card .b { padding: 9px 12px; } .card .n { font-weight: 600; } .card .m { color: var(--muted); font-size: 13px; }
+.card a { color: #1d4ed8; text-decoration: none; font-size: 13px; margin-right: 12px; } .card a:hover { text-decoration: underline; }
+code { background: var(--soft); padding: 1px 5px; border-radius: 4px; font-size: 13px; }
+dl dt { font-weight: 600; margin-top: 10px; } dl dd { margin: 2px 0 0 0; color: #333; }
+a { color: #1d4ed8; }
+@media (max-width: 760px) { .gifs { grid-template-columns: 1fr; } }
+</style></head>
+<body><main>
+<h1>2-D lidar SLAM: benchmark</h1>
+<p class="sub">A continuous-time scan-to-map front end with a keyframe / submap pose graph (C++, no ROS), scored on the
+Freiburg logs, simulations and OpenLORIS. One build (commit <code>17a7607</code>), rerun 2026-12-20.
+Source and method: <a href="https://github.com/waxz/slam-dev">waxz/slam-dev</a>.</p>
+
+<div class="gifs">
+<figure><img src="figures/benchmark/aces_run.gif" alt="aces run"><figcaption>aces: the run as it happened. Replayed from its event log:
+the map growing, submaps placed by the poses known at that moment (loop closures correct it); light blue clear area,
+dark walls, orange trajectory, red live scan.</figcaption></figure>
+<figure><img src="figures/benchmark/mit-killian_run.gif" alt="mit-killian run"><figcaption>mit-killian: 17,480 scans, 504 submaps,
+about 3,000 accepted loops; the same rendering.</figcaption></figure>
+</div>
+
+<h2>Maps</h2>
+<p class="note">Ray-cast occupancy grids (5 cm cells) along our SLAM trajectory (orange): light blue where beams passed,
+dark where they ended; the ground truth in green after the best rigid fit where the dataset has one. Click a map for its
+interactive page (zoom to the cells, hover readouts).</p>
+<div class="grid"><div class="card"><a href="figures/benchmark/html/intel.html"><img src="figures/benchmark/intel.png" alt="intel map" loading="lazy"></a><div class="b"><div class="n">intel</div><div class="m">relations: 1.48 cm / 0.25°</div><a href="figures/benchmark/html/intel.html">interactive map</a><a href="figures/benchmark/intel.png">full image</a></div></div><div class="card"><a href="figures/benchmark/html/aces.html"><img src="figures/benchmark/aces.png" alt="aces map" loading="lazy"></a><div class="b"><div class="n">aces</div><div class="m">relations: 3.39 cm / 0.31°</div><a href="figures/benchmark/html/aces.html">interactive map</a><a href="figures/benchmark/aces.png">full image</a></div></div><div class="card"><a href="figures/benchmark/html/mit-killian.html"><img src="figures/benchmark/mit-killian.png" alt="mit-killian map" loading="lazy"></a><div class="b"><div class="n">mit-killian</div><div class="m">relations: 2.62 cm / 0.29°</div><a href="figures/benchmark/html/mit-killian.html">interactive map</a><a href="figures/benchmark/mit-killian.png">full image</a></div></div><div class="card"><a href="figures/benchmark/html/mit-csail.html"><img src="figures/benchmark/mit-csail.png" alt="mit-csail map" loading="lazy"></a><div class="b"><div class="n">mit-csail</div><div class="m">relations: 2.98 cm / 0.38°</div><a href="figures/benchmark/html/mit-csail.html">interactive map</a><a href="figures/benchmark/mit-csail.png">full image</a></div></div><div class="card"><a href="figures/benchmark/html/fr079.html"><img src="figures/benchmark/fr079.png" alt="fr079 map" loading="lazy"></a><div class="b"><div class="n">fr079</div><div class="m">relations: 4.32 cm / 0.46°</div><a href="figures/benchmark/html/fr079.html">interactive map</a><a href="figures/benchmark/fr079.png">full image</a></div></div><div class="card"><a href="figures/benchmark/html/office_ring.html"><img src="figures/benchmark/office_ring.png" alt="sim: office_ring map" loading="lazy"></a><div class="b"><div class="n">sim: office_ring</div><div class="m">ATE 3.8 cm · RPE 1 m 1.4 cm</div><a href="figures/benchmark/html/office_ring.html">interactive map</a><a href="figures/benchmark/office_ring.png">full image</a></div></div><div class="card"><a href="figures/benchmark/html/rooms.html"><img src="figures/benchmark/rooms.png" alt="sim: rooms map" loading="lazy"></a><div class="b"><div class="n">sim: rooms</div><div class="m">ATE 0.3 cm · RPE 1 m 0.2 cm</div><a href="figures/benchmark/html/rooms.html">interactive map</a><a href="figures/benchmark/rooms.png">full image</a></div></div><div class="card"><a href="figures/benchmark/html/hub.html"><img src="figures/benchmark/hub.png" alt="sim: hub map" loading="lazy"></a><div class="b"><div class="n">sim: hub</div><div class="m">ATE 3.6 cm · RPE 1 m 1.3 cm</div><a href="figures/benchmark/html/hub.html">interactive map</a><a href="figures/benchmark/hub.png">full image</a></div></div><div class="card"><a href="figures/benchmark/html/corridor.html"><img src="figures/benchmark/corridor.png" alt="sim: corridor map" loading="lazy"></a><div class="b"><div class="n">sim: corridor</div><div class="m">ATE 15.1 cm · RPE 1 m 1.7 cm</div><a href="figures/benchmark/html/corridor.html">interactive map</a><a href="figures/benchmark/corridor.png">full image</a></div></div><div class="card"><a href="figures/benchmark/html/cafe1-1.html"><img src="figures/benchmark/cafe1-1.png" alt="OpenLORIS cafe1-1 map" loading="lazy"></a><div class="b"><div class="n">OpenLORIS cafe1-1</div><div class="m">ATE 4.8 cm · RPE 1 m 2.7 cm</div><a href="figures/benchmark/html/cafe1-1.html">interactive map</a><a href="figures/benchmark/cafe1-1.png">full image</a></div></div><div class="card"><a href="figures/benchmark/html/cafe1-2.html"><img src="figures/benchmark/cafe1-2.png" alt="OpenLORIS cafe1-2 map" loading="lazy"></a><div class="b"><div class="n">OpenLORIS cafe1-2</div><div class="m">ATE 5.5 cm · RPE 1 m 3.8 cm</div><a href="figures/benchmark/html/cafe1-2.html">interactive map</a><a href="figures/benchmark/cafe1-2.png">full image</a></div></div></div>
+
+<h2>Freiburg logs: relation error</h2>
+<p class="note">No ground-truth trajectory exists for these logs: the reference is a set of manually verified relative
+poses between pairs of scans (Kümmerle et al. 2009). Translation in cm, rotation in degrees.</p>
+<table><tr><th>log</th><th>relations</th><th>ours: translation</th><th>ours: rotation</th><th>worst</th>
+<th>Cartographer [H16]</th><th>graph mapping [K09]</th><th>RBPF [K09]</th></tr><tr><td>intel</td><td>2,984</td><td><b>1.48</b> ± 1.05</td><td><b>0.25</b> ± 0.25</td><td>10.2 cm, 3.2°</td><td>2.29 / 0.45</td><td>3.1 / 1.3</td><td>7.0 / 3.0</td></tr><tr><td>aces</td><td>1,279</td><td><b>3.39</b> ± 3.27</td><td><b>0.31</b> ± 0.29</td><td>41.6 cm, 2.0°</td><td>3.75 / 0.37</td><td>4.4 / 0.40</td><td>6.0 / 1.2</td></tr><tr><td>mit-killian</td><td>4,677</td><td><b>2.62</b> ± 2.36</td><td><b>0.29</b> ± 0.26</td><td>76.0 cm, 3.0°</td><td>3.95 / 0.35</td><td>5.0 / 0.50</td><td>12.2 / 0.8</td></tr><tr><td>mit-csail</td><td>1,172</td><td><b>2.98</b> ± 3.18</td><td><b>0.38</b> ± 0.40</td><td>56.4 cm, 4.6°</td><td>3.19 / 0.37</td><td>0.4 / 0.05</td><td>4.9 / 0.6</td></tr><tr><td>fr079</td><td>1,685</td><td><b>4.32</b> ± 3.35</td><td><b>0.46</b> ± 0.49</td><td>21.8 cm, 5.3°</td><td>4.52 / 0.54</td><td>5.6 / 0.60</td><td>6.1 / 0.6</td></tr></table>
+<p class="note">[K09] Kümmerle et al., <i>On Measuring the Accuracy of SLAM Algorithms</i>, Autonomous Robots 2009 (graph
+mapping and RBPF used scan matching to preprocess the odometry). [H16] Hess et al., <i>Real-Time Loop Closure in 2D LIDAR
+SLAM</i>, ICRA 2016 (tuned per dataset). Our settings were developed on these logs: not a held-out test.</p>
+
+<h2>Datasets with a ground-truth trajectory</h2>
+<table><tr><th>dataset</th><th>poses</th><th>ATE RMSE (cm)</th><th>ATE max (cm)</th><th>RPE 1 m: cm (%) / °</th>
+<th>RPE 10 m: cm (%) / °</th></tr><tr><td>sim: office_ring</td><td>5,744</td><td><b>3.8</b></td><td>13.7</td><td>1.4 (1.4 %) / 0.06</td><td>3.3 (0.3 %) / 0.07</td></tr><tr><td>sim: rooms</td><td>2,328</td><td><b>0.3</b></td><td>4.3</td><td>0.2 (0.2 %) / 0.03</td><td>0.4 (0.0 %) / 0.03</td></tr><tr><td>sim: hub</td><td>6,462</td><td><b>3.6</b></td><td>12.0</td><td>1.3 (1.3 %) / 0.05</td><td>3.6 (0.4 %) / 0.09</td></tr><tr><td>sim: corridor</td><td>1,934</td><td><b>15.1</b></td><td>36.0</td><td>1.7 (1.7 %) / 0.06</td><td>6.5 (0.6 %) / 0.07</td></tr><tr><td>OpenLORIS cafe1-1</td><td>2,279</td><td><b>4.8</b></td><td>14.9</td><td>2.7 (2.7 %) / 0.31</td><td>7.6 (0.8 %) / 0.38</td></tr><tr><td>OpenLORIS cafe1-2</td><td>3,603</td><td><b>5.5</b></td><td>19.0</td><td>3.8 (3.8 %) / 0.45</td><td>9.4 (0.9 %) / 0.77</td></tr></table>
+<p class="note">The simulations have an exact ground truth but are our own environments. OpenLORIS's ground truth comes from
+offline laser SLAM on the same scans. These sources have timely odometry and run without <code>--odom-tau</code> /
+<code>--rot-search</code> (with them: office_ring 142 cm, hub 58 cm, cafe1-2 571 cm).</p>
+
+<h2>Error metrics</h2>
+<dl>
+<dt>Relation error (Kümmerle et al. 2009, Eq. 4)</dt>
+<dd>For each reference relation δ*<sub>ij</sub> between stamps t<sub>i</sub>, t<sub>j</sub> and the estimate's
+δ<sub>ij</sub> = x<sub>i</sub>⁻¹ ⊕ x<sub>j</sub>: e<sub>ij</sub> = δ*<sub>ij</sub>⁻¹ ⊕ δ<sub>ij</sub>; translation
+|e<sub>xy</sub>| and rotation |e<sub>θ</sub>|, mean ± std over all relations, and the worst. No alignment needed.</dd>
+<dt>ATE: absolute trajectory error</dt>
+<dd>The estimate interpolated at the reference stamps, aligned by the best rigid 2-D transform (no scale);
+RMSE of the position error. Global consistency, loops included.</dd>
+<dt>RPE: relative pose error over a path length d</dt>
+<dd>For every pair whose reference path between them is d (1 m, 10 m): |(x<sub>i</sub>⁻¹x<sub>j</sub>)<sub>xy</sub> −
+(g<sub>i</sub>⁻¹g<sub>j</sub>)<sub>xy</sub>|, as a mean, as % of d, and the rotation. Drift, independent of the alignment.</dd>
+</dl>
+<p class="note">Metrics planned for future benchmarks (loop-closure precision / recall, map quality, robustness, timing,
+reproducibility): <a href="https://github.com/waxz/slam-dev#metrics-for-future-benchmarks">README</a>.</p>
+</main></body></html>
