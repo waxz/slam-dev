@@ -45,7 +45,7 @@ COMP = HERE.parent  # the repository root
 # the run options the page offers: name -> ct_frontend arguments
 FLAGS = {"--lc-adaptive": ["--lc-adaptive"], "--lc-degenerate": ["--lc-degenerate"], "--lc-free-side": ["--lc-free-side"],
          "--odom-check": ["--odom-check", "10"], "--fe-fix": ["--odom-tau", "0.06", "--rot-search", "1", "--rescue", "3", "--odom-stall", "2", "--odom-seed", "0.1"],
-         "--lc-bnb": ["--lc-bnb"], "--async": ["--async"],
+         "--lc-bnb": ["--lc-bnb"], "--async": ["--async-delay", "3"],  # deterministic: applied 3 keyframes later
          "--lc-pair-info": ["--lc-pair-info"], "--free-space": ["--free-space"], "--map-opt": ["--map-opt", "3"]}
 SEG_RE = re.compile(r"^\d+:\d+(,\d+:\d+)*$")
 CARTO_BIN = COMP / "cpp_frontend" / "build_carto" / "carto_offline"

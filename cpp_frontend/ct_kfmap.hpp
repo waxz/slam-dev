@@ -208,7 +208,7 @@ class KeyframeMap {
   VoxelMap& map() { return vm_; }
 
   // ---- the live viewer (slam_viewer): events as JSON lines, parameters changed while running ----------------------
-  void set_events(FILE* f) { ev_ = f; }
+  void set_events(FILE* f, EvWriter* w) { ev_ = f, evw_ = w; }
   void viewer_final() {  // after finish(): every submap (the last one too) and the final poses
     if (!ev_) return;
     fs_wait();
@@ -217,7 +217,6 @@ class KeyframeMap {
     for (int sm = 0; sm < ev_closed_; ++sm) ev_submap(sm);
     for (; ev_closed_ < (int)starts_.size(); ++ev_closed_) ev_submap(ev_closed_);
     ev_poses(true);
-    std::fflush(ev_);
   }
   // a parameter by name (the adaptive search's and the loop checks'); false: not one of them
   bool set_param(const std::string& k, double v) {
@@ -550,7 +549,6 @@ class KeyframeMap {
     J.starts.assign(starts_.begin(), starts_.begin() + nsub + 1);  // the closed submaps and where the open one starts
     for (int q = 0; q < nsub; ++q) J.G.push_back(&fs_[q]), J.box.push_back(fs_box_[q]);
     fs_job_ = std::async(std::launch::async, [this, J = std::move(J)]() { return fs_judge(J); });
-    fs_job_kf_ = kf_.size();
   }
 
   void fs_apply(FsOut o, int closed) {
@@ -1093,7 +1091,7 @@ class KeyframeMap {
       if (!job_.valid() && cur - last_launch_ >= kp_.lc_every) launch(cur);
       return;
     }
-    if (job_.valid() && cur >= job_cur_ + kp_.async_delay) apply(job_.get());  // --async-delay: waits if not done
+    if (job_.valid() && cur >= job_cur_ + kp_.async_delay) apply(timed_get());  // --async-delay: waits if not done
     if (job_.valid()) return;  // one step at a time: a step due meanwhile runs once this one is applied
     std::vector<int> due;
     for (int k = last_launch_ + 1; k <= cur; ++k)
@@ -1105,11 +1103,13 @@ class KeyframeMap {
       job_ = std::async(std::launch::async, [this, sn = std::make_shared<Snap>(snapshot()),
                                              edges = std::make_shared<std::vector<GEdge>>(gedges_), p = pending_,
                                              l = last_opt_, cur, due]() { return step(*sn, *edges, p, l, cur, due); });
-      if (kp_.async_delay == 0) apply(job_.get());
+      if (kp_.async_delay == 0) apply(timed_get());
     } else {
+      const auto c0 = std::chrono::steady_clock::now();
       Snap sn = snapshot();
       std::vector<GEdge> edges = gedges_;
       apply(step(sn, edges, pending_, last_opt_, cur, due));
+      note_block(std::chrono::duration<double>(std::chrono::steady_clock::now() - c0).count());
     }
   }
 
@@ -1161,10 +1161,21 @@ class KeyframeMap {
     KfStats st;
     bool pending = false;  // the step's back-end state after it: an optimisation still pending, the last one's keyframe
     int last_opt = 0;
+    double step_s = 0;     // the step's compute time
   };
+  // performance: the back end's time on the tracking thread (an inline step, or waiting at the --async-delay apply
+  // point) and the steps' own compute time, accumulated until the front end takes them (take_perf)
+  double pf_block_s_ = 0, pf_block_max_s_ = 0, pf_step_s_ = 0, pf_step_max_s_ = 0;
+  int pf_steps_ = 0;
+  void note_block(double s) { pf_block_s_ += s, pf_block_max_s_ = std::max(pf_block_max_s_, s); }
+  JobOut timed_get() {
+    const auto c0 = std::chrono::steady_clock::now();
+    JobOut o = job_.get();
+    note_block(std::chrono::duration<double>(std::chrono::steady_clock::now() - c0).count());
+    return o;
+  }
   std::future<JobOut> job_;
   int job_cur_ = -1;     // the keyframe the running job was launched at (--async-delay)
-  size_t fs_job_kf_ = 0;  // kf_.size() when the free-space job was launched (--async-delay)
 
   int last_launch_ = 0;
 
@@ -1190,6 +1201,7 @@ class KeyframeMap {
   // the graph is optimised at once), then the optimisation when one is pending and opt_every keyframes have passed.
   // Reads only the snapshot (and the keyframe records, which do not change), so it may run on the worker.
   JobOut step(Snap& sn, std::vector<GEdge>& edges, bool pending, int last_opt, int cur, const std::vector<int>& due) {
+    const auto t_step = std::chrono::steady_clock::now();
     JobOut o;
     o.cur = cur;
     std::string* prev_buf = kf_ev_buf;
@@ -1219,6 +1231,7 @@ class KeyframeMap {
     o.pending = pending, o.last_opt = last_opt;
     if (o.optimised) o.after = std::move(sn.P);
     kf_ev_buf = prev_buf;
+    o.step_s = std::chrono::duration<double>(std::chrono::steady_clock::now() - t_step).count();
     return o;
   }
 
@@ -1227,8 +1240,9 @@ class KeyframeMap {
   void apply(JobOut o) {
     gedges_.insert(gedges_.end(), o.found.begin(), o.found.end());
     loop_pairs_.insert(loop_pairs_.end(), o.pairs.begin(), o.pairs.end());
-    if (ev_ && !o.events.empty()) std::fputs(o.events.c_str(), ev_);
+    if (evw_ && !o.events.empty()) evw_->line(std::move(o.events));
     pending_ = o.pending, last_opt_ = o.last_opt;  // the step's state (no other step ran meanwhile: one at a time)
+    pf_step_s_ += o.step_s, pf_step_max_s_ = std::max(pf_step_max_s_, o.step_s), ++pf_steps_;
     if (o.optimised) {
       const size_t n = o.after.size();
       const Pose tc = comp(o.after[n - 1], inv(o.before[n - 1]));
@@ -2194,6 +2208,12 @@ class KeyframeMap {
   }
 
  public:
+  // the back end's timing since the last call: time on the tracking thread (sum, worst single), step compute time
+  // (sum, worst), steps applied
+  void take_perf(double& block_s, double& block_max_s, double& step_s, double& step_max_s, int& steps) {
+    block_s = pf_block_s_, block_max_s = pf_block_max_s_, step_s = pf_step_s_, step_max_s = pf_step_max_s_, steps = pf_steps_;
+    pf_block_s_ = pf_block_max_s_ = pf_step_s_ = pf_step_max_s_ = 0, pf_steps_ = 0;
+  }
   void finish() {
     if (job_.valid()) apply(job_.get());
     if (kp_.async && kp_.async_delay < 0) {
@@ -2673,85 +2693,110 @@ class KeyframeMap {
   double seg_gap_ = 0;
   int seg_kf_ = -1;
   // the live viewer
-  FILE* ev_ = nullptr;
+  FILE* ev_ = nullptr;      // the events file: on / off (everything is written through evw_)
+  EvWriter* evw_ = nullptr;  // the writer thread
   size_t ev_traj_sent_ = 0;
   int ev_opts_seen_ = 0, ev_closed_ = 0;
   bool fs_pending_ = false;      // --free-space: an optimisation since the last global judgement
   int fs_global_kf_ = -1000000;  // the keyframe count at the last one
   // a submap's points in its origin's frame (centimetres; every 3rd of the matching cloud's)
+  // a submap's points (ghosts left out) and clear area, in its origin's frame. The tracking thread takes what can
+  // still change (the keyframes' poses relative to the origin, the ghost flags, the open submap's free-space grid);
+  // the writer thread formats it. A closed submap's grid and the keyframes' points do not change (the deques keep
+  // their elements in place), so the writer reads those directly.
   void ev_submap(int sm) const {
+    if (!evw_) return;
     const int o = starts_[sm], end = sm + 1 < (int)starts_.size() ? starts_[sm + 1] : (int)kf_.size();
+    struct Part { Pose T; const KfRec* R; std::vector<uint8_t> gh, gx; };
+    auto parts = std::make_shared<std::vector<Part>>();
+    parts->reserve((size_t)(end - o));
     const Pose io = inv(kf_[o].pose);
-    std::string out;
-    char b[64];
-    char bo[160];  // with its origin's pose now: a viewer can place it before the next pose list arrives
-    std::snprintf(bo, sizeof(bo), "{\"e\":\"sm\",\"id\":%d,\"o\":%d,\"op\":[%.3f,%.3f,%.5f],\"pts\":[", sm, o,
-                  kf_[o].pose.x, kf_[o].pose.y, kf_[o].pose.t);
-    out = bo;
-    bool first = true;
-    for (int k = o; k < end; ++k) {
-      const Pose T = comp(io, kf_[k].pose);
-      const double c = std::cos(T.t), s2 = std::sin(T.t);
-      const KfRec& R = kf_[k];
-      for (size_t j = 0; j < R.px.size(); j += 6) {
-        if ((j < R.gh.size() && R.gh[j]) || (j < R.gx.size() && R.gx[j])) continue;  // --free-space: a ghost
-        std::snprintf(b, sizeof(b), "%s%d,%d", first ? "" : ",", (int)std::lround(100 * (T.x + c * R.px[j] - s2 * R.py[j])),
-                      (int)std::lround(100 * (T.y + s2 * R.px[j] + c * R.py[j])));
-        out += b;
-        first = false;
-      }
+    for (int k = o; k < end; ++k) parts->push_back({comp(io, kf_[k].pose), &kf_[k], kf_[k].gh, kf_[k].gx});
+    const Pose op = kf_[o].pose;
+    std::shared_ptr<const FsGrid> grid;
+    if (kp_.free_space && sm < (int)fs_.size()) {
+      const bool open = sm + 1 >= (int)starts_.size();
+      grid = open ? std::make_shared<const FsGrid>(fs_[sm]) : std::shared_ptr<const FsGrid>(std::shared_ptr<const FsGrid>(), &fs_[sm]);
     }
-    out += "]";
-    if (kp_.free_space && sm < (int)fs_.size()) {  // its clear area: cells seen through and never hit, at 20 cm
-      std::unordered_set<int64_t> fr;
-      const int f = std::max(1, (int)std::lround(0.2 / kp_.fs_res));
-      for (const auto& [q, v] : fs_[sm])
-        if ((v & 0xffff) == 0 && (v >> 16) >= (uint32_t)kp_.fs_min_miss) {
-          const int ix = (int)(q >> 32), iy = (int)(int32_t)(uint32_t)(q & 0xffffffff);
-          fr.insert(fs_key((ix >= 0 ? ix : ix - f + 1) / f, (iy >= 0 ? iy : iy - f + 1) / f));
+    const double res = kp_.fs_res;
+    const int min_miss = kp_.fs_min_miss;
+    evw_->push(sm, [sm, o, op, parts, grid, res, min_miss]() {
+      std::string out;
+      char b[64];
+      char bo[160];  // with its origin's pose now: a viewer can place it before the next pose list arrives
+      std::snprintf(bo, sizeof(bo), "{\"e\":\"sm\",\"id\":%d,\"o\":%d,\"op\":[%.3f,%.3f,%.5f],\"pts\":[", sm, o, op.x, op.y, op.t);
+      out = bo;
+      bool first = true;
+      for (const Part& p : *parts) {
+        const double c = std::cos(p.T.t), s2 = std::sin(p.T.t);
+        const KfRec& R = *p.R;
+        for (size_t j = 0; j < R.px.size(); j += 6) {
+          if ((j < p.gh.size() && p.gh[j]) || (j < p.gx.size() && p.gx[j])) continue;  // --free-space: a ghost
+          std::snprintf(b, sizeof(b), "%s%d,%d", first ? "" : ",", (int)std::lround(100 * (p.T.x + c * R.px[j] - s2 * R.py[j])),
+                        (int)std::lround(100 * (p.T.y + s2 * R.px[j] + c * R.py[j])));
+          out += b;
+          first = false;
         }
-      out += ",\"free\":[";
-      bool f0 = true;
-      for (int64_t q : fr) {
-        const int ix = (int)(q >> 32), iy = (int)(int32_t)(uint32_t)(q & 0xffffffff);
-        std::snprintf(b, sizeof(b), "%s%d,%d", f0 ? "" : ",", (int)std::lround(100 * (ix + 0.5) * f * kp_.fs_res),
-                      (int)std::lround(100 * (iy + 0.5) * f * kp_.fs_res));
-        out += b;
-        f0 = false;
       }
       out += "]";
-    }
-    out += "}\n";
-    std::fputs(out.c_str(), ev_);
+      if (grid) {  // its clear area: cells seen through and never hit, at 20 cm
+        std::unordered_set<int64_t> fr;
+        const int f = std::max(1, (int)std::lround(0.2 / res));
+        for (const auto& [q, v] : *grid)
+          if ((v & 0xffff) == 0 && (v >> 16) >= (uint32_t)min_miss) {
+            const int ix = (int)(q >> 32), iy = (int)(int32_t)(uint32_t)(q & 0xffffffff);
+            fr.insert(fs_key((ix >= 0 ? ix : ix - f + 1) / f, (iy >= 0 ? iy : iy - f + 1) / f));
+          }
+        out += ",\"free\":[";
+        bool f0 = true;
+        for (int64_t q : fr) {
+          const int ix = (int)(q >> 32), iy = (int)(int32_t)(uint32_t)(q & 0xffffffff);
+          std::snprintf(b, sizeof(b), "%s%d,%d", f0 ? "" : ",", (int)std::lround(100 * (ix + 0.5) * f * res),
+                        (int)std::lround(100 * (iy + 0.5) * f * res));
+          out += b;
+          f0 = false;
+        }
+        out += "]";
+      }
+      out += "}\n";
+      return out;
+    });
   }
   // submap origins (all), and the trajectory (every 4th keyframe: all after an optimisation, else the new ones)
-  void ev_poses(bool all) {
-    std::string out = "{\"e\":\"poses\",\"sm\":[";
-    char b[96];
-    for (size_t q = 0; q < starts_.size(); ++q) {
-      const Pose& P = kf_[starts_[q]].pose;
-      std::snprintf(b, sizeof(b), "%s%.3f,%.3f,%.5f", q ? "," : "", P.x, P.y, P.t);
-      out += b;
-    }
+  void ev_poses(bool all) {  // copies of the poses taken here, formatted on the writer thread
+    if (!evw_) return;
+    auto sm = std::make_shared<std::vector<Pose>>();
+    sm->reserve(starts_.size());
+    for (size_t q = 0; q < starts_.size(); ++q) sm->push_back(kf_[starts_[q]].pose);
     const size_t from = all ? 0 : ev_traj_sent_ - ev_traj_sent_ % 4;
-    std::snprintf(b, sizeof(b), "],\"from\":%zu,\"traj\":[", from);
-    out += b;
-    bool first = true;
-    for (size_t k = from; k < kf_.size(); k += 4) {
-      std::snprintf(b, sizeof(b), "%s%.2f,%.2f", first ? "" : ",", kf_[k].pose.x, kf_[k].pose.y);
-      out += b;
-      first = false;
-    }
-    out += "]}\n";
-    std::fputs(out.c_str(), ev_);
+    auto tr = std::make_shared<std::vector<std::pair<float, float>>>();
+    for (size_t k = from; k < kf_.size(); k += 4) tr->push_back({(float)kf_[k].pose.x, (float)kf_[k].pose.y});
     ev_traj_sent_ = kf_.size();
+    evw_->push(-1, [sm, tr, from]() {
+      std::string out = "{\"e\":\"poses\",\"sm\":[";
+      char b[96];
+      for (size_t q = 0; q < sm->size(); ++q) {
+        std::snprintf(b, sizeof(b), "%s%.3f,%.3f,%.5f", q ? "," : "", (*sm)[q].x, (*sm)[q].y, (*sm)[q].t);
+        out += b;
+      }
+      std::snprintf(b, sizeof(b), "],\"from\":%zu,\"traj\":[", from);
+      out += b;
+      for (size_t q = 0; q < tr->size(); ++q) {
+        std::snprintf(b, sizeof(b), "%s%.2f,%.2f", q ? "," : "", (*tr)[q].first, (*tr)[q].second);
+        out += b;
+      }
+      out += "]}\n";
+      return out;
+    });
   }
   void viewer_tick() {
     const int closed = (int)starts_.size() - 1;  // submaps before the open one
     if (kp_.free_space && kp_.async) {  // the cross judgement on the worker: queued here, applied when done
-      if (fs_job_.valid() && (kp_.async_delay >= 0 ? kf_.size() >= fs_job_kf_ + (size_t)kp_.async_delay
-                                                   : fs_job_.wait_for(std::chrono::seconds(0)) == std::future_status::ready))
-        fs_apply(fs_job_.get(), closed);  // --async-delay: at a fixed keyframe (waits if not done)
+      // applied when done, never waited for, also with --async-delay: the cross judgement only marks ghosts for the
+      // display (KfRec::gx; tracking and the loop search use the submap's own judgement, gh), so its timing cannot
+      // change the trajectory. Waiting for it at a fixed keyframe cost mit-killian 125 s and 1.75 s frames.
+      if (fs_job_.valid() && fs_job_.wait_for(std::chrono::seconds(0)) == std::future_status::ready)
+        fs_apply(fs_job_.get(), closed);
       if (ev_closed_ < closed) {
         for (int sm = ev_closed_; sm < closed; ++sm) fs_queue_.insert(sm);
         for (int sm = 0; sm < ev_closed_; ++sm)
@@ -2819,7 +2864,7 @@ class KeyframeMap {
   }
   void ev_out(const char* line) const {  // the tracking thread writes; the worker collects (--async)
     if (kf_ev_buf) *kf_ev_buf += line;
-    else std::fputs(line, ev_);
+    else if (evw_) evw_->line(line);
   }
   // adaptive search state (synchronous mode only: --async keeps the fixed search)
   double turn_acc_ = 0, since_turn_ = 0;

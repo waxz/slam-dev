@@ -7,6 +7,8 @@
 | [datasets.md](datasets.md) | the data in use and for future tests: Freiburg, OpenLORIS, the simulator, Cartographer's public bags (evaluated, first picks) |
 | [openloris.md](openloris.md) | OpenLORIS-Scene: download, conversion (`scripts/openloris_reader.py`), the ground truth's frame, results |
 | [options.md](options.md) | every `ct_frontend` option, with its measured effect |
+| [process_split.md](process_split.md) | **design: three processes over fastmq** (data loader, SLAM, web UI): topics and their modes, determinism in replay, milestones M0–M5 with checks, risks |
+| [revisit_events.md](revisit_events.md) | **evaluation: revisits as events** (reduced pose graph): on mit-killian half the submaps add < 25 % new area, 2,420 loops onto 139 submaps; design, risks, quick tests |
 | [odometry_sync_and_threads.md](odometry_sync_and_threads.md) | **real-time odometry and a deterministic back end**: the stamped odometry stream (interpolation at run time, covariance, late correction, online time offset); one back-end step for sync and async (`--async-delay`); lessons learned |
 | [findings-2026-12.md](findings-2026-12.md) | what was investigated and measured in December 2026 (front end, loop closure, free space, real time) |
 | [gpu_loop_search.md](gpu_loop_search.md) | GPU exhaustive loop search over an exported run; the office_ring / hub failures are corridor degeneracy in the front end (measured) |

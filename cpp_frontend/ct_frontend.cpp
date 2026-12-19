@@ -42,6 +42,8 @@
 #include <list>
 #include <tuple>
 #include <mutex>
+#include <condition_variable>
+#include <cstdarg>
 #ifdef CT_WITH_CERES
 #include <ceres/ceres.h>
 #endif
@@ -827,6 +829,84 @@ RegOut register_scan(VoxelMap& map, const float* r, const std::vector<double>& a
 }
 
 namespace {
+// The event stream's writer (--events): one thread formats and writes every event line, in the order queued, so the
+// tracking thread never waits for the viewer's output. A job is a line, or a function that formats one from copies
+// taken when it was queued. A keyed job (a submap, the pose list) replaces the same key's job still waiting, in its
+// place: a burst of re-sends costs one write.
+class EvWriter {
+ public:
+  using Fn = std::function<std::string()>;
+  explicit EvWriter(FILE* f) : f_(f) { if (f_) th_ = std::thread([this] { run(); }); }
+  ~EvWriter() { close(); }
+  bool on() const { return f_ != nullptr; }
+  void line(std::string s) { push(-1, [s = std::move(s)] { return s; }); }
+  void printf(const char* fmt, ...) __attribute__((format(printf, 2, 3))) {
+    va_list ap, ap2;
+    va_start(ap, fmt);
+    va_copy(ap2, ap);
+    const int n = std::vsnprintf(nullptr, 0, fmt, ap);
+    va_end(ap);
+    std::string s(n > 0 ? (size_t)n : 0, '\0');
+    if (n > 0) std::vsnprintf(s.data(), (size_t)n + 1, fmt, ap2);
+    va_end(ap2);
+    line(std::move(s));
+  }
+  // key >= 0: replaces the job with the same key still waiting (keeps its place in the order)
+  void push(long key, Fn fn) {
+    if (!f_) return;
+    std::lock_guard<std::mutex> lk(mu_);
+    if (key >= 0) {
+      auto it = pending_.find(key);
+      if (it != pending_.end()) { it->second->fn = std::move(fn); ++coalesced_; return; }
+    }
+    q_.push_back({key, std::move(fn)});
+    if (key >= 0) pending_[key] = std::prev(q_.end());
+    max_q_ = std::max(max_q_, q_.size());
+    cv_.notify_one();
+  }
+  void close() {
+    if (!th_.joinable()) return;
+    { std::lock_guard<std::mutex> lk(mu_); stop_ = true; cv_.notify_one(); }
+    th_.join();
+    std::fflush(f_);
+  }
+  size_t max_queue() const { return max_q_; }
+  long coalesced() const { return coalesced_; }
+  double busy_s() const { return busy_s_; }
+
+ private:
+  struct Job { long key; Fn fn; };
+  void run() {
+    std::unique_lock<std::mutex> lk(mu_);
+    for (;;) {
+      cv_.wait(lk, [this] { return stop_ || !q_.empty(); });
+      if (q_.empty() && stop_) return;
+      std::list<Job> batch;
+      batch.splice(batch.end(), q_);
+      pending_.clear();
+      lk.unlock();
+      const auto t0 = std::chrono::steady_clock::now();
+      for (Job& j : batch) {
+        const std::string s = j.fn();
+        std::fputs(s.c_str(), f_);
+      }
+      std::fflush(f_);
+      busy_s_ += std::chrono::duration<double>(std::chrono::steady_clock::now() - t0).count();
+      lk.lock();
+    }
+  }
+  FILE* f_;
+  std::thread th_;
+  std::mutex mu_;
+  std::condition_variable cv_;
+  std::list<Job> q_;
+  std::unordered_map<long, std::list<Job>::iterator> pending_;
+  bool stop_ = false;
+  size_t max_q_ = 0;
+  long coalesced_ = 0;
+  double busy_s_ = 0;  // written by the writer thread only; read after close()
+};
+
 #include "ct_backend.hpp"
 #include "ct_kfmap.hpp"
 #include "ct_lifelong.hpp"
@@ -1023,6 +1103,8 @@ int main(int argc, char** argv) {
   struct TauSample { double ta, tb, dth; };
   std::vector<TauSample> tau_win;  // recent registered heading increments (trusted scans)
   int tau_updates = 0, os_extrap = 0, os_corrected = 0;
+  double pf_os_sig = 0;            // --events "perf": the stream's heading sigma summed over the window's sweeps
+  int pf_os_n = 0, pf_os_ext = 0;  // ... sweeps, and those whose end was extrapolated
   OdomStream::Q os_prev_B;     // the last sweep's end as the stream gave it then
   bool os_have_prev = false;
   Pose os_corr{0, 0, 0};       // this sweep's late correction (newer messages vs that prediction)
@@ -1083,6 +1165,7 @@ int main(int argc, char** argv) {
   double sum_corr = 0, sum_iter = 0;
   int n_reg = 0, n_fallback = 0, n_gicp_scans = 0;
   double t_pre = 0, t_reg = 0, t_ins = 0, t_crop = 0, noise_ema = 0.03;
+  double pf_t_reg = 0, pf_t_ins = 0, pf_kg = 0, pf_kv = 0;  // --events "perf": the phase timers at the last window
   std::vector<float> rbuf(N), nbh;
   std::vector<double> sd2;
   double scan_noise = 0.02;
@@ -1140,11 +1223,11 @@ int main(int argc, char** argv) {
     if (!kmap.set_param(k, v)) { std::fprintf(stderr, "--kp %s: not a keyframe-map parameter\n", k.c_str()); return 1; }
   FILE* fev = P.events.empty() ? nullptr : std::fopen(P.events.c_str(), "w");
   if (!P.events.empty() && !fev) { std::fprintf(stderr, "cannot write %s\n", P.events.c_str()); return 1; }
+  EvWriter evw(fev);  // every event line is formatted and written on its own thread (the tracker never waits for it)
   if (fev) {
-    kmap.set_events(fev);
-    std::fprintf(fev, "{\"e\":\"start\",\"n\":%d,\"t0\":%.3f,\"t1\":%.3f,\"params\":%s}\n", n, d.t[0], d.t[n - 1],
+    kmap.set_events(fev, &evw);
+    evw.printf("{\"e\":\"start\",\"n\":%d,\"t0\":%.3f,\"t1\":%.3f,\"params\":%s}\n", n, d.t[0], d.t[n - 1],
                  kmap.params_json().c_str());
-    std::fflush(fev);
   }
   long control_mtime = 0;
   // localization mode: a frozen prior map; nothing is written into it
@@ -1281,6 +1364,7 @@ int main(int argc, char** argv) {
       os_prev_B = B, os_have_prev = true;
       odom_increment(ostream, A, B, P, dod[i], cur_C);
       os_extrap += (B.h > 0);
+      pf_os_ext += (B.h > 0);
       os_gap_max = std::max({os_gap_max, A.G, B.G});
     }
     double due_i = -1;
@@ -1399,6 +1483,7 @@ int main(int argc, char** argv) {
       }
       if (inv3(cur_C, cur_W)) cur_odom_info = cur_W;
       os_sig_rot_max = std::max(os_sig_rot_max, std::sqrt(cur_C[8]));
+      pf_os_sig += std::sqrt(cur_C[8]), ++pf_os_n;
     }
     if (P.odom_calib && P.odom_prior) {  // calibrated odometry: scale and heading-rate bias estimated online
       const double dti2 = i + 1 < n ? d.t[i + 1] - d.t[i] : d.dt;
@@ -1679,12 +1764,46 @@ int main(int argc, char** argv) {
           const double speed = pf_last_t >= 0 && el_now > pf_last_wall ? (d.t[i] - pf_last_t) / (el_now - pf_last_wall) : 0.0;
           const double budget = 1e3 * sensor_period / (P.realtime > 0 ? P.realtime : 1.0);
           const int arrived = i - pf_last_i;
-          std::fprintf(fev, "{\"e\":\"perf\",\"i\":%d,\"t\":%.3f,\"el\":%.3f,\"n\":%d,\"cyc_ms\":%.2f,\"cyc_max_ms\":%.2f,"
+          // the back end's share: its time on the tracking thread (an inline step, or the wait at the --async-delay
+          // apply point) per frame, and the steps' own compute time; the front end's share is the rest of the cycle
+          double bk_block = 0, bk_block_max = 0, bk_step = 0, bk_step_max = 0;
+          int bk_steps = 0;
+          if (P.kfmap) kmap.take_perf(bk_block, bk_block_max, bk_step, bk_step_max, bk_steps);
+          const double cyc_mean = pf_sum / pf_n, bw_ms = 1e3 * bk_block / pf_n;
+          // the tracking thread's cycle by phase (per frame, this window): registration, map update (keyframe map,
+          // free space, places, window refinement, rendering), the back end's step (graph_step: snapshot, launch, the
+          // wait or the inline step), the viewer output (submaps, poses, free-space results) and the rest
+          double kg = 0, kv = 0;
+          if (P.kfmap) { const KfStats& K = kmap.stats(); kg = K.tt_graph, kv = K.tt_view; }
+          const double ms_reg = 1e3 * (t_reg - pf_t_reg) / pf_n, ms_ins = 1e3 * (t_ins - pf_t_ins) / pf_n;
+          const double ms_graph = 1e3 * (kg - pf_kg) / pf_n, ms_view = 1e3 * (kv - pf_kv) / pf_n;
+          const double ms_map = std::max(0.0, ms_ins - ms_graph - ms_view);
+          pf_t_reg = t_reg, pf_t_ins = t_ins, pf_kg = kg, pf_kv = kv;
+          std::string extra;
+          char eb[400];
+          std::snprintf(eb, sizeof(eb), ",\"ph_reg_ms\":%.2f,\"ph_map_ms\":%.2f,\"ph_back_ms\":%.2f,\"ph_view_ms\":%.2f,"
+                        "\"ph_other_ms\":%.2f", ms_reg, ms_map, ms_graph, ms_view,
+                        std::max(0.0, cyc_mean - ms_reg - ms_map - ms_graph - ms_view));
+          extra += eb;
+          std::snprintf(eb, sizeof(eb), ",\"fe_ms\":%.2f,\"bw_ms\":%.2f,\"bw_max_ms\":%.2f,\"bs_ms\":%.2f,\"bs_max_ms\":%.2f,"
+                        "\"bs_n\":%d,\"bk\":\"%s\"", std::max(0.0, cyc_mean - bw_ms), bw_ms, 1e3 * bk_block_max,
+                        bk_steps ? 1e3 * bk_step / bk_steps : 0.0, 1e3 * bk_step_max, bk_steps,
+                        !P.async ? "sync" : P.async_delay >= 0 ? "delay" : "free");
+          extra += eb;
+          if (use_os) {
+            std::snprintf(eb, sizeof(eb), ",\"odom_tau_ms\":%.1f,\"odom_sig_deg\":%.3f,\"odom_extrap_pct\":%.1f",
+                          1e3 * tau_est, pf_os_n ? pf_os_sig / pf_os_n * 180 / M_PI : 0.0,
+                          pf_os_n ? 100.0 * pf_os_ext / pf_os_n : 0.0);
+            extra += eb;
+          }
+          pf_os_sig = 0, pf_os_n = pf_os_ext = 0;
+          evw.printf("{\"e\":\"perf\",\"i\":%d,\"t\":%.3f,\"el\":%.3f,\"n\":%d,\"cyc_ms\":%.2f,\"cyc_max_ms\":%.2f,"
                             "\"budget_ms\":%.2f,\"period_ms\":%.2f,\"arrived\":%d,\"used\":%d,\"dropped\":%d,"
-                            "\"lat_s\":%.3f,\"lat_max_s\":%.3f,\"lag_s\":%.3f,\"speed\":%.3f,\"target\":%.3f,\"mode\":\"%s\"}\n",
+                            "\"lat_s\":%.3f,\"lat_max_s\":%.3f,\"lag_s\":%.3f,\"speed\":%.3f,\"target\":%.3f,\"mode\":\"%s\"%s}\n",
                        i, d.t[i], el_now, pf_n, pf_sum / pf_n, pf_max, budget, 1e3 * sensor_period, arrived, pf_n,
                        pf_dropped, pf_n ? pf_lat_sum / pf_n : 0.0, pf_lat_max, pf_n ? pf_lat_sum / pf_n : 0.0, speed,
-                       P.realtime, P.realtime > 0 ? (P.realtime_mode == 0 ? "latest" : P.realtime_mode == 1 ? "queue" : "step") : "free");
+                       P.realtime, P.realtime > 0 ? (P.realtime_mode == 0 ? "latest" : P.realtime_mode == 1 ? "queue" : "step") : "free",
+                       extra.c_str());
           pf_sum = pf_max = pf_lat_sum = pf_lat_max = 0, pf_n = pf_dropped = 0, pf_last_t = d.t[i], pf_last_wall = el_now;
           pf_last_i = i;
         }
@@ -1696,12 +1815,12 @@ int main(int argc, char** argv) {
                         (int)std::lround(100 * scan_xy[q + 1]));
           sc += nb;
         }
-        std::fprintf(fev, "{\"e\":\"prog\",\"i\":%d,\"t\":%.3f,\"el\":%.2f,\"x\":%.3f,\"y\":%.3f,\"th\":%.4f,\"scan\":[%s]}\n", i,
+        evw.printf("{\"e\":\"prog\",\"i\":%d,\"t\":%.3f,\"el\":%.2f,\"x\":%.3f,\"y\":%.3f,\"th\":%.4f,\"scan\":[%s]}\n", i,
                      d.t[i], el_now, e.x, e.y, e.t, sc.c_str());
         if (el_now - last_st >= 1.0 && P.kfmap) {
           last_st = el_now;
           const KfStats& K = kmap.stats();
-          std::fprintf(fev,
+          evw.printf(
                        "{\"e\":\"stats\",\"kf\":%d,\"submaps\":%d,\"loops\":%d,\"cands\":%d,\"rej_score\":%d,"
                        "\"rej_ambiguous\":%d,\"rej_degenerate\":%d,\"degen_kept\":%d,\"big_held\":%d,\"big_confirmed\":%d,"
                        "\"big_rej_nb\":%d,\"places\":%d,\"wide\":%d,\"opts\":%d,\"loop_s\":%.1f,\"opt_s\":%.1f}\n",
@@ -1709,7 +1828,6 @@ int main(int argc, char** argv) {
                        K.degen_kept, K.big_held, K.big_confirmed, K.big_rej_nb, K.places, K.wide_checks, K.optimisations,
                        K.loop_s, K.opt_s);
         }
-        std::fflush(fev);
       }
     }
     if (!P.control.empty() && P.kfmap && i % 50 == 0) {  // parameters changed while running
@@ -1721,10 +1839,9 @@ int main(int argc, char** argv) {
           double v;
           while (std::fscanf(fc, "%63s %lf", k, &v) == 2) {
             const bool ok = kmap.set_param(k, v);
-            if (fev) std::fprintf(fev, "{\"e\":\"param\",\"k\":\"%s\",\"v\":%.6g,\"ok\":%d,\"i\":%d}\n", k, v, (int)ok, i);
+            if (fev) evw.printf("{\"e\":\"param\",\"k\":\"%s\",\"v\":%.6g,\"ok\":%d,\"i\":%d}\n", k, v, (int)ok, i);
           }
           std::fclose(fc);
-          if (fev) std::fflush(fev);
         }
       }
     }
@@ -1937,7 +2054,10 @@ int main(int argc, char** argv) {
       MT->name(), P.solver == 2 ? "ceres" : P.solver == 1 ? "lm-pcg" : "gn-pcg", P.degen_remap, MT->stats().c_str(), ps.c_str(),
       ls.c_str());
   if (fev) {  // the same summary as the last event; the final poses after the run's last optimisation
-    std::fprintf(fev, "{\"e\":\"end\",\"el\":%.2f,\"out\":\"%s\"}\n", el, argv[2]);
+    evw.printf("{\"e\":\"end\",\"el\":%.2f,\"out\":\"%s\"}\n", el, argv[2]);
+    evw.close();
+    std::fprintf(stderr, "events: writer busy %.1f s, queue at most %zu, %ld submap re-sends coalesced\n", evw.busy_s(),
+                 evw.max_queue(), evw.coalesced());
     std::fclose(fev);
   }
   return 0;
