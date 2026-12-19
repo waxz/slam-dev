@@ -1,5 +1,7 @@
 # Real-time odometry and a deterministic back end
 
+> **Update (December 2026):** the coupled back-end modes described in section 3 (free `--async` and `--async-delay D`) are retired. The back end is now decoupled ([decoupled_backend.md](decoupled_backend.md)): synchronous and `--async` give the same result, and the tracker never waits for it. Section 3 records how we got there.
+
 December 2026. This note covers two changes to `ct_frontend`, the reason for each, how each was validated, and what we learned
 along the way.
 

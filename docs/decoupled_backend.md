@@ -1,5 +1,7 @@
 # A front end that never waits: local SLAM and global SLAM decoupled (plan, December 2026)
 
+> **Status (December 2026):** done. The decoupled back end is the only back end. The coupled modes (free `--async`, `--async-delay`) are retired, `--decouple` is accepted and does nothing, and the viewer runs `--async`.
+
 **Goal.** The front end estimates the robot's pose against its local map and never waits for the back end. The back
 end optimises the submap poses at its own pace. The front end publishes the global pose with the newest correction
 the back end has delivered, and never uses a correction for tracking.

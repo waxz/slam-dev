@@ -130,15 +130,7 @@ struct KfParams {
 #else
   int solver = 0;
 #endif
-  bool async = false;  // loop search + optimisation on a worker thread (non-deterministic timing; off = reproducible)
-  // --decouple (docs/decoupled_backend.md, Q2 prototype): the back end's results never enter the front end. Every
-  // keyframe keeps its local pose (tracking map, window refinement, odometry edges); the back end keeps a correction
-  // per keyframe, global = D_k o local, and the output uses the global poses. No correction is handed to the tracker.
-  bool decouple = false;
-  // --async-delay D (>= 0): deterministic async. A job is launched on the fixed keyframe schedule (every lc_every) and
-  // applied exactly D keyframes later; the tracker waits for it there if the worker is not done. One job at a time,
-  // nothing dropped: the result depends on D only, not on timing. -1: free running (apply when done, launch when free).
-  int async_delay = -1;
+  bool async = false;  // the back end on its own thread (the same result as synchronous; the tracker never waits)
   bool omp = true;     // OpenMP in the correlative loop search
   int map_opt = 0;         // >0: map optimisation passes after the run (multi-view alignment against all keyframes)
   double map_opt_info = 0.1;  // scale of the GICP information of the unary map observations
@@ -205,10 +197,7 @@ inline thread_local std::string* kf_ev_buf = nullptr;
 class KeyframeMap {
  public:
   KeyframeMap(const KfParams& kp, const Params& fp) : kp_(kp), fp_(fp), vm_(fp), tmp_(fp), wtmp_(fp) {}
-  ~KeyframeMap() {
-    if (job_.valid()) job_.wait();
-    bk_join();
-  }
+  ~KeyframeMap() { bk_join(); }
 
   VoxelMap& map() { return vm_; }
 
@@ -288,9 +277,10 @@ class KeyframeMap {
   // the final graph for map-uncertainty estimation (map_uncertainty.py): keyframes "K k scan t x y th", edges
   // "E a b zx zy zt wt wr loop" with the weights the optimiser used at the solution (Cauchy-scaled loop edges)
   void dump_graph(FILE* f) const {
-    for (size_t k = 0; k < kf_.size(); ++k)
-      std::fprintf(f, "K %zu %d %.6f %.9f %.9f %.9f\n", k, kf_[k].scan, kf_[k].t, kf_[k].pose.x, kf_[k].pose.y,
-                   kf_[k].pose.t);
+    for (size_t k = 0; k < kf_.size(); ++k) {  // the global poses (the graph's frame)
+      const Pose G = global_pose(k);
+      std::fprintf(f, "K %zu %d %.6f %.9f %.9f %.9f\n", k, kf_[k].scan, kf_[k].t, G.x, G.y, G.t);
+    }
     for (const GEdge& e : gedges_) {
       if (e.a >= (int)kf_.size() || e.b >= (int)kf_.size()) continue;
       double W[9] = {e.wt, 0, 0, 0, e.wt, 0, 0, 0, e.wr};
@@ -298,8 +288,7 @@ class KeyframeMap {
         for (int q = 0; q < 9; ++q) W[q] = e.W[q];
       double sc = 1.0;
       if (e.loop) {
-        const Pose& A = kf_[e.a].pose;
-        const Pose& B = kf_[e.b].pose;
+        const Pose A = global_pose(e.a), B = global_pose(e.b);
         const double c = std::cos(A.t), s = std::sin(A.t), dx = B.x - A.x, dy = B.y - A.y;
         const double r[3] = {c * dx + s * dy - e.z.x, -s * dx + c * dy - e.z.y, wrap(B.t - A.t - e.z.t)};
         double chi2 = 0;
@@ -318,7 +307,10 @@ class KeyframeMap {
   }
   const KfRec& keyframe(size_t k) const { return kf_[k]; }
   // keyframe k's global pose: its pose (--decouple: the back end's correction composed with its local pose)
-  Pose global_pose(size_t k) const { return kp_.decouple ? comp(dcor(k), kf_[k].pose) : kf_[k].pose; }
+  Pose global_pose(size_t k) const { return comp(dcor(k), kf_[k].pose); }
+  // the newest correction the back end has delivered (local -> global, for the robot now): what the tracker composes
+  // with its local pose for every output (live pose and scan, the online trajectory)
+  Pose correction_now() const { return dcor(kf_.empty() ? 0 : kf_.size() - 1); }
 
   bool wants(double t, const Pose& p) const {
     if (kf_.empty()) return true;
@@ -938,19 +930,6 @@ class KeyframeMap {
     if (place) places_.push_back(cur), st_.places++;
   }
 
-  void add_graph_edge(int a, int b) {
-    const Pose z = comp(inv(kf_[a].pose), kf_[b].pose);
-    const double dist = std::hypot(z.x, z.y);
-    const double st = kp_.g_sig_t + kp_.g_sig_tk * dist;
-    double sr = kp_.g_sig_r + kp_.g_sig_rk * dist;
-    if (seg_kf_ >= 0 && a < seg_kf_ && b >= seg_kf_) {  // across a segment gap: almost no information
-      gedges_.push_back({a, b, z, 1e-6, 1e-4, false});
-      return;
-    }
-    if (kp_.g_sig_turn > 0) sr = std::hypot(sr, kp_.g_sig_turn * std::fabs(kf_[b].turn - kf_[a].turn));
-    gedges_.push_back({a, b, z, 1 / (st * st), 1 / (sr * sr), false});
-  }
-
   // the rigid submap cloud in its origin's frame (current keyframe poses)
   // a consistent view of the graph for the loop search / optimiser: poses, keyframe records, submap starts. The
   // records are pointers into the deque (stable while the tracker appends); poses are a copy.
@@ -980,10 +959,8 @@ class KeyframeMap {
     sn.P.reserve(kf_.size());
     sn.K.reserve(kf_.size());
     for (size_t k = 0; k < kf_.size(); ++k) sn.P.push_back(global_pose(k)), sn.K.push_back(&kf_[k]);
-    if (kp_.decouple) {
-      sn.L.reserve(kf_.size());
-      for (const KfRec& k : kf_) sn.L.push_back(k.pose);
-    }
+    sn.L.reserve(kf_.size());
+    for (const KfRec& k : kf_) sn.L.push_back(k.pose);
     sn.starts = starts_;
     sn.loops = loop_pairs_;
     sn.places = places_;
@@ -1092,76 +1069,21 @@ class KeyframeMap {
     }
   }
 
+  // the back end (docs/decoupled_backend.md): it has its own edges, schedule and poses. The tracker hands over the
+  // keyframes that have left the refinement window; synchronous runs process them here, --async on the back end's
+  // thread, with the same result
   void graph_step() {
     const int cur = (int)kf_.size() - 1;
     sub_of_.push_back(kf_[cur].submap);
-    if (kp_.decouple) {  // the back end has its own edges, schedule and poses: hand the settled keyframes over
-      bk_handover(false);
-      bk_merge_stats();
-      return;
-    }
-    // intra-submap edges: to its own submap origin and to the previous submap's origin (it was matched against both)
-    const int sm = kf_[cur].submap;
-    if (cur != origin_of(sm)) add_graph_edge(origin_of(sm), cur);
-    if (sm > 0) add_graph_edge(origin_of(sm - 1), cur);
-    if (sm == 0 && cur == 0) return;
-    // the back end: one step function (step()) for every mode. A step is due at keyframe cur when the loop search
-    // is scheduled (cur % lc_every == 0) or an optimisation is pending and opt_every keyframes have passed. It runs on
-    // a snapshot and apply() writes its result back:
-    //   synchronous        the step runs here and is applied at once;
-    //   --async-delay D    the step runs on the worker and is applied exactly D keyframes later (the tracker waits
-    //                      there if it is not done): the result depends on D only, and D = 0 is the synchronous run;
-    //   --async (free)     applied when the worker happens to finish, launched when it is free (timing-dependent).
-    if (kp_.async && kp_.async_delay < 0) {
-      if (job_.valid() && job_.wait_for(std::chrono::seconds(0)) == std::future_status::ready) apply(job_.get());
-      // when the worker is free, it searches every keyframe that came due since the last launch (batch): searches
-      // are delayed while it is busy, never dropped
-      if (!job_.valid() && cur - last_launch_ >= kp_.lc_every) launch(cur);
-      return;
-    }
-    if (job_.valid() && cur >= job_cur_ + kp_.async_delay) apply(timed_get());  // --async-delay: waits if not done
-    if (job_.valid()) return;  // one step at a time: a step due meanwhile runs once this one is applied
-    std::vector<int> due;
-    for (int k = last_launch_ + 1; k <= cur; ++k)
-      if (k % kp_.lc_every == 0) due.push_back(k);
-    if (due.empty() && !(pending_ && cur - last_opt_ >= kp_.opt_every)) return;
-    last_launch_ = cur;
-    job_cur_ = cur;
-    if (kp_.async) {
-      job_ = std::async(std::launch::async, [this, sn = std::make_shared<Snap>(snapshot()),
-                                             edges = std::make_shared<std::vector<GEdge>>(gedges_), p = pending_,
-                                             l = last_opt_, cur, due]() { return step(*sn, *edges, p, l, cur, due); });
-      if (kp_.async_delay == 0) apply(timed_get());
-    } else {
-      const auto c0 = std::chrono::steady_clock::now();
-      Snap sn = snapshot();
-      std::vector<GEdge> edges = gedges_;
-      apply(step(sn, edges, pending_, last_opt_, cur, due));
-      note_block(std::chrono::duration<double>(std::chrono::steady_clock::now() - c0).count());
-    }
+    const auto c0 = std::chrono::steady_clock::now();
+    bk_handover(false);
+    if (!kp_.async) note_block(std::chrono::duration<double>(std::chrono::steady_clock::now() - c0).count());
+    bk_merge_stats();
   }
 
-  // the correction a loop edge asks of keyframe b (moving it onto a's pose composed with the edge), spread over the
-  // keyframes after a in proportion to the uncertainty accumulated since a: a rotation about a's position by a share
-  // of the angle and the same share of the remaining translation; keyframes from b on take all of it
-  void spread(const GEdge& e) {
-    const int a = e.a, b = e.b, n = (int)kf_.size();
-    const Pose target = comp(kf_[a].pose, e.z), B = kf_[b].pose;
-    const double dth = wrap(target.t - B.t), c = std::cos(dth), s = std::sin(dth);
-    const double px = kf_[a].pose.x, py = kf_[a].pose.y;
-    const double tx = target.x - (px + c * (B.x - px) - s * (B.y - py)), ty = target.y - (py + s * (B.x - px) + c * (B.y - py));
-    const double U0 = kf_[a].uth * 1e3 + kf_[a].ucum, U1 = kf_[b].uth * 1e3 + kf_[b].ucum;
-    for (int k = a + 1; k < n; ++k) {
-      double f = k >= b ? 1.0 : (U1 > U0 ? (kf_[k].uth * 1e3 + kf_[k].ucum - U0) / (U1 - U0) : (double)(k - a) / (b - a));
-      f = std::clamp(f, 0.0, 1.0);
-      const double ca = std::cos(f * dth), sa = std::sin(f * dth);
-      Pose& P = kf_[k].pose;
-      const double x = px + ca * (P.x - px) - sa * (P.y - py) + f * tx, y = py + sa * (P.x - px) + ca * (P.y - py) + f * ty;
-      P = {x, y, wrap(P.t + f * dth)};
-    }
-  }
-
-  // spread() on a snapshot's poses (the worker's copy)
+  // a loop edge's correction spread over the keyframes after a, on a snapshot's poses: in proportion to the
+  // uncertainty accumulated since a, a rotation about a's position by a share of the angle and the same share of
+  // the remaining translation; keyframes from b on take all of it
   static void spread_on(std::vector<Pose>& P, const Snap& sn, const GEdge& e) {
     const int a = e.a, b = e.b, n = (int)P.size();
     const Pose target = comp(P[a], e.z), B = P[b];
@@ -1197,34 +1119,6 @@ class KeyframeMap {
   double pf_block_s_ = 0, pf_block_max_s_ = 0, pf_step_s_ = 0, pf_step_max_s_ = 0;
   int pf_steps_ = 0;
   void note_block(double s) { pf_block_s_ += s, pf_block_max_s_ = std::max(pf_block_max_s_, s); }
-  JobOut timed_get() {
-    const auto c0 = std::chrono::steady_clock::now();
-    JobOut o = job_.get();
-    note_block(std::chrono::duration<double>(std::chrono::steady_clock::now() - c0).count());
-    return o;
-  }
-  std::future<JobOut> job_;
-  int job_cur_ = -1;     // the keyframe the running job was launched at (--async-delay)
-
-  int last_launch_ = 0;
-
-  // --async (free running): the keyframes that came due since the last launch (the newest lc_async_batch when
-  // behind: the place the robot is now matters; older ones would land late), searched on the worker
-  void launch(int cur, bool all = false) {
-    std::vector<int> due;
-    for (int k = last_launch_ + kp_.lc_every; k <= cur; k += kp_.lc_every) due.push_back(k);
-    if (due.empty() || due.back() != cur) due.push_back(cur);
-    if (!all && kp_.lc_async_batch > 0 && (int)due.size() > kp_.lc_async_batch) {
-      st_.async_skipped += (int)due.size() - kp_.lc_async_batch;
-      due.erase(due.begin(), due.end() - kp_.lc_async_batch);
-    }
-    last_launch_ = cur;
-    job_cur_ = cur;
-    job_ = std::async(std::launch::async, [this, sn = std::make_shared<Snap>(snapshot()),
-                                           edges = std::make_shared<std::vector<GEdge>>(gedges_), p = pending_,
-                                           l = last_opt_, cur, due]() { return step(*sn, *edges, p, l, cur, due); });
-  }
-
   // One back-end step on a snapshot (poses sn.P, loop edges): the loop search at each due keyframe (accepted loops
   // shorten the uncertainty paths of later searches; a confirmed big loop spreads its correction along the chain and
   // the graph is optimised at once), then the optimisation when one is pending and opt_every keyframes have passed.
@@ -1431,24 +1325,6 @@ class KeyframeMap {
     A.max_opt_correction = std::max(A.max_opt_correction, B.max_opt_correction);
   }
 
-  void apply(JobOut o) {
-    gedges_.insert(gedges_.end(), o.found.begin(), o.found.end());
-    loop_pairs_.insert(loop_pairs_.end(), o.pairs.begin(), o.pairs.end());
-    if (evw_ && !o.events.empty()) evw_->line(std::move(o.events));
-    pending_ = o.pending, last_opt_ = o.last_opt;  // the step's state (no other step ran meanwhile: one at a time)
-    pf_step_s_ += o.step_s, pf_step_max_s_ = std::max(pf_step_max_s_, o.step_s), ++pf_steps_;
-    if (o.optimised && kp_.decouple) {  // the corrections only: the local poses stay the front end's
-      const size_t n = o.after.size();
-      dcor_.resize(n);
-      for (size_t k = 0; k < n; ++k) dcor_[k] = comp(o.after[k], inv(o.lsnap[k]));
-    } else if (o.optimised) {
-      const size_t n = o.after.size();
-      const Pose tc = comp(o.after[n - 1], inv(o.before[n - 1]));
-      for (size_t k = 0; k < kf_.size(); ++k) kf_[k].pose = k < n ? o.after[k] : comp(tc, kf_[k].pose);
-    }
-    merge_stats(st_, o.st);
-    st_.async_applied += kp_.async;
-  }
 
   bool adaptive() const { return kp_.lc_adapt || kp_.lc_overlap || kp_.lc_places || kp_.lc_sc || !kp_.lc_radius_src; }
 
@@ -2396,46 +2272,17 @@ class KeyframeMap {
     pf_block_s_ = pf_block_max_s_ = pf_step_s_ = pf_step_max_s_ = 0, pf_steps_ = 0;
   }
   void finish() {
-    if (kp_.decouple) {
-      bk_handover(true);
-      bk_join();
-      if (kp_.graph && std::any_of(gedges_.begin(), gedges_.end(), [](const GEdge& e) { return e.loop; })) {
-        Snap sn = bk_snapshot();
-        optimise(3 * kp_.gn_iters, sn.P, gedges_, bst_);
-        std::lock_guard<std::mutex> lk(dc_mu_);
-        dcor_.resize(sn.P.size());
-        for (size_t k = 0; k < sn.P.size(); ++k) dcor_[k] = comp(sn.P[k], inv(sn.L[k]));
-      }
-      bk_merge_stats();
-      return;
-    }
-    if (job_.valid()) apply(job_.get());
-    if (kp_.async && kp_.async_delay < 0) {
-      if (kp_.graph && !kf_.empty() && (int)kf_.size() - 1 - last_launch_ >= kp_.lc_every) {
-        launch((int)kf_.size() - 1, true);  // the keyframes that came due while the last job ran: searched before the end
-        apply(job_.get());
-      }
-    } else if (kp_.graph && !kf_.empty()) {  // synchronous / --async-delay: the scheduled searches not yet run
-      std::vector<int> due;
-      for (int k = last_launch_ + 1; k < (int)kf_.size(); ++k)
-        if (k % kp_.lc_every == 0) due.push_back(k);
-      if (!due.empty()) {
-        Snap sn = snapshot();
-        std::vector<GEdge> edges = gedges_;
-        apply(step(sn, edges, pending_, last_opt_, (int)kf_.size() - 1, due));
-      }
-    }
+    bk_handover(true);
+    bk_join();
     if (kp_.graph && std::any_of(gedges_.begin(), gedges_.end(), [](const GEdge& e) { return e.loop; })) {
-      Snap sn = snapshot();
-      optimise(3 * kp_.gn_iters, sn.P, gedges_, st_);
-      if (kp_.decouple) {
-        dcor_.resize(sn.P.size());
-        for (size_t k = 0; k < sn.P.size(); ++k) dcor_[k] = comp(sn.P[k], inv(sn.L[k]));
-      } else {
-        for (size_t k = 0; k < sn.P.size(); ++k) kf_[k].pose = sn.P[k];
-      }
+      Snap sn = bk_snapshot();
+      optimise(3 * kp_.gn_iters, sn.P, gedges_, bst_);
+      std::lock_guard<std::mutex> lk(dc_mu_);
+      dcor_.resize(sn.P.size());
+      for (size_t k = 0; k < sn.P.size(); ++k) dcor_[k] = comp(sn.P[k], inv(sn.L[k]));
     }
-    for (int it = 0; !kp_.decouple && it < kp_.map_opt; ++it) map_optimise();
+    bk_merge_stats();
+    for (int it = 0; it < kp_.map_opt; ++it) map_optimise();
   }
 
   // Map optimisation (offline, after the run): every keyframe is registered (GICP) against a global map rendered
@@ -2447,16 +2294,18 @@ class KeyframeMap {
     Params gp = fp_;
     gp.nmax = 100000;  // the global map keeps every keyframe's points
     VoxelMap gm(gp);
-    for (const KfRec& K : kf_) {
-      const double c = std::cos(K.pose.t), s = std::sin(K.pose.t);
-      for (size_t j = 0; j < K.px.size(); ++j) gm.add(K.pose.x + c * K.px[j] - s * K.py[j], K.pose.y + s * K.px[j] + c * K.py[j]);
+    for (size_t k = 0; k < kf_.size(); ++k) {
+      const KfRec& K = kf_[k];
+      const Pose G = global_pose(k);
+      const double c = std::cos(G.t), s = std::sin(G.t);
+      for (size_t j = 0; j < K.px.size(); ++j) gm.add(G.x + c * K.px[j] - s * K.py[j], G.y + s * K.px[j] + c * K.py[j]);
     }
     const int n = (int)kf_.size();
     unary_obs_.assign(n, Pose{});
     unary_info_.assign(n, std::array<double, 9>{});
     unary_has_.assign(n, 0);
     for (int k = 0; k < n; ++k) {
-      Pose T = kf_[k].pose;
+      Pose T = global_pose(k);
       double I[3][3];
       if (!reg(gm, k, T, I)) continue;
       unary_obs_[k] = T;
@@ -2467,7 +2316,11 @@ class KeyframeMap {
     use_unary_ = true;
     Snap sn = snapshot();
     optimise(3 * kp_.gn_iters, sn.P, gedges_, st_);
-    for (size_t k = 0; k < sn.P.size(); ++k) kf_[k].pose = sn.P[k];
+    {
+      std::lock_guard<std::mutex> lk(dc_mu_);
+      dcor_.resize(sn.P.size());
+      for (size_t k = 0; k < sn.P.size(); ++k) dcor_[k] = comp(sn.P[k], inv(sn.L[k]));
+    }
     use_unary_ = false;
     st_.map_opt_passes++;
     st_.map_opt_s += std::chrono::duration<double>(std::chrono::steady_clock::now() - t0).count();

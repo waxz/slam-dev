@@ -243,8 +243,6 @@ struct Params {
   int map_opt = 0;
   double map_opt_info = 0.1;
   bool async = false, omp = true;
-  int async_delay = -1;  // --async-delay D: deterministic async (see KfParams::async_delay)
-  bool decouple = false;  // --decouple: the back end never writes the front end's poses (KfParams::decouple)
   bool kf_graph = false;  // submaps as pose-graph nodes with loop closure (global regret)
   bool loop = false;         // back end: keyframes, loop closure, pose graph (ct_backend.hpp)
   int median = 1;          // beam-median gate: 1 drop spikes, 2 also replace by the median
@@ -1069,8 +1067,12 @@ int main(int argc, char** argv) {
     else if (s == "--kf-unc") P.kf_unc = nxt();
     else if (s == "--kf-graph") P.kf_graph = true;
     else if (s == "--async") P.async = true;
-    else if (s == "--decouple") P.decouple = true;
-    else if (s == "--async-delay") P.async = true, P.async_delay = static_cast<int>(nxt());
+    else if (s == "--decouple") {}  // the only back end now (docs/decoupled_backend.md): accepted for old command lines
+    else if (s == "--async-delay") {  // retired: --async gives the synchronous result without waiting
+      nxt();
+      P.async = true;
+      std::fprintf(stderr, "--async-delay is retired: running --async (the same result as synchronous, never waits)\n");
+    }
     else if (s == "--no-omp") P.omp = false;
     else if (s == "--map-opt") P.map_opt = static_cast<int>(nxt());
     else if (s == "--map-opt-info") P.map_opt_info = nxt();
@@ -1252,6 +1254,7 @@ int main(int argc, char** argv) {
   bool o_on = false;
   std::vector<double> oabsr;
   std::vector<Pose> out(n);
+  std::vector<Pose> online(n);  // the pose as known when the scan was processed, in the global frame
   Pose e_prev{0, 0, 0};  // zero start pose
   std::vector<double> absr;
   double sum_corr = 0, sum_iter = 0;
@@ -1283,8 +1286,6 @@ int main(int argc, char** argv) {
   KP.unc_ref = P.kf_unc;
   KP.graph = P.kf_graph;
   KP.async = P.async;
-  KP.decouple = P.decouple;
-  KP.async_delay = P.async_delay;
   KP.omp = P.omp;
   KP.map_opt = P.map_opt;
   KP.map_opt_info = P.map_opt_info;
@@ -1761,6 +1762,7 @@ int main(int argc, char** argv) {
     if (!P.kfmap && !loc && i % 10 == 0) map.crop(b.x, b.y);
     t_crop += sec(c3, now());
     out[i] = b;
+    online[i] = P.kfmap ? comp(kmap.correction_now(), b) : b;  // as known at the time, in the global frame
     tr_hist[i] = o.ncorr > 0 ? o.tratio : 0.0;
     const bool tau_ok = o.ncorr > 0 && !fallback && o.kappa < 2 * noise_ema;
     if (use_os && P.odom_sync && tau_ok && i > 0 && processed[i - 1] && tau_prev_ok) {
@@ -1909,7 +1911,7 @@ int main(int argc, char** argv) {
           std::snprintf(eb, sizeof(eb), ",\"fe_ms\":%.2f,\"bw_ms\":%.2f,\"bw_max_ms\":%.2f,\"bs_ms\":%.2f,\"bs_max_ms\":%.2f,"
                         "\"bs_n\":%d,\"bk\":\"%s\"", std::max(0.0, cyc_mean - bw_ms), bw_ms, 1e3 * bk_block_max,
                         bk_steps ? 1e3 * bk_step / bk_steps : 0.0, 1e3 * bk_step_max, bk_steps,
-                        !P.async ? "sync" : P.async_delay >= 0 ? "delay" : "free");
+                        !P.async ? "sync" : "async");
           extra += eb;
           if (use_os) {
             std::snprintf(eb, sizeof(eb), ",\"odom_tau_ms\":%.1f,\"odom_sig_deg\":%.3f,\"odom_extrap_pct\":%.1f",
@@ -1928,16 +1930,22 @@ int main(int argc, char** argv) {
           pf_sum = pf_max = pf_lat_sum = pf_lat_max = 0, pf_n = pf_dropped = 0, pf_last_t = d.t[i], pf_last_wall = el_now;
           pf_last_i = i;
         }
+        // the live pose and scan in the global frame: the tracker's local ones composed with the back end's newest
+        // correction (the map and the trajectory the viewer draws are global)
+        const Pose Cg = P.kfmap ? kmap.correction_now() : Pose{0, 0, 0};
+        const Pose eg = comp(Cg, e);
+        const double cgc = std::cos(Cg.t), cgs = std::sin(Cg.t);
         std::string sc;  // this scan's points (map frame, cm): the live point cloud
         sc.reserve(scan_xy.size() * 7);
         char nb[32];
         for (size_t q = 0; q < scan_xy.size(); q += 2) {
-          std::snprintf(nb, sizeof(nb), "%s%d,%d", q ? "," : "", (int)std::lround(100 * scan_xy[q]),
-                        (int)std::lround(100 * scan_xy[q + 1]));
+          const double gx = Cg.x + cgc * scan_xy[q] - cgs * scan_xy[q + 1];
+          const double gy = Cg.y + cgs * scan_xy[q] + cgc * scan_xy[q + 1];
+          std::snprintf(nb, sizeof(nb), "%s%d,%d", q ? "," : "", (int)std::lround(100 * gx), (int)std::lround(100 * gy));
           sc += nb;
         }
         evw.printf("{\"e\":\"prog\",\"i\":%d,\"t\":%.3f,\"el\":%.2f,\"x\":%.3f,\"y\":%.3f,\"th\":%.4f,\"scan\":[%s]}\n", i,
-                     d.t[i], el_now, e.x, e.y, e.t, sc.c_str());
+                     d.t[i], el_now, eg.x, eg.y, eg.t, sc.c_str());
         if (el_now - last_st >= 1.0 && P.kfmap) {
           last_st = el_now;
           const KfStats& K = kmap.stats();
@@ -2009,12 +2017,12 @@ int main(int argc, char** argv) {
   const double el = sec(t0, now());
   if (fd) std::fclose(fd);
 
-  auto write = [&](const std::string& path, bool global) {
+  auto write = [&](const std::string& path, bool global, const std::vector<Pose>* src = nullptr) {
     FILE* f = std::fopen(path.c_str(), "w");
     if (!f) return false;
     for (int i = 0; i < n; ++i) {
       if (!run_scan[i] || !processed[i]) continue;
-      const Pose p = global ? backend.global_of(i, out[i]) : out[i];
+      const Pose p = src ? (*src)[i] : global ? backend.global_of(i, out[i]) : out[i];
       std::fprintf(f, "%.6f %.9f %.9f 0 0 0 %.12f %.12f\n", d.t[i], p.x, p.y, std::sin(p.t / 2), std::cos(p.t / 2));
     }
     std::fclose(f);
@@ -2024,7 +2032,7 @@ int main(int argc, char** argv) {
   if (P.kfmap) {
     kmap.finish();
     kmap.viewer_final();
-    if (!write(std::string(argv[2]) + ".online.tum", false)) return 1;
+    if (!write(std::string(argv[2]) + ".online.tum", false, &online)) return 1;
     for (int i = 0; i < n; ++i)
       if (scan_kf[i] >= 0) out[i] = comp(kmap.global_pose(scan_kf[i]), scan_rel[i]);
   }
