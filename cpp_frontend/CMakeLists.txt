@@ -82,6 +82,10 @@ endif()
 add_executable(loc_eval loc_eval.cc)
 target_compile_options(loc_eval PRIVATE -O3 -march=native -Wall)
 
+# the shared odometry module on a scan file (odometry.hpp): its report and the per-scan odometry with covariance
+add_executable(odom_tool odom_tool.cc)
+target_compile_options(odom_tool PRIVATE -O3 -Wall)
+
 # Cartographer without ROS (optional): build inside the conda env that provides cartographer,
 #   micromamba run -n carto cmake -S . -B build_carto -DWITH_CARTOGRAPHER=ON -G Ninja
 option(WITH_CARTOGRAPHER "build carto_offline against libcartographer" OFF)

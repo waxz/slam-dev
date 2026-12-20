@@ -42,6 +42,7 @@
 #include <list>
 #include <tuple>
 #include <mutex>
+#include "odometry.hpp"
 #include "scan_file.hpp"
 #ifdef CT_WITH_FASTMQ
 #include "sensor_topics.hpp"
@@ -164,6 +165,11 @@ struct Params {
   // Above odom_bad_max of such pairs (intel: 59 %, stamped on arrival in bursts; aces, fr079, mit-killian: 0 %) the
   // stream is rejected and the per-scan odometry used (reported as odom_stream_rejected)
   double odom_vmax = 2.0, odom_wmax = 4.0, odom_bad_max = 0.05;
+  // the gyro (the input's IMU1 block): its heading replaces the wheels' in each increment once its gain against the
+  // wheels is known (odometry.hpp; --no-odom-gyro: the wheels only). Flagged increments (gap, frozen, catch-up,
+  // slip) get odom_flag_inflate x their variance (1: the flags are only reported)
+  bool odom_gyro = true;
+  double odom_flag_inflate = 1.0;
   // --segments a:b,c:d: only these scan ranges (inclusive) are processed, the rest skipped. Each later segment starts
   // from the pose dead-reckoned by odometry across the gap, or (--seg-init file.tum) the pose that trajectory has at
   // the segment's first scan; the pose graph gets a weak link across the gap (a short test of one place, e.g. the
@@ -403,92 +409,24 @@ inline void add_res(double H[6][6], double g[6], const double J[6], double r, do
   }
 }
 
-// The odometry stream (ODS1), queried causally: what a live system knows at a given time.
-struct OdomStream {
-  std::vector<double> t, x, y, th;  // th unwrapped
-  std::vector<double> cov;           // per message, motion since the previous one (xx xy xt yy yt tt), may be empty
-  bool empty() const { return t.size() < 2; }
-  void set(const Data& d) {
-    const size_t m = d.os_t.size();
-    t = d.os_t, x.resize(m), y.resize(m), th.resize(m), cov = d.os_cov;
-    for (size_t k = 0; k < m; ++k) {
-      x[k] = d.os_p[3 * k], y[k] = d.os_p[3 * k + 1], th[k] = d.os_p[3 * k + 2];
-      if (k) th[k] = th[k - 1] + wrap(th[k] - th[k - 1]);
-    }
-  }
-  // a message as it arrives (topic input): the heading unwrapped as in set()
-  void append(double ts, double px, double py, double pth, const double* c6) {
-    const double u = th.empty() ? pth : th.back() + wrap(pth - th.back());
-    t.push_back(ts), x.push_back(px), y.push_back(py), th.push_back(u);
-    if (c6) cov.insert(cov.end(), c6, c6 + 6);
-  }
-  struct Q {
-    Pose p;               // pose at tq
-    double vx, vy, w;     // velocity there (world frame, rad/s)
-    double G = 0, h = 0;  // the bracketing interval; time past the newest message (extrapolated)
-    size_t k0 = 0, k1 = 0;  // messages used (bracket)
-  };
-  // the pose at tq from the messages stamped <= t_avail
-  Q at(double tq, double t_avail, double extrap_max = 1e9) const {
-    Q q;
-    size_t hi = std::upper_bound(t.begin(), t.end(), t_avail) - t.begin();  // messages [0, hi) have arrived
-    hi = std::max<size_t>(hi, 2);
-    size_t k = std::upper_bound(t.begin(), t.begin() + hi, tq) - t.begin();
-    size_t a, b;
-    if (k == 0) a = 0, b = 1;
-    else if (k >= hi) a = hi - 2, b = hi - 1;
-    else a = k - 1, b = k;
-    const double G = std::max(t[b] - t[a], 1e-6);
-    q.vx = (x[b] - x[a]) / G, q.vy = (y[b] - y[a]) / G, q.w = (th[b] - th[a]) / G;
-    q.G = G, q.k0 = a, q.k1 = b;
-    // interpolation inside the bracket; outside it, constant velocity from the nearest pair
-    const size_t r = (k >= hi) ? b : a;
-    double s = tq - t[r];
-    if (k >= hi) s = std::min(s, extrap_max);  // the mean: not past extrap_max beyond the newest message
-    if (k >= hi) q.h = std::max(0.0, tq - t[b]);
-    else if (k == 0) q.h = std::max(0.0, t[0] - tq);
-    q.p = {x[r] + q.vx * s, y[r] + q.vy * s, wrap(th[r] + q.w * s)};
-    return q;
-  }
-};
+// The odometry stream (ODS1) and the gyro (IMU1), queried causally: the shared odometry module (odometry.hpp).
+using OdomStream = odom::Stream;
+inline Pose P2(const odom::Pose& p) { return {p.x, p.y, p.t}; }
 
-// The odometry increment from a to b and its covariance (body frame at a: along, sideways, heading) -> information
-void odom_increment(const OdomStream& os, const OdomStream::Q& A, const OdomStream::Q& B, const Params& P, Pose& du,
+// the stream model's parameters from the options (once, before the stream is used)
+void odom_model(OdomStream& os, const Params& P) {
+  os.m.sig_lon_a = P.sig_lon_a, os.m.sig_lon_b = P.sig_lon_b, os.m.sig_lat = P.sig_lat;
+  os.m.sig_rot_a = P.sig_rot_a, os.m.sig_rot_b = P.sig_rot_b;
+  os.m.sig_time = P.odom_sig_time, os.m.acc_lin = P.odom_acc_lin, os.m.acc_rot = P.odom_acc_rot;
+  os.m.use_gyro = P.odom_gyro, os.m.flag_inflate = P.odom_flag_inflate;
+}
+
+// The odometry increment from a to b and its covariance (body frame at a: along, sideways, heading)
+void odom_increment(const OdomStream& os, const OdomStream::Q& A, const OdomStream::Q& B, const Params&, Pose& du,
                     double C[9]) {
-  du = comp(inv(A.p), B.p);
-  for (int k = 0; k < 9; ++k) C[k] = 0;
-  // motion
-  bool own = !os.cov.empty() && B.k1 > A.k0;
-  if (own) {  // the messages' own covariances, summed over the messages spanned (rotated to the frame at a)
-    for (size_t k = A.k0 + 1; k <= B.k1; ++k) {
-      const double* m = &os.cov[6 * k];
-      const double rel = wrap(os.th[k - 1] - A.p.t), c = std::cos(rel), sn = std::sin(rel);
-      const double R[9] = {c, -sn, 0, sn, c, 0, 0, 0, 1};
-      const double M[9] = {m[0], m[1], m[2], m[1], m[3], m[4], m[2], m[4], m[5]};
-      for (int i = 0; i < 3; ++i)
-        for (int j = 0; j < 3; ++j) {
-          double v = 0;
-          for (int a = 0; a < 3; ++a)
-            for (int b = 0; b < 3; ++b) v += R[3 * i + a] * M[3 * a + b] * R[3 * j + b];
-          C[3 * i + j] += v;
-        }
-    }
-  } else {
-    const double slon = P.sig_lon_a + P.sig_lon_b * std::fabs(du.x), slat = P.sig_lat;
-    const double srot = P.sig_rot_a + P.sig_rot_b * std::fabs(du.t);
-    C[0] += slon * slon, C[4] += slat * slat, C[8] += srot * srot;
-  }
-  // timing, bracketing and extrapolation at each end (velocities into the frame at a)
-  const double ca = std::cos(A.p.t), sa = std::sin(A.p.t);
-  for (const OdomStream::Q* q : {&A, &B}) {
-    const double v[3] = {ca * q->vx + sa * q->vy, -sa * q->vx + ca * q->vy, q->w};
-    const double st2 = P.odom_sig_time * P.odom_sig_time;
-    for (int i = 0; i < 3; ++i)
-      for (int j = 0; j < 3; ++j) C[3 * i + j] += st2 * v[i] * v[j];
-    const double bl = P.odom_acc_lin * q->G * q->G / 24, br = P.odom_acc_rot * q->G * q->G / 24;
-    const double el = P.odom_acc_lin * q->h * q->h / 6, er = P.odom_acc_rot * q->h * q->h / 6;
-    C[0] += bl * bl + el * el, C[4] += bl * bl + el * el, C[8] += br * br + er * er;
-  }
+  odom::Pose u;
+  os.increment(A, B, u, C);
+  du = P2(u);
 }
 
 #ifdef CT_WITH_FASTMQ
@@ -1024,6 +962,8 @@ int main(int argc, char** argv) {
     else if (s == "--rescue") P.rescue = nxt();
     else if (s == "--odom-tau") P.odom_tau = nxt();
     else if (s == "--no-odom-stream") P.odom_stream = false;
+    else if (s == "--no-odom-gyro") P.odom_gyro = false;
+    else if (s == "--odom-flag-inflate") P.odom_flag_inflate = nxt();
     else if (s == "--odom-wait") P.odom_wait = nxt();
     else if (s == "--odom-offset") P.odom_offset = nxt();
     else if (s == "--no-odom-sync") P.odom_sync = false;
@@ -1165,9 +1105,11 @@ int main(int argc, char** argv) {
   const int n = d.n, N = d.N;
   // the odometry stream (ODS1): per-scan odometry built causally at run time, with a covariance per increment
   OdomStream ostream;
+  odom_model(ostream, P);
+  size_t gy_next = 0;  // the gyro samples fed to the stream so far (causally: up to each query's available time)
   double os_bad_frac = 0;  // the stream's implausible message pairs (stamps that cannot be when the poses were taken)
   if (P.odom_stream && P.odom_prior && d.os_t.size() >= 2) {
-    ostream.set(d);
+    ostream.set(d.os_t, d.os_p, d.os_cov);
     size_t bad = 0;
     for (size_t k = 1; k < ostream.t.size(); ++k) {
       const double dt = ostream.t[k] - ostream.t[k - 1];
@@ -1473,11 +1415,13 @@ int main(int argc, char** argv) {
 #ifdef CT_WITH_FASTMQ
       if (from_topics) topics->odom_until(d, ostream, avail);  // every message up to `avail` is then held
 #endif
+      while (P.odom_gyro && gy_next < d.gy_t.size() && d.gy_t[gy_next] <= avail + 0.05)
+        ostream.append_gyro(d.gy_t[gy_next], d.gy_z[gy_next]), ++gy_next;
       const OdomStream::Q A = ostream.at(d.t[i] + tau_est, avail, P.odom_extrap_max);
       const OdomStream::Q B = ostream.at(tb_s + tau_est, avail, P.odom_extrap_max);
       // late correction: this sweep's start was predicted as the last sweep's end (os_prev_B); newer messages may
       // have moved it
-      os_corr = os_have_prev ? comp(inv(os_prev_B.p), A.p) : Pose{0, 0, 0};
+      os_corr = os_have_prev ? comp(inv(P2(os_prev_B.p)), P2(A.p)) : Pose{0, 0, 0};
       if (std::fabs(os_corr.t) > 1e-6 || std::hypot(os_corr.x, os_corr.y) > 1e-6) ++os_corrected;
       os_corr_max = std::max(os_corr_max, std::fabs(os_corr.t));
       os_prev_B = B, os_have_prev = true;
@@ -1877,6 +1821,15 @@ int main(int argc, char** argv) {
     }
     if (fev) {  // the live viewer: progress a few times a second, the counters, parameters changed in the control file
       static double last_ev = -1, last_st = -1;
+      // localization mode: every scan's pose (cm, cdeg) since the last progress event, sent with it as "path" (a
+      // fast run sends a few events a second, far apart in scans: the live trajectory needs every pose)
+      static std::string loc_path;
+      if (loc) {
+        char pb[48];
+        std::snprintf(pb, sizeof(pb), "%s%d,%d,%d", loc_path.empty() ? "" : ",", (int)std::lround(100 * e.x),
+                      (int)std::lround(100 * e.y), (int)std::lround(100 * e.t * 180 / M_PI));
+        loc_path += pb;
+      }
       const double el_now = sec(t0, now());
       if (el_now - last_ev >= 0.25 || i == n - 1) {
         last_ev = el_now;
@@ -1944,8 +1897,10 @@ int main(int argc, char** argv) {
           std::snprintf(nb, sizeof(nb), "%s%d,%d", q ? "," : "", (int)std::lround(100 * gx), (int)std::lround(100 * gy));
           sc += nb;
         }
-        evw.printf("{\"e\":\"prog\",\"i\":%d,\"t\":%.3f,\"el\":%.2f,\"x\":%.3f,\"y\":%.3f,\"th\":%.4f,\"scan\":[%s]}\n", i,
-                     d.t[i], el_now, eg.x, eg.y, eg.t, sc.c_str());
+        evw.printf("{\"e\":\"prog\",\"i\":%d,\"t\":%.3f,\"el\":%.2f,\"x\":%.3f,\"y\":%.3f,\"th\":%.4f,\"scan\":[%s]%s%s%s}\n", i,
+                     d.t[i], el_now, eg.x, eg.y, eg.t, sc.c_str(), loc ? ",\"path\":[" : "", loc ? loc_path.c_str() : "",
+                     loc ? "]" : "");
+        loc_path.clear();
         if (el_now - last_st >= 1.0 && P.kfmap) {
           last_st = el_now;
           const KfStats& K = kmap.stats();
@@ -2161,6 +2116,8 @@ int main(int argc, char** argv) {
                   ostream.t.size(), tau_est, tau_updates, os_extrap, os_gap_max, os_sig_rot_max * 180 / M_PI,
                   os_corrected, os_corr_max * 180 / M_PI);
     ls += ob;
+    ostream.recheck();
+    ls += ", \"odometry\": " + ostream.report_json();
   }
   if (P.odom_seed > 0) {
     char ob[120];

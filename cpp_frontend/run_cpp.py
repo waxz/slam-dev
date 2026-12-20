@@ -41,10 +41,19 @@ def beam_time(d) -> np.ndarray:
     return np.arange(n) / n * float(d["scan_period"])
 
 
-def export(sim: Path, key: str = "odom_imu") -> Path:
-    """Front-end input: sensor data only (scans, timestamps, odometry). Ground truth is not written."""
-    out = sim / f"scans_{key}_bt.bin"
-    if out.exists() and out.stat().st_mtime > (sim / "data.npz").stat().st_mtime:
+def export(sim: Path, key: str = "odom_imu", imu: bool = False, stream_from_scans: bool = False,
+           out: Path | None = None) -> Path:
+    """Front-end input: sensor data only (scans, timestamps, odometry). Ground truth is not written.
+
+    imu                the gyro as an IMU1 block (when data.npz has imu_t, imu_gyro): odometry.hpp fuses it into the
+                       odometry stream's increments (ct_frontend --no-odom-gyro: not)
+    stream_from_scans  without an odometry stream in data.npz, the per-scan odometry (`key`) is written as the ODS1
+                       stream (stamped at the scans), so the stream model and the gyro apply (Stata: its odometry is
+                       already interpolated at the scan stamps)
+    out                the file to write (default <sim>/scans_<key>_bt.bin, reused while newer than data.npz)"""
+    explicit = out is not None
+    out = Path(out) if explicit else sim / f"scans_{key}_bt.bin"
+    if not explicit and out.exists() and out.stat().st_mtime > (sim / "data.npz").stat().st_mtime:
         return out
     d = np.load(sim / "data.npz")
     n, nb = d["scans"].shape
@@ -56,8 +65,29 @@ def export(sim: Path, key: str = "odom_imu") -> Path:
         beam_time(d).astype("<f8").tofile(f)
         d["scans"].astype("<f4").tofile(f)
         odom_relative(d[key]).astype("<f8").tofile(f)
-        write_odom_stream(f, d)
+        if stream_from_scans and ("odom_stream_t" not in d or len(d["odom_stream_t"]) < 2):
+            write_odom_stream(f, {"odom_stream_t": d["t"], "odom_stream": d[key]})
+        else:
+            write_odom_stream(f, d)
+        if imu:
+            write_imu(f, d)
     return out
+
+
+def write_imu(f, d) -> None:
+    """The optional IMU1 block: the gyro's yaw rate (rad/s) with its stamps, rotated by the mounting rotation
+    (body_R_imu) when data.npz has one. odometry.hpp checks the sign against the wheels (Stata's tf has it wrong)."""
+    if "imu_t" not in d or "imu_gyro" not in d or len(d["imu_t"]) < 2:
+        return
+    g = np.asarray(d["imu_gyro"], float)
+    R = np.asarray(d["body_R_imu"], float) if "body_R_imu" in d else np.eye(3)
+    wz = (g @ R.T)[:, 2]
+    ts = np.asarray(d["imu_t"], float)
+    o = np.argsort(ts, kind="stable")
+    f.write(b"IMU1")
+    np.array([len(ts), 0], "<i4").tofile(f)
+    ts[o].astype("<f8").tofile(f)
+    wz[o].astype("<f8").tofile(f)
 
 
 def write_odom_stream(f, d) -> None:
