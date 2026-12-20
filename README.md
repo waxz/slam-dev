@@ -189,7 +189,10 @@ default: `../ir-sim` next to this repository); the tests use them too. Every SLA
 ## Map export for localisation
 
 `scripts/map_export.py` turns a run (its scan file and trajectory) into maps a localisation program can load; the web
-viewer's Map tab runs it on the shown run ("Export map"), with a handle in the 3D view to place the origin.
+viewer's Map tab runs it on the shown run ("Export map"), with a handle in the 3D view to place the origin. The viewer
+stores each export under a name in its map library (`--maps`, default `/mnt/disk-1/datasets/slam_maps/<name>/`, with a
+`map.json` naming the source run, its dataset and ground truth), and its Loc tab loads maps from there (any folder in
+the library with a `map.pcd` and / or `map.yaml` works, also maps made elsewhere).
 
 ```
 python scripts/map_export.py <scans_odom_imu_bt.bin> <run.tum> <out_dir> --type both --voxel 0.05 --voxel-min 2 \
@@ -218,6 +221,40 @@ The pipeline, in order:
 
 On OpenLORIS cafe1-2, aligned (the walls at 15.5°) with the origin at the corner: 2.5 M hits → 11,978 points (5 cm,
 ≥ 2 hits; 13,448 with ≥ 1) and a 607 × 488 grid, in 8 s.
+
+## Localisation against an exported map
+
+`scripts/localize.py` localizes a recording against a `map_export` output (or a `.pcd` / `.f32` / `.yaml` map) from a
+given start pose, with one of four localizers:
+
+```
+python scripts/localize.py <scans_odom_imu_bt.bin> <map_dir> <out.tum> --method ours|gicp|icp|amcl \
+    (--init X Y YAW_DEG | --init-tum ref.tum) [--gt gt.tum] [--amcl '{"max_beams": 180}']
+```
+
+| method | map | what |
+|---|---|---|
+| `ours` | point cloud | `ct_frontend --loc-map`: our scan-to-map matcher on a frozen map (odometry prior, deskew) |
+| `gicp`, `icp` | point cloud | [small_gicp](https://github.com/koide3/small_gicp) GICP / point-to-plane ICP per scan from the odometry prediction (`pip install small_gicp`) |
+| `amcl` | grid | the ROS AMCL / nav2_amcl algorithm without ROS (odometry motion model, likelihood field, KLD sampling), nav2's default parameters |
+
+Simulated Stata world (`stata/mapsim`, exact truth): map exported from recording 1 (5 cm points, 5 cm grid),
+recording 2 localized (8,140 scans, 408 s). Error against the truth in cm, p50 / p95.
+
+| method | map from the true poses | map from our SLAM | lost (> 0.5 m) | time |
+|---|---|---|---|---|
+| `icp` | **0.24 / 0.53** | 7.44 / 9.24 | 0 | 57 s |
+| `gicp` | 0.28 / 0.62 | 7.48 / 9.20 | 0 | 51 s |
+| `ours` | 0.75 / 2.15 | 7.23 / 10.85 | 0 / 0.1 % | **13 s** |
+| `amcl`, nav2 defaults | 10.3 / 135 | 12.7 / 103 | 9.4 / 9.3 % | 15 s |
+| `amcl`, tuned (180 beams, sigma_hit 0.05, alphas 0.05, updates every 0.1 m) | 3.1 / 26 | 7.6 / 30 | 0.3 / 0 % | 15 s |
+
+- With the SLAM map every localizer lands at ~7.4 cm: the map's own deformation, not the localizer.
+- On the true-pose map small_gicp's point-to-plane ICP is 3× more precise than our matcher (0.24 vs 0.75 cm; ours
+  reaches 0.21 cm on the noise-free oracle map): open item.
+- AMCL with nav2's defaults loses the robot 9 % of the time (corridors, 1–2 m slides that recover); tuned, it tracks
+  but stays at cm level, as a 5 cm grid and 60–180 beams allow.
+- A 2 cm point map changes nothing for `ours`, `gicp`, `icp` (within 0.1 cm).
 
 ## Layout
 

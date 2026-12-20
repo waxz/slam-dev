@@ -2,4 +2,4 @@ numpy>=1.26
 scipy>=1.11
 matplotlib>=3.8
 pytest>=7
-# optional: torch (scripts/learned_matcher.py, scripts/scan_denoiser.py)
+# optional: torch (scripts/learned_matcher.py, scripts/scan_denoiser.py), small_gicp (scripts/localize.py --method gicp|icp)

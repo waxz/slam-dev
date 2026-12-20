@@ -3,7 +3,8 @@ frame.
 
     python3 map_export.py <scans_odom_imu_bt.bin> <trajectory.tum> <out_dir>
         [--type points|grid|both] [--voxel 0.05] [--voxel-min 2] [--grid-res 0.05] [--origin X Y YAW_DEG]
-        [--align-axes] [--origin-corner] [--max-range 25] [--every 1] [--zip]
+        [--align-axes] [--origin-corner] [--max-range 25] [--every 1] [--margin 0.3] [--min-miss 3] [--see-ratio 4]
+        [--zip]
 
 The pipeline, in order:
   1. origin transform: every hit and every sensor position goes into the exported frame E, whose origin is the pose
@@ -11,15 +12,21 @@ The pipeline, in order:
      pose becomes (0, 0, 0). --align-axes first sets the yaw to the dominant wall direction (short wall segments, their
      orientation folded modulo 90 deg), --origin-corner then the position to the map's lower-left corner (suggest()
      gives the same, for an interactive editor)
-  2. voxel filter, for both maps: the hits (in E) binned in voxels; a voxel with at least --voxel-min hits is kept (an
-     isolated return is noise), at its centroid
-  3. point cloud = the kept voxels at --voxel: map.pcd (binary PCD, x y z float32, z = 0: NDT / ICP localisers),
-     map.ply
-  4. grid at --grid-res: the walls are the kept voxels at the grid's own size (the same filter); the free space comes
-     from ray casting (every beam that hit something passes through its cells). A cell is occupied when it holds a
-     kept voxel and hits / (hits + passes) >= 0.65, free when it was passed and holds no kept voxel (or the ratio is
-     <= 0.25), unknown otherwise. map.pgm + map.yaml in the ROS map_server format (trinary: 0 occupied, 254 free, 205
-     unknown; origin = the pose of the lower-left pixel)
+  2. free space by ray casting, in E: every beam that hit something passes through the cells before its return; per
+     cell the hits and the passes (at the point cloud's voxel size and at the grid's cell size; one pass when they
+     are equal)
+  3. one static-wall test for both maps (map_clean.cc's rule): a voxel is kept when it holds at least --voxel-min hits
+     (an isolated return is noise) and later beams did not clearly see through it: misses >= --min-miss (3) and
+     misses > --see-ratio (4) x hits, where a miss is a pass more than --margin (0.3 m) before the beam's own return.
+     Dropped: people, moved objects, ghost walls of misplaced scans, spikes. The margin matters: counting every pass
+     (a plain hits / (hits + passes) >= 0.65 test) dropped the near half of every wall's noise band, so the walls
+     moved away from the robot and localization on the map got 2-3x worse (stata/mapsim, true poses).
+     Kept voxels at their centroid
+  4. point cloud = the kept voxels at --voxel: map.pcd (binary PCD, x y z float32, z = 0: NDT / ICP localisers),
+     map.ply. So the point cloud holds the grid's walls, at the voxel size
+  5. grid at --grid-res: occupied = a kept voxel at the grid's size; free = a beam passed and it is not occupied;
+     unknown otherwise. map.pgm + map.yaml in the ROS map_server format (trinary: 0 occupied,
+     254 free, 205 unknown; origin = the pose of the lower-left pixel)
 
 Also: trajectory.tum (the trajectory in E), export.json (the parameters, the S -> E transform, counts), preview.png
 and, with --zip, map_export.zip.
@@ -130,11 +137,14 @@ def write_ply(path, X):
         f.write(pts.tobytes())
 
 
-def occupancy(rays, lo, hi, res):
-    """Ray-cast counts on the grid [lo, hi) at res: (hits, passes), row 0 at the bottom (y = lo[1])."""
+def occupancy(rays, lo, hi, res, margin=None):
+    """Ray-cast counts on the grid [lo, hi) at res: (hits, passes), row 0 at the bottom (y = lo[1]); with margin (m) also
+    the misses: passes more than margin before the beam's own return (a beam that ends a little further, by range
+    noise, does not count as seeing through the wall it hit)."""
     nx, ny = int(math.ceil((hi[0] - lo[0]) / res)), int(math.ceil((hi[1] - lo[1]) / res))
     hit = np.zeros(nx * ny, np.int32)
     pas = np.zeros(nx * ny, np.int32)
+    mis = np.zeros(nx * ny, np.int32)
     for (x, y), H in rays:
         if not len(H):
             continue
@@ -147,20 +157,59 @@ def occupancy(rays, lo, hi, res):
         u, v = ((px - lo[0]) / res).astype(int), ((py - lo[1]) / res).astype(int)
         m = (u >= 0) & (u < nx) & (v >= 0) & (v < ny)
         pas += np.bincount(v[m] * nx + u[m], minlength=nx * ny).astype(np.int32)
+        if margin is not None:
+            m &= (1 - f) * L[bi] > margin
+            mis += np.bincount(v[m] * nx + u[m], minlength=nx * ny).astype(np.int32)
         u, v = ((H[:, 0] - lo[0]) / res).astype(int), ((H[:, 1] - lo[1]) / res).astype(int)
         m = (u >= 0) & (u < nx) & (v >= 0) & (v < ny)
         hit += np.bincount(v[m] * nx + u[m], minlength=nx * ny).astype(np.int32)
+    if margin is not None:
+        return hit.reshape(ny, nx), pas.reshape(ny, nx), mis.reshape(ny, nx)
     return hit.reshape(ny, nx), pas.reshape(ny, nx)
 
 
-def grid_image(hit, pas, wall, occ_th=0.65, free_th=0.25):
-    """Trinary image (row 0 at the top): 0 occupied (a kept voxel and hits / (hits + passes) >= occ_th), 254 free (passed,
-    and no kept voxel or a ratio <= free_th), 205 unknown."""
-    tot = hit + pas
-    p = np.where(tot > 0, hit / np.maximum(tot, 1), -1.0)
-    img = np.full(hit.shape, 205, np.uint8)
-    img[(pas > 0) & (~wall | (p <= free_th))] = 254
-    img[wall & (p >= occ_th)] = 0
+SEE_THROUGH = {"margin": 0.3, "min_miss": 3, "ratio": 4.0}  # map_clean.cc's rule (margin 8 cells at 5 cm there)
+
+
+class Evidence:
+    """Ray-cast counts on a grid of cell size res whose cells line up with voxel_filter's voxels (the grid's lower-left
+    corner is a multiple of res), covering the hits (robust extent + 1 m): hits, passes (any part of a beam before its
+    return: the free space) and misses (passes more than `margin` before the return: the see-through evidence)."""
+
+    def __init__(self, scansE, hitsE, res, margin=SEE_THROUGH["margin"]):
+        self.res = res
+        self.lo = np.floor((np.percentile(hitsE, 0.05, axis=0) - 1.0) / res) * res
+        self.hi = np.percentile(hitsE, 99.95, axis=0) + 1.0
+        self.hit, self.pas, self.mis = occupancy(iter(scansE), self.lo, self.hi, res, margin)
+
+    def counts(self, X):
+        """(hits, misses) of the cells holding X (0 outside the grid)."""
+        u = np.floor((X[:, 0] - self.lo[0]) / self.res + 1e-9).astype(int)
+        v = np.floor((X[:, 1] - self.lo[1]) / self.res + 1e-9).astype(int)
+        ok = (u >= 0) & (u < self.hit.shape[1]) & (v >= 0) & (v < self.hit.shape[0])
+        h, m = np.zeros(len(X), np.int64), np.zeros(len(X), np.int64)
+        h[ok], m[ok] = self.hit[v[ok], u[ok]], self.mis[v[ok], u[ok]]
+        return h, m
+
+    def seen_through(self, X, min_miss=SEE_THROUGH["min_miss"], ratio=SEE_THROUGH["ratio"]):
+        h, m = self.counts(X)
+        return (m >= min_miss) & (m > ratio * h)
+
+
+def static_voxels(hitsE, ev, voxel_min, min_miss=SEE_THROUGH["min_miss"], ratio=SEE_THROUGH["ratio"]):
+    """The static-wall test (step 3): voxels at ev.res with >= voxel_min hits that later beams did not clearly see
+    through (misses >= min_miss and misses > ratio x hits), at their centroids; and the counts."""
+    V, cnt = voxel_filter(hitsE, ev.res, voxel_min)
+    drop = ev.seen_through(V, min_miss, ratio)
+    return V[~drop], {"voxels": int(len(V)), "seen_through": int(drop.sum())}
+
+
+def grid_image(pas, wall):
+    """Trinary image (row 0 at the top): 0 occupied (a static voxel: the same cells as the point cloud's at this
+    size), 254 free (a beam passed and it is not occupied), 205 unknown."""
+    img = np.full(pas.shape, 205, np.uint8)
+    img[pas > 0] = 254
+    img[wall] = 0
     return img[::-1]
 
 
@@ -227,22 +276,27 @@ def suggest(scans_bin, traj, what, origin=(0.0, 0.0, 0.0), max_range=25.0, every
 
 
 def preview_points(scans_bin, traj, res=0.05, max_range=25.0, every=2, max_points=150_000):
-    """For an interactive preview: the hits in the SLAM frame binned in voxels of res (centroid and hit count, so a
-    viewer can re-bin at a coarser voxel and apply a minimum count), and the trajectory (decimated). If the map would
-    hold more than max_points voxels, res grows until it does not."""
+    """For an interactive preview: the hits in the SLAM frame binned in voxels of res (centroid, hit count and the
+    free-space hit ratio of the voxel's cell, so a viewer can re-bin at a coarser voxel and apply a minimum count and
+    the static-wall test), and the trajectory (decimated). If the map would hold more than max_points voxels, res
+    grows until it does not."""
     t, ang, scans, te, E, idx, P = _load(scans_bin, traj, every)
-    H = np.vstack([h for _, h in hits_and_rays(ang, scans, idx, P, max_range) if len(h)])
+    rays = list(hits_and_rays(ang, scans, idx, P, max_range))
+    H = np.vstack([h for _, h in rays if len(h)])
     while True:
         V, cnt = voxel_filter(H, res, 1)
         if len(V) <= max_points:
             break
         res *= 1.4
+    seen = Evidence(rays, H, res).seen_through(V)
     tr = E[:: max(1, len(E) // 3000), :2]
-    return {"res": res, "points": V, "counts": cnt * every, "trajectory": tr, "hits": int(len(H)) * every}
+    return {"res": res, "points": V, "counts": cnt * every, "seen_through": seen, "trajectory": tr,
+            "hits": int(len(H)) * every}
 
 
 def export(scans_bin, traj, out, kind="both", voxel=0.05, grid_res=0.05, align=False, origin=(0.0, 0.0, 0.0),
-           corner=False, max_range=25.0, every=1, make_zip=False, voxel_min=2, log=print):
+           corner=False, max_range=25.0, every=1, make_zip=False, voxel_min=2, log=print, margin=SEE_THROUGH["margin"],
+           min_miss=SEE_THROUGH["min_miss"], see_ratio=SEE_THROUGH["ratio"]):
     t0 = time.time()
     out = Path(out)
     out.mkdir(parents=True, exist_ok=True)
@@ -265,31 +319,39 @@ def export(scans_bin, traj, out, kind="both", voxel=0.05, grid_res=0.05, align=F
                       "origin_corner": bool(corner),
                       "slam_to_map": [[c, s, -(c * T[0] + s * T[1])], [-s, c, s * T[0] - c * T[1]], [0.0, 0.0, 1.0]],
                       "note": "p_map = R(-yaw) (p_slam - (x, y)); slam_to_map is that transform as a 3x3 matrix"},
-            "type": kind, "voxel_min": int(voxel_min), "pipeline": ["origin transform", "voxel filter", "point cloud", "grid"]}
+            "type": kind, "voxel_min": int(voxel_min),
+            "see_through": {"margin_m": margin, "min_miss": min_miss, "ratio": see_ratio},
+            "pipeline": ["origin transform", "ray casting (free space)", "static walls: >= voxel_min hits, not seen "
+                         "through (misses >= min_miss and > ratio x hits)", "point cloud", "grid"]}
     with open(out / "trajectory.tum", "w") as f:  # the trajectory in E (TUM: t x y z qx qy qz qw)
         for ti, (x, y), th in zip(te, trajE, thE):
             f.write(f"{ti:.6f} {x:.6f} {y:.6f} 0 0 0 {math.sin(th / 2):.9f} {math.cos(th / 2):.9f}\n")
-    # 2.-3. the voxel filter; the point cloud
+    # 2. free space by ray casting (one pass per resolution); 3. the static-wall test, shared by both maps
+    evg = Evidence(scansE, hitsE, grid_res, margin)
+    evp = evg if abs(voxel - grid_res) < 1e-9 else (Evidence(scansE, hitsE, voxel, margin) if kind in ("points", "both") else None)
+    # 4. the point cloud
     if kind in ("points", "both"):
-        V, cnt = voxel_filter(hitsE, voxel, voxel_min)
+        V, st = static_voxels(hitsE, evp, voxel_min, min_miss, see_ratio)
         write_pcd(out / "map.pcd", V)
         write_ply(out / "map.ply", V)
-        info["points"] = {"voxel_m": voxel, "voxel_min": int(voxel_min), "raw_hits": int(len(hitsE)), "points": int(len(V)),
+        info["points"] = {"voxel_m": voxel, "voxel_min": int(voxel_min), "raw_hits": int(len(hitsE)),
+                          "points": int(len(V)), "dropped_seen_through": st["seen_through"],
                           "files": ["map.pcd", "map.ply"]}
-        log(f"points: {len(hitsE):,} hits -> {len(V):,} points ({voxel} m voxels with >= {voxel_min} hits)")
-    # 4. the grid: walls = the kept voxels at the grid's size, free space by ray casting
-    lo = np.floor((np.percentile(hitsE, 0.05, axis=0) - 1.0) / grid_res) * grid_res
-    hi = np.percentile(hitsE, 99.95, axis=0) + 1.0
-    hit, pas = occupancy(iter(scansE), lo, hi, grid_res)
-    G, _ = voxel_filter(hitsE, grid_res, voxel_min)
+        log(f"points: {len(hitsE):,} hits -> {st['voxels']:,} voxels with >= {voxel_min} hits -> {len(V):,} static "
+            f"({st['seen_through']:,} seen through by later beams dropped)")
+    # 5. the grid: occupied = a static voxel at the grid's size; free space from the same ray casting
+    lo, hit, pas = evg.lo, evg.hit, evg.pas
+    G, gst0 = static_voxels(hitsE, evg, voxel_min, min_miss, see_ratio)
     wall = np.zeros(hit.shape, bool)
-    u, v = ((G[:, 0] - lo[0]) / grid_res).astype(int), ((G[:, 1] - lo[1]) / grid_res).astype(int)
+    u = np.floor((G[:, 0] - lo[0]) / grid_res + 1e-9).astype(int)
+    v = np.floor((G[:, 1] - lo[1]) / grid_res + 1e-9).astype(int)
     ok = (u >= 0) & (u < hit.shape[1]) & (v >= 0) & (v < hit.shape[0])
     wall[v[ok], u[ok]] = True
-    img = grid_image(hit, pas, wall)
+    img = grid_image(pas, wall)
     if kind in ("grid", "both"):
         gst = write_grid(out, img, lo, grid_res)
-        info["grid"] = {"resolution_m": grid_res, "voxel_min": int(voxel_min), "origin": [float(lo[0]), float(lo[1]), 0.0],
+        info["grid"] = {"resolution_m": grid_res, "voxel_min": int(voxel_min),
+                        "origin": [float(lo[0]), float(lo[1]), 0.0], "dropped_seen_through": gst0["seen_through"],
                         **gst, "files": ["map.pgm", "map.yaml"]}
         log(f"grid: {gst['width']}x{gst['height']} cells at {grid_res} m ({gst['occupied']:,} occupied, {gst['free']:,} free)")
     preview(out, img, lo, grid_res, trajE)
@@ -318,10 +380,15 @@ def main():
     ap.add_argument("--origin-corner", action="store_true")
     ap.add_argument("--max-range", type=float, default=25.0)
     ap.add_argument("--every", type=int, default=1)
+    ap.add_argument("--margin", type=float, default=SEE_THROUGH["margin"],
+                    help="see-through test: a beam's last metres before its return are not evidence (m)")
+    ap.add_argument("--min-miss", type=int, default=SEE_THROUGH["min_miss"],
+                    help="see-through test: misses a voxel needs to be dropped (a large value keeps every voxel)")
+    ap.add_argument("--see-ratio", type=float, default=SEE_THROUGH["ratio"], help="see-through test: misses > ratio x hits")
     ap.add_argument("--zip", action="store_true")
     a = ap.parse_args()
     export(a.scans, a.trajectory, a.out, a.type, a.voxel, a.grid_res, a.align_axes, tuple(a.origin), a.origin_corner,
-           a.max_range, a.every, a.zip, a.voxel_min)
+           a.max_range, a.every, a.zip, a.voxel_min, margin=a.margin, min_miss=a.min_miss, see_ratio=a.see_ratio)
 
 
 if __name__ == "__main__":
