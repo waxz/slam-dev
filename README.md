@@ -189,25 +189,35 @@ default: `../ir-sim` next to this repository); the tests use them too. Every SLA
 ## Map export for localisation
 
 `scripts/map_export.py` turns a run (its scan file and trajectory) into maps a localisation program can load; the web
-viewer's Map tab runs it on the shown run ("Export map").
+viewer's Map tab runs it on the shown run ("Export map"), with a handle in the 3D view to place the origin.
 
 ```
-python scripts/map_export.py <scans_odom_imu_bt.bin> <run.tum> <out_dir> --type both --voxel 0.05 --grid-res 0.05 \
-    --align-axes [--origin X Y YAW_DEG] [--origin-corner] --zip
+python scripts/map_export.py <scans_odom_imu_bt.bin> <run.tum> <out_dir> --type both --voxel 0.05 --voxel-min 2 \
+    --grid-res 0.05 [--origin X Y YAW_DEG] [--align-axes] [--origin-corner] --zip
 ```
+
+The pipeline, in order:
+
+1. **Origin transform.** Every hit and sensor position moves into the exported frame, whose origin is the pose
+   `--origin X Y YAW_DEG` of the SLAM frame (which starts at the first scan): `p_map = R(−yaw) (p_slam − (x, y))`, so
+   that pose becomes (0, 0, 0). `--align-axes` sets the yaw to the dominant wall direction (short wall segments, modulo
+   90°); `--origin-corner` moves the origin to the map's lower-left corner. In the viewer these are buttons that move
+   the 3D handle, and the export uses the handle's pose.
+2. **Voxel filter**, for both maps: a voxel is kept when it holds at least `--voxel-min` hits (an isolated return is
+   noise), at the centroid of its hits.
+3. **Point cloud:** the kept voxels at `--voxel`.
+4. **Grid** at `--grid-res`: the walls are the kept voxels at the grid's size; the free space comes from ray casting.
 
 | output | contents | for |
 |---|---|---|
-| `map.pcd`, `map.ply` | the scans' hits placed along the trajectory, voxel-filtered (`--voxel`: one centroid per voxel), z = 0 | NDT / ICP localisers |
-| `map.pgm`, `map.yaml` | a ray-cast occupancy grid (`--grid-res`) in the ROS `map_server` format: trinary (0 occupied, 254 free, 205 unknown), `origin` = the pose of the lower-left pixel | AMCL, Nav2 |
+| `map.pcd`, `map.ply` | the point cloud, z = 0 | NDT / ICP localisers |
+| `map.pgm`, `map.yaml` | the grid in the ROS `map_server` format: trinary (0 occupied, 254 free, 205 unknown), `origin` = the pose of the lower-left pixel | AMCL, Nav2 |
 | `trajectory.tum` | the trajectory in the exported frame | |
-| `export.json` | every parameter, the frame (origin pose in the SLAM frame, the wall direction, the 3×3 SLAM → map transform), counts | |
-| `preview.png`, `map_export.zip` | a picture of the grid with the trajectory and the frame's axes; everything in one file | |
+| `export.json` | every parameter, the origin pose, the 3×3 SLAM → map transform, the pipeline, counts | |
+| `preview.png`, `map_export.zip` | the grid with the trajectory and the frame's axes; everything in one file | |
 
-The exported frame: `--origin X Y YAW_DEG` places its origin at that pose of the SLAM frame (which starts at the
-first scan); `--align-axes` adds the rotation that turns the dominant wall direction (from the walls, modulo 90°) onto
-x; `--origin-corner` then moves the origin to the map's lower-left corner. A point maps as
-`p_map = R(−yaw) (p_slam − (x, y))`. On aces: 1.3 M hits → 60 k points and a 1,173 × 1,113 grid at 5 cm, in 25 s.
+On OpenLORIS cafe1-2, aligned (the walls at 15.5°) with the origin at the corner: 2.5 M hits → 11,978 points (5 cm,
+≥ 2 hits; 13,448 with ≥ 1) and a 607 × 488 grid, in 8 s.
 
 ## Layout
 

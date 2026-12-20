@@ -2,25 +2,27 @@
 frame.
 
     python3 map_export.py <scans_odom_imu_bt.bin> <trajectory.tum> <out_dir>
-        [--type points|grid|both] [--voxel 0.05] [--grid-res 0.05] [--align-axes] [--origin X Y YAW_DEG]
-        [--origin-corner] [--max-range 25] [--every 1] [--zip]
+        [--type points|grid|both] [--voxel 0.05] [--voxel-min 2] [--grid-res 0.05] [--origin X Y YAW_DEG]
+        [--align-axes] [--origin-corner] [--max-range 25] [--every 1] [--zip]
 
-Map types
-  points  the scans' hits placed along the trajectory, voxel-filtered (--voxel: one point per voxel, the centroid);
-          map.pcd (binary PCD, x y z float32, z = 0: NDT / ICP localisers) and map.ply
-  grid    an occupancy grid by ray casting (--grid-res): every beam that hit something marks the cells it passed as
-          free and its end cell as a hit; a cell is occupied when hits / (hits + passes) >= 0.65, free when <= 0.25,
-          unknown otherwise. map.pgm + map.yaml in the ROS map_server format (AMCL, Nav2): trinary, 0 occupied,
-          254 free, 205 unknown; origin = the pose of the lower-left pixel
+The pipeline, in order:
+  1. origin transform: every hit and every sensor position goes into the exported frame E, whose origin is the pose
+     --origin X Y YAW_DEG of the SLAM frame S (S starts at the first scan): p_E = R(-yaw) (p_S - (x, y)). The origin
+     pose becomes (0, 0, 0). --align-axes first sets the yaw to the dominant wall direction (short wall segments, their
+     orientation folded modulo 90 deg), --origin-corner then the position to the map's lower-left corner (suggest()
+     gives the same, for an interactive editor)
+  2. voxel filter, for both maps: the hits (in E) binned in voxels; a voxel with at least --voxel-min hits is kept (an
+     isolated return is noise), at its centroid
+  3. point cloud = the kept voxels at --voxel: map.pcd (binary PCD, x y z float32, z = 0: NDT / ICP localisers),
+     map.ply
+  4. grid at --grid-res: the walls are the kept voxels at the grid's own size (the same filter); the free space comes
+     from ray casting (every beam that hit something passes through its cells). A cell is occupied when it holds a
+     kept voxel and hits / (hits + passes) >= 0.65, free when it was passed and holds no kept voxel (or the ratio is
+     <= 0.25), unknown otherwise. map.pgm + map.yaml in the ROS map_server format (trinary: 0 occupied, 254 free, 205
+     unknown; origin = the pose of the lower-left pixel)
 
-Map frame (the exported frame E)
-  The SLAM frame S starts at the first scan. --origin X Y YAW_DEG places E's origin at that pose of S; --align-axes adds
-  the rotation that turns the dominant wall direction onto the x axis (estimated from the hits: the orientation of
-  short wall segments, folded modulo 90 deg); --origin-corner then moves E's origin to the map's lower-left corner.
-  A point maps as p_E = R(-yaw) (p_S - origin). export.json has the transform (x, y, yaw and the 3x3 matrix of
-  S -> E), and trajectory.tum the trajectory in E.
-
-Also writes preview.png (the grid with the trajectory) and, with --zip, map_export.zip of everything.
+Also: trajectory.tum (the trajectory in E), export.json (the parameters, the S -> E transform, counts), preview.png
+and, with --zip, map_export.zip.
 """
 
 from __future__ import annotations
@@ -72,6 +74,7 @@ def dominant_direction(t, ang, scans, idx, P, max_range):
     for i, (x, y, th) in zip(idx[:: max(1, len(idx) // 2000)], P[:: max(1, len(idx) // 2000)]):
         r = scans[i].astype(float)
         ok = np.isfinite(r) & (r > 0.05) & (r < max_range)
+        r = np.where(ok, r, 0.0)  # no return: masked below (keeps the differences finite)
         X = np.c_[x + r * np.cos(th + ang), y + r * np.sin(th + ang)]
         d = np.diff(X, axis=0)
         L = np.hypot(d[:, 0], d[:, 1])
@@ -98,14 +101,16 @@ def to_frame(X, T):
     return np.c_[c * d[:, 0] + s * d[:, 1], -s * d[:, 0] + c * d[:, 1]]
 
 
-def voxel_filter(X, res):
-    """One point per voxel: the centroid of the points in it."""
+def voxel_filter(X, res, min_pts=1):
+    """The voxels (size res) holding at least min_pts points, each at the centroid of its points; and their counts."""
     key = np.floor(X / res).astype(np.int64)
     _, inv, cnt = np.unique(key, axis=0, return_inverse=True, return_counts=True)
     inv = inv.ravel()
     out = np.zeros((len(cnt), 2))
     np.add.at(out, inv, X)
-    return out / cnt[:, None]
+    out /= cnt[:, None]
+    keep = cnt >= min_pts
+    return out[keep], cnt[keep]
 
 
 def write_pcd(path, X):
@@ -148,14 +153,19 @@ def occupancy(rays, lo, hi, res):
     return hit.reshape(ny, nx), pas.reshape(ny, nx)
 
 
-def write_grid(out, hit, pas, lo, res, occ_th=0.65, free_th=0.25):
-    """map.pgm (trinary: 0 occupied, 254 free, 205 unknown; row 0 at the top) and map.yaml (map_server)."""
+def grid_image(hit, pas, wall, occ_th=0.65, free_th=0.25):
+    """Trinary image (row 0 at the top): 0 occupied (a kept voxel and hits / (hits + passes) >= occ_th), 254 free (passed,
+    and no kept voxel or a ratio <= free_th), 205 unknown."""
     tot = hit + pas
     p = np.where(tot > 0, hit / np.maximum(tot, 1), -1.0)
     img = np.full(hit.shape, 205, np.uint8)
-    img[(p >= 0) & (p <= free_th)] = 254
-    img[p >= occ_th] = 0
-    img = img[::-1]
+    img[(pas > 0) & (~wall | (p <= free_th))] = 254
+    img[wall & (p >= occ_th)] = 0
+    return img[::-1]
+
+
+def write_grid(out, img, lo, res, occ_th=0.65, free_th=0.25):
+    """map.pgm and map.yaml (map_server)."""
     h, w = img.shape
     with open(out / "map.pgm", "wb") as f:
         f.write(f"P5\n# slam-dev map_export\n{w} {h}\n255\n".encode())
@@ -163,8 +173,8 @@ def write_grid(out, hit, pas, lo, res, occ_th=0.65, free_th=0.25):
     (out / "map.yaml").write_text(
         f"image: map.pgm\nmode: trinary\nresolution: {res:.6g}\norigin: [{lo[0]:.6f}, {lo[1]:.6f}, 0.0]\nnegate: 0\n"
         f"occupied_thresh: {occ_th}\nfree_thresh: {free_th}\n")
-    return img, {"width": int(w), "height": int(h), "occupied": int((img == 0).sum()), "free": int((img == 254).sum()),
-                 "unknown": int((img == 205).sum())}
+    return {"width": int(w), "height": int(h), "occupied": int((img == 0).sum()), "free": int((img == 254).sum()),
+            "unknown": int((img == 205).sum())}
 
 
 def preview(out, img, lo, res, traj_E, points=None):
@@ -188,63 +198,85 @@ def preview(out, img, lo, res, traj_E, points=None):
     im.save(out / "preview.png")
 
 
-def export(scans_bin, traj, out, kind="both", voxel=0.05, grid_res=0.05, align=False, origin=(0.0, 0.0, 0.0),
-           corner=False, max_range=25.0, every=1, make_zip=False, log=print):
-    t0 = time.time()
-    out = Path(out)
-    out.mkdir(parents=True, exist_ok=True)
+def _load(scans_bin, traj, every):
     t, ang, scans = read_bin(scans_bin)
     te, E = load_tum(traj)
     idx, P = scan_poses(t, te, E, every)
     if not len(idx):
         raise ValueError("no scan has a trajectory pose (stamps do not match)")
-    yaw = math.radians(origin[2])
-    alpha = dominant_direction(t, ang, scans, idx, P, max_range) if align else 0.0
-    T = [origin[0], origin[1], yaw + alpha]
-    # all hits in E (for the extent, the point cloud) and the rays
-    hitsE = np.vstack([to_frame(H, T) for _, H in hits_and_rays(ang, scans, idx, P, max_range) if len(H)])
-    if corner:  # E's origin at the map's lower-left corner (robust: 0.1 percentile)
-        lo_c = np.percentile(hitsE, 0.1, axis=0)
-        c, s = math.cos(T[2]), math.sin(T[2])
-        T = [T[0] + c * lo_c[0] - s * lo_c[1], T[1] + s * lo_c[0] + c * lo_c[1], T[2]]
-        hitsE = hitsE - lo_c
+    return t, ang, scans, te, E, idx, P
+
+
+def suggest(scans_bin, traj, what, origin=(0.0, 0.0, 0.0), max_range=25.0, every=5):
+    """An origin pose (x, y, yaw_deg in S) for an editor: what = "align" keeps x, y and turns the yaw onto the dominant
+    wall direction; "corner" keeps the yaw and moves the position to the map's lower-left corner in that orientation."""
+    t, ang, scans, te, E, idx, P = _load(scans_bin, traj, every)
+    x, y, yaw = origin[0], origin[1], math.radians(origin[2])
+    if what == "align":
+        a = dominant_direction(t, ang, scans, idx, P, max_range)
+        # the multiple of 90 deg nearest the current yaw: aligning keeps the map's rough orientation
+        yaw = a + round((yaw - a) / (math.pi / 2)) * (math.pi / 2)
+    elif what == "corner":
+        H = np.vstack([to_frame(h, (x, y, yaw)) for _, h in hits_and_rays(ang, scans, idx, P, max_range) if len(h)])
+        lo = np.percentile(H, 0.1, axis=0)
+        c, s = math.cos(yaw), math.sin(yaw)
+        x, y = x + c * lo[0] - s * lo[1], y + s * lo[0] + c * lo[1]
+    else:
+        raise ValueError("what: align or corner")
+    return {"x": float(x), "y": float(y), "yaw_deg": float(math.degrees(yaw))}
+
+
+def export(scans_bin, traj, out, kind="both", voxel=0.05, grid_res=0.05, align=False, origin=(0.0, 0.0, 0.0),
+           corner=False, max_range=25.0, every=1, make_zip=False, voxel_min=2, log=print):
+    t0 = time.time()
+    out = Path(out)
+    out.mkdir(parents=True, exist_ok=True)
+    o = {"x": origin[0], "y": origin[1], "yaw_deg": origin[2]}
+    if align:
+        o = suggest(scans_bin, traj, "align", (o["x"], o["y"], o["yaw_deg"]), max_range)
+    if corner:
+        o = suggest(scans_bin, traj, "corner", (o["x"], o["y"], o["yaw_deg"]), max_range)
+    T = (o["x"], o["y"], math.radians(o["yaw_deg"]))
+    t, ang, scans, te, E, idx, P = _load(scans_bin, traj, every)
+    # 1. the origin transform: every hit and sensor position into E (the origin pose becomes (0, 0, 0))
+    scansE = [(tuple(to_frame(np.array([s]), T)[0]), to_frame(h, T)) for s, h in hits_and_rays(ang, scans, idx, P, max_range)]
+    hitsE = np.vstack([h for _, h in scansE if len(h)])
     trajE = to_frame(E[:, :2], T)
     thE = np.angle(np.exp(1j * (E[:, 2] - T[2])))
+    c, s = math.cos(T[2]), math.sin(T[2])
     info = {"input": {"scans": str(scans_bin), "trajectory": str(traj), "scans_used": int(len(idx)), "every": every,
-                      "max_range_m": max_range},
-            "frame": {"origin_in_slam": {"x": T[0], "y": T[1], "yaw_deg": math.degrees(T[2])},
-                      "align_axes": bool(align), "dominant_direction_deg": math.degrees(alpha), "origin_corner": bool(corner),
-                      "slam_to_map": [[math.cos(T[2]), math.sin(T[2]), -(math.cos(T[2]) * T[0] + math.sin(T[2]) * T[1])],
-                                      [-math.sin(T[2]), math.cos(T[2]), math.sin(T[2]) * T[0] - math.cos(T[2]) * T[1]],
-                                      [0.0, 0.0, 1.0]],
+                      "max_range_m": max_range, "hits": int(len(hitsE))},
+            "frame": {"origin_in_slam": {"x": T[0], "y": T[1], "yaw_deg": math.degrees(T[2])}, "align_axes": bool(align),
+                      "origin_corner": bool(corner),
+                      "slam_to_map": [[c, s, -(c * T[0] + s * T[1])], [-s, c, s * T[0] - c * T[1]], [0.0, 0.0, 1.0]],
                       "note": "p_map = R(-yaw) (p_slam - (x, y)); slam_to_map is that transform as a 3x3 matrix"},
-            "type": kind}
+            "type": kind, "voxel_min": int(voxel_min), "pipeline": ["origin transform", "voxel filter", "point cloud", "grid"]}
     with open(out / "trajectory.tum", "w") as f:  # the trajectory in E (TUM: t x y z qx qy qz qw)
         for ti, (x, y), th in zip(te, trajE, thE):
             f.write(f"{ti:.6f} {x:.6f} {y:.6f} 0 0 0 {math.sin(th / 2):.9f} {math.cos(th / 2):.9f}\n")
+    # 2.-3. the voxel filter; the point cloud
     if kind in ("points", "both"):
-        V = voxel_filter(hitsE, voxel)
+        V, cnt = voxel_filter(hitsE, voxel, voxel_min)
         write_pcd(out / "map.pcd", V)
         write_ply(out / "map.ply", V)
-        info["points"] = {"voxel_m": voxel, "raw_hits": int(len(hitsE)), "points": int(len(V)),
+        info["points"] = {"voxel_m": voxel, "voxel_min": int(voxel_min), "raw_hits": int(len(hitsE)), "points": int(len(V)),
                           "files": ["map.pcd", "map.ply"]}
-        log(f"points: {len(hitsE):,} hits -> {len(V):,} points ({voxel} m voxels)")
+        log(f"points: {len(hitsE):,} hits -> {len(V):,} points ({voxel} m voxels with >= {voxel_min} hits)")
+    # 4. the grid: walls = the kept voxels at the grid's size, free space by ray casting
     lo = np.floor((np.percentile(hitsE, 0.05, axis=0) - 1.0) / grid_res) * grid_res
     hi = np.percentile(hitsE, 99.95, axis=0) + 1.0
-    rays = ((tuple(to_frame(np.array([s]), T)[0]), to_frame(H, T)) for s, H in hits_and_rays(ang, scans, idx, P, max_range))
-    hit, pas = occupancy(rays, lo, hi, grid_res)
-    img, gst = write_grid(out, hit, pas, lo, grid_res) if kind in ("grid", "both") else (None, None)
-    if gst:
-        info["grid"] = {"resolution_m": grid_res, "origin": [float(lo[0]), float(lo[1]), 0.0], **gst,
-                        "files": ["map.pgm", "map.yaml"]}
+    hit, pas = occupancy(iter(scansE), lo, hi, grid_res)
+    G, _ = voxel_filter(hitsE, grid_res, voxel_min)
+    wall = np.zeros(hit.shape, bool)
+    u, v = ((G[:, 0] - lo[0]) / grid_res).astype(int), ((G[:, 1] - lo[1]) / grid_res).astype(int)
+    ok = (u >= 0) & (u < hit.shape[1]) & (v >= 0) & (v < hit.shape[0])
+    wall[v[ok], u[ok]] = True
+    img = grid_image(hit, pas, wall)
+    if kind in ("grid", "both"):
+        gst = write_grid(out, img, lo, grid_res)
+        info["grid"] = {"resolution_m": grid_res, "voxel_min": int(voxel_min), "origin": [float(lo[0]), float(lo[1]), 0.0],
+                        **gst, "files": ["map.pgm", "map.yaml"]}
         log(f"grid: {gst['width']}x{gst['height']} cells at {grid_res} m ({gst['occupied']:,} occupied, {gst['free']:,} free)")
-    if img is None:  # a preview from the counts even for points only
-        tot = hit + pas
-        p = np.where(tot > 0, hit / np.maximum(tot, 1), -1.0)
-        img = np.full(hit.shape, 205, np.uint8)
-        img[(p >= 0) & (p <= 0.25)] = 254
-        img[p >= 0.65] = 0
-        img = img[::-1]
     preview(out, img, lo, grid_res, trajE)
     info["elapsed_s"] = round(time.time() - t0, 2)
     (out / "export.json").write_text(json.dumps(info, indent=1))
@@ -264,6 +296,7 @@ def main():
     ap.add_argument("out")
     ap.add_argument("--type", choices=("points", "grid", "both"), default="both")
     ap.add_argument("--voxel", type=float, default=0.05)
+    ap.add_argument("--voxel-min", type=int, default=2, help="hits a voxel needs to be kept (both maps)")
     ap.add_argument("--grid-res", type=float, default=0.05)
     ap.add_argument("--align-axes", action="store_true")
     ap.add_argument("--origin", type=float, nargs=3, default=(0.0, 0.0, 0.0), metavar=("X", "Y", "YAW_DEG"))
@@ -273,7 +306,7 @@ def main():
     ap.add_argument("--zip", action="store_true")
     a = ap.parse_args()
     export(a.scans, a.trajectory, a.out, a.type, a.voxel, a.grid_res, a.align_axes, tuple(a.origin), a.origin_corner,
-           a.max_range, a.every, a.zip)
+           a.max_range, a.every, a.zip, a.voxel_min)
 
 
 if __name__ == "__main__":
