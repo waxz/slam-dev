@@ -226,6 +226,21 @@ def suggest(scans_bin, traj, what, origin=(0.0, 0.0, 0.0), max_range=25.0, every
     return {"x": float(x), "y": float(y), "yaw_deg": float(math.degrees(yaw))}
 
 
+def preview_points(scans_bin, traj, res=0.05, max_range=25.0, every=2, max_points=150_000):
+    """For an interactive preview: the hits in the SLAM frame binned in voxels of res (centroid and hit count, so a
+    viewer can re-bin at a coarser voxel and apply a minimum count), and the trajectory (decimated). If the map would
+    hold more than max_points voxels, res grows until it does not."""
+    t, ang, scans, te, E, idx, P = _load(scans_bin, traj, every)
+    H = np.vstack([h for _, h in hits_and_rays(ang, scans, idx, P, max_range) if len(h)])
+    while True:
+        V, cnt = voxel_filter(H, res, 1)
+        if len(V) <= max_points:
+            break
+        res *= 1.4
+    tr = E[:: max(1, len(E) // 3000), :2]
+    return {"res": res, "points": V, "counts": cnt * every, "trajectory": tr, "hits": int(len(H)) * every}
+
+
 def export(scans_bin, traj, out, kind="both", voxel=0.05, grid_res=0.05, align=False, origin=(0.0, 0.0, 0.0),
            corner=False, max_range=25.0, every=1, make_zip=False, voxel_min=2, log=print):
     t0 = time.time()
