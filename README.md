@@ -186,6 +186,29 @@ python slam_viewer/server.py --port 8095                            # the live v
 Python 3.10+. The simulator scripts also need an ir-sim checkout for its sensor and odometry models (`IRSIM_ROOT`,
 default: `../ir-sim` next to this repository); the tests use them too. Every SLAM option is described in [docs/options.md](docs/options.md).
 
+## Map export for localisation
+
+`scripts/map_export.py` turns a run (its scan file and trajectory) into maps a localisation program can load; the web
+viewer's Map tab runs it on the shown run ("Export map").
+
+```
+python scripts/map_export.py <scans_odom_imu_bt.bin> <run.tum> <out_dir> --type both --voxel 0.05 --grid-res 0.05 \
+    --align-axes [--origin X Y YAW_DEG] [--origin-corner] --zip
+```
+
+| output | contents | for |
+|---|---|---|
+| `map.pcd`, `map.ply` | the scans' hits placed along the trajectory, voxel-filtered (`--voxel`: one centroid per voxel), z = 0 | NDT / ICP localisers |
+| `map.pgm`, `map.yaml` | a ray-cast occupancy grid (`--grid-res`) in the ROS `map_server` format: trinary (0 occupied, 254 free, 205 unknown), `origin` = the pose of the lower-left pixel | AMCL, Nav2 |
+| `trajectory.tum` | the trajectory in the exported frame | |
+| `export.json` | every parameter, the frame (origin pose in the SLAM frame, the wall direction, the 3×3 SLAM → map transform), counts | |
+| `preview.png`, `map_export.zip` | a picture of the grid with the trajectory and the frame's axes; everything in one file | |
+
+The exported frame: `--origin X Y YAW_DEG` places its origin at that pose of the SLAM frame (which starts at the
+first scan); `--align-axes` adds the rotation that turns the dominant wall direction (from the walls, modulo 90°) onto
+x; `--origin-corner` then moves the origin to the map's lower-left corner. A point maps as
+`p_map = R(−yaw) (p_slam − (x, y))`. On aces: 1.3 M hits → 60 k points and a 1,173 × 1,113 grid at 5 cm, in 25 s.
+
 ## Layout
 
 | path | contents |
