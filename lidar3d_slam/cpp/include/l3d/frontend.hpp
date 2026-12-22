@@ -516,7 +516,7 @@ struct PointToPlaneICP : IScanMatcher {
   int k, max_iter, min_matches;
   std::vector<double> schedule;
   double planarity, huber, degen_ratio, neigh_radius;
-  bool degen_remap;
+  bool degen_remap, center;
   double reassoc_t, reassoc_r; // neighbours and planes are searched again after
                                // the pose moved this far (or a new stage)
   explicit PointToPlaneICP(const Params &p)
@@ -527,7 +527,7 @@ struct PointToPlaneICP : IScanMatcher {
         degen_ratio(p.get("degen_ratio", 0.02)),
         neigh_radius(p.get("neigh_radius", 1.0)),
         degen_remap(p.get("degen_remap", 1) != 0),
-        reassoc_t(p.get("reassoc_t", 0.03)),
+        center(p.get("center", 1) != 0), reassoc_t(p.get("reassoc_t", 0.03)),
         reassoc_r(p.get("reassoc_r", 0.005)) {
     if (p.num.count("d3"))
       schedule.push_back(p.get("d3", 0.5));
@@ -620,7 +620,9 @@ struct PointToPlaneICP : IScanMatcher {
           const Vec3 &nn = pn[a];
           const double r = nn.dot(pw - pc[a]), ra = std::abs(r);
           const double wt = ra < huber ? 1.0 : huber / std::max(ra, 1e-9);
-          const Vec3 pxn = pw.cross(nn);
+          const Vec3 pxn = (center ? Vec3(pw - t) : pw)
+                               .cross(nn); // rotation about the sensor, or
+                                           // about the world origin
           const double J[6] = {pxn.x(), pxn.y(), pxn.z(),
                                nn.x(),  nn.y(),  nn.z()};
           int q = 0;
@@ -666,7 +668,12 @@ struct PointToPlaneICP : IScanMatcher {
       delta.head<3>() =
           delta.head<3>().cwiseMax(-0.1).cwiseMin(0.1); // trust region
       delta.tail<3>() = delta.tail<3>().cwiseMax(-0.5).cwiseMin(0.5);
-      T = perturb(T, delta);
+      if (center) { // rotate about the sensor position: x' = x + w x (x - t) +
+                    // v
+        T = makeT(expSO3(delta.head<3>()) * rot(T), trans(T) + delta.tail<3>());
+      } else {
+        T = perturb(T, delta);
+      }
       if (delta.head<3>().norm() < 1e-5 && delta.tail<3>().norm() < 1e-4) {
         ++it;
         break;
