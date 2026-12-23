@@ -239,6 +239,10 @@ The iVox table is open addressing (linear probing, backward-shift erase, pool sl
 
 **Default change.** The C++ `slam3d` now builds `ivox` unless `--set local_map=window` is given (the Python reference keeps the window map, so the two implementations differ here by design; their results still agree to about a centimetre on the simulator). Effect of the switch on the simulator without deskew, the one case that changed visibly: front end 30.2 / 13.4 -> 27.5 / 10.6 cm (first pose / rigid), with the back end 7.7 / 5.3 -> 10.5 / 4.8 cm (end drift 6.6 -> 7.3 cm). With deskew, and on Husky, nothing moved. The iVox defaults (0.5 m cells, 7 neighbours) are tuned for the simulator and Husky; for the sparser KITTI source scans use `--set map.voxel=1.0 --set map.res=0.15 --set map.max_pts=60 --set map.nearby=19` or `--set local_map=window` (the KITTI back-end test, which takes poses from outside, does not use a local map).
 
+### Rotating about the sensor (`match.center=1`, default)
+
+The plane matcher's Jacobian used the world point, so rotations were about the world origin and coupled to translation by the distance from the origin (hundreds of metres late in a KITTI run). With `center=1` the rotation is about the current sensor position (`x' = x + w x (x - t) + v`, update `t' = t + v`). Same accuracy everywhere (KITTI 06 plane matcher: ATE 3.2 / 1.1 m both ways, simulator front end 3.2 -> 3.0 cm, Husky unchanged); fewer iterations on KITTI (3.9 -> 3.2 per sweep) and about 10 % less time (10.6 -> 9.6 ms/sweep, 4 threads). `match.center=0` restores the old parameterisation. Not applied to `p2point`, whose gate and prior are written for the old one.
+
 ## IMU odometry, mid-sweep deskew, turn-aware gate and re-seed (Newer College OS0-128)
 
 `odometry=imu` (C++): the sweep's rotation is the gyro integral (bias learned online from the matched rotation), the
