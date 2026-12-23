@@ -134,6 +134,20 @@ struct KfParams {
   bool omp = true;     // OpenMP in the correlative loop search
   int map_opt = 0;         // >0: map optimisation passes after the run (multi-view alignment against all keyframes)
   double map_opt_info = 0.1;  // scale of the GICP information of the unary map observations
+  // sub-map alignment after the run (--sub-align N; GLIM's global matching-cost factors, in 2-D): every pair of
+  // submaps that overlap at the current poses is registered (the source's points against the target's lines, never
+  // its own), and the result enters the graph as an untrusted loop edge between their origins (its full information,
+  // Cauchy kernel), next to the chain and the verified loops; N passes, each re-registering every pair from the poses
+  // the last one left (the costs follow the geometry). Submaps stay rigid between their origins' edges.
+  int sub_align = 0;
+  double sa_overlap = 0.2;                  // the source's points on the target's footprint (0.5 m cells), at least
+  double sa_info = 1.0;                     // x the registration's information (reg() keeps about 1 beam in 10)
+  double sa_max_t = 0.3, sa_max_r = 0.052;  // a pair the registration moves further is another basin: no edge
+  int sa_adjacent = 1;                      // 0: consecutive submaps (already tied by the chain) are not paired
+  int sa_stride = 2;                        // the source's points: every n-th
+  std::string sa_dump;  // a file: every pair edge of the last pass (origins' stamps, measurement, information, normals ratio)
+  int sa_corridor = 0;  // 1: a pair whose matched normals leave a weak direction (ratio < lc_min_tratio, as the loop
+                        // matcher's normals-only test) keeps no information along it (H <- Q H Q, as corridor loops)
 };
 
 struct KfRec {
@@ -182,6 +196,8 @@ struct KfStats {
   double fs_cross_s = 0, fs_own_s = 0;
   long fs_cross_n = 0, fs_own_n = 0, fs_others = 0, fs_async_jobs = 0;  // of lt_bnb: the second (ambiguity) search
   int map_opt_passes = 0, async_applied = 0, async_skipped = 0;
+  int sa_passes = 0, sa_pairs = 0, sa_edges = 0, sa_rej_move = 0, sa_rej_reg = 0, sa_corridor = 0;  // --sub-align (summed over passes)
+  double sa_s = 0, sa_move_sum = 0;
   int keyframes = 0, submaps = 0, refinements = 0, renders = 0, submaps_degenerate = 0;
   // adaptive search: candidates by source, places, wide searches, big corrections held / confirmed, widest window
   int loops_src[5] = {0, 0, 0, 0, 0};  // accepted loops by candidate source (radius, overlap, place, fixed, sc)
@@ -697,8 +713,13 @@ class KeyframeMap {
   }
 
   // rigid registration of keyframe k's points against tmp_; returns pose and the 3x3 information
-  bool reg(VoxelMap& vm, int k, Pose& T, double I[3][3]) {
-    const KfRec& K = kf_[k];
+  bool reg(VoxelMap& vm, int k, Pose& T, double I[3][3]) { return reg_pts(vm, kf_[k].px, kf_[k].py, T, I); }
+
+  // points (px, py) placed at T against vm's lines: GICP point-to-line, robust; I = the information at the solution
+  // N (optional): the matched lines' normal scatter sum(n n^T) of the last iteration (xx, xy, yy), unregularised
+  static bool reg_pts(VoxelMap& vm, const std::vector<float>& px, const std::vector<float>& py, Pose& T, double I[3][3],
+                      double* N = nullptr) {
+    struct { const std::vector<float>& px; const std::vector<float>& py; } K{px, py};
     double kappa = 0.05;
     std::vector<double> absr;
     for (int it = 0; it < 8; ++it) {
@@ -706,6 +727,7 @@ class KeyframeMap {
       double H[6][6] = {}, g[6] = {};
       absr.clear();
       int n = 0;
+      if (N) N[0] = N[1] = N[2] = 0;
       const double c = std::cos(T.t), s = std::sin(T.t);
       for (size_t j = 0; j < K.px.size(); ++j) {
         const double X = T.x + c * K.px[j] - s * K.py[j], Y = T.y + s * K.px[j] + c * K.py[j];
@@ -719,6 +741,7 @@ class KeyframeMap {
         const double d2 = rx * (o11 * rx + o12 * ry) + ry * (o12 * rx + o22 * ry);
         if (d2 > 25.0) continue;
         absr.push_back(std::sqrt(d2) * kappa);
+        if (N && L.ok) N[0] += L.nx * L.nx, N[1] += L.nx * L.ny, N[2] += L.ny * L.ny;
         const double w = 1.0 / ((1.0 + d2 / 9.0) * (1.0 + d2 / 9.0));
         const double Jx[3] = {1, 0, -s * K.px[j] - c * K.py[j]}, Jy[3] = {0, 1, c * K.px[j] - s * K.py[j]};
         for (int a = 0; a < 3; ++a) {
@@ -2282,7 +2305,141 @@ class KeyframeMap {
       for (size_t k = 0; k < sn.P.size(); ++k) dcor_[k] = comp(sn.P[k], inv(sn.L[k]));
     }
     bk_merge_stats();
+    if (kp_.graph)
+      for (int it = 0; it < kp_.sub_align; ++it) submap_align();
     for (int it = 0; it < kp_.map_opt; ++it) map_optimise();
+  }
+
+  // --sub-align: one pass (see KfParams::sub_align)
+  void submap_align() {
+    const auto t0 = std::chrono::steady_clock::now();
+    Snap sn = snapshot();
+    const int ns = (int)starts_.size(), nk = (int)kf_.size();
+    if (ns < 2) return;
+    const double cell = 0.5;
+    auto key = [cell](double x, double y) {
+      return ((int64_t)(int32_t)std::floor(x / cell) << 32) ^ (int64_t)(uint32_t)(int32_t)std::floor(y / cell);
+    };
+    struct SM {
+      std::vector<float> x, y;  // every kept point, in the origin's frame
+      std::unordered_set<int64_t> cells;
+      double gx = 0, gy = 0, r = 0;  // footprint circle (world)
+    };
+    std::vector<SM> sm(ns);
+    for (int s = 0; s < ns; ++s) {
+      const int k0 = starts_[s], k1 = s + 1 < ns ? starts_[s + 1] : nk;
+      const Pose iO = inv(sn.P[k0]);
+      SM& m = sm[s];
+      for (int k = k0; k < k1; ++k) {
+        const KfRec& K = kf_[k];
+        const Pose T = comp(iO, sn.P[k]);
+        const double c = std::cos(T.t), si = std::sin(T.t);
+        for (size_t j = 0; j < K.px.size(); ++j) {
+          if (!K.gh.empty() && K.gh[j]) continue;  // --free-space ghosts stay out
+          const double x = T.x + c * K.px[j] - si * K.py[j], y = T.y + si * K.px[j] + c * K.py[j];
+          m.x.push_back((float)x), m.y.push_back((float)y), m.cells.insert(key(x, y));
+        }
+      }
+      if (m.x.empty()) continue;
+      double cx = 0, cy = 0;
+      for (size_t j = 0; j < m.x.size(); ++j) cx += m.x[j], cy += m.y[j];
+      cx /= m.x.size(), cy /= m.x.size();
+      for (size_t j = 0; j < m.x.size(); ++j) m.r = std::max(m.r, std::hypot(m.x[j] - cx, m.y[j] - cy));
+      const Pose& O = sn.P[k0];
+      m.gx = O.x + std::cos(O.t) * cx - std::sin(O.t) * cy, m.gy = O.y + std::sin(O.t) * cx + std::cos(O.t) * cy;
+    }
+    // per target a (older), every source b > a that overlaps it; targets in parallel, edges kept in index order
+    std::vector<std::vector<GEdge>> out(ns);
+    std::vector<std::array<double, 6>> cnt(ns, std::array<double, 6>{});  // pairs, edges, rej_move, rej_reg, move sum, corridor
+    Params gp = fp_;
+    gp.nmax = 100000;
+#pragma omp parallel for schedule(dynamic) if (kp_.omp)
+    for (int a = 0; a < ns; ++a) {
+      const SM& A = sm[a];
+      if (A.x.empty()) continue;
+      std::unique_ptr<VoxelMap> vm;
+      const Pose iOa = inv(sn.P[starts_[a]]);
+      for (int b = a + 1; b < ns; ++b) {
+        const SM& B = sm[b];
+        if (B.x.empty() || (!kp_.sa_adjacent && b == a + 1)) continue;
+        if (std::hypot(A.gx - B.gx, A.gy - B.gy) > A.r + B.r) continue;
+        const Pose T0 = comp(iOa, sn.P[starts_[b]]);  // b's origin in a's
+        std::vector<float> px, py;
+        int on = 0;
+        const double c = std::cos(T0.t), si = std::sin(T0.t);
+        for (size_t j = 0; j < B.x.size(); j += kp_.sa_stride) {
+          px.push_back(B.x[j]), py.push_back(B.y[j]);
+          if (A.cells.count(key(T0.x + c * B.x[j] - si * B.y[j], T0.y + si * B.x[j] + c * B.y[j]))) ++on;
+        }
+        if (px.empty() || on < kp_.sa_overlap * px.size()) continue;
+        cnt[a][0]++;
+        if (!vm) {
+          vm = std::make_unique<VoxelMap>(gp);
+          for (size_t j = 0; j < A.x.size(); ++j) vm->add(A.x[j], A.y[j]);
+        }
+        Pose T = T0;
+        double I[3][3], Nn[3];
+        if (!reg_pts(*vm, px, py, T, I, Nn)) { cnt[a][3]++; continue; }
+        const double mv = std::hypot(T.x - T0.x, T.y - T0.y), mr = std::fabs(wrap(T.t - T0.t));
+        if (mv > kp_.sa_max_t || mr > kp_.sa_max_r) { cnt[a][2]++; continue; }
+        GEdge e{starts_[a], starts_[b], T, 0, 0, true};
+        e.full = true;
+        double Hs[3][3];
+        for (int i = 0; i < 3; ++i)
+          for (int j = 0; j < 3; ++j) Hs[i][j] = kp_.sa_info * I[i][j];
+        if (kp_.sa_corridor) {
+          const double tr = Nn[0] + Nn[2], nd = std::sqrt(std::max(0.25 * (Nn[0] - Nn[2]) * (Nn[0] - Nn[2]) + Nn[1] * Nn[1], 0.0));
+          const double trn = (0.5 * tr - nd) / std::max(0.5 * tr + nd, 1e-12);
+          if (trn < kp_.lc_min_tratio) {  // none along the corridor (the normals' weak direction)
+            const double ax = 0.5 * std::atan2(2 * Nn[1], Nn[0] - Nn[2]) + M_PI / 2, ux = std::cos(ax), uy = std::sin(ax);
+            const double Q[3][3] = {{1 - ux * ux, -ux * uy, 0}, {-ux * uy, 1 - uy * uy, 0}, {0, 0, 1}};
+            double QH[3][3] = {}, H2[3][3] = {};
+            for (int i = 0; i < 3; ++i)
+              for (int j = 0; j < 3; ++j)
+                for (int k = 0; k < 3; ++k) QH[i][j] += Q[i][k] * Hs[k][j];
+            for (int i = 0; i < 3; ++i)
+              for (int j = 0; j < 3; ++j)
+                for (int k = 0; k < 3; ++k) H2[i][j] += QH[i][k] * Q[k][j];
+            std::memcpy(Hs, H2, sizeof(H2));
+            cnt[a][5]++;
+          }
+        }
+        for (int i = 0; i < 3; ++i)
+          for (int j = 0; j < 3; ++j) e.W[3 * i + j] = Hs[i][j] + (i == j ? 1e-6 : 0);
+        {
+          const double tr = Nn[0] + Nn[2], nd = std::sqrt(std::max(0.25 * (Nn[0] - Nn[2]) * (Nn[0] - Nn[2]) + Nn[1] * Nn[1], 0.0));
+          e.trn = (0.5 * tr - nd) / std::max(0.5 * tr + nd, 1e-12);
+          e.axis = 0.5 * std::atan2(2 * Nn[1], Nn[0] - Nn[2]) + M_PI / 2;
+          e.Hraw[0] = T0.x, e.Hraw[1] = T0.y, e.Hraw[2] = T0.t;  // (the pose before the registration, for the dump)
+        }
+        out[a].push_back(e);
+        cnt[a][1]++, cnt[a][4] += mv;
+      }
+    }
+    std::vector<GEdge> E = gedges_;
+    for (int a = 0; a < ns; ++a) {
+      E.insert(E.end(), out[a].begin(), out[a].end());
+      st_.sa_pairs += (int)cnt[a][0], st_.sa_edges += (int)cnt[a][1], st_.sa_rej_move += (int)cnt[a][2];
+      st_.sa_rej_reg += (int)cnt[a][3], st_.sa_move_sum += cnt[a][4], st_.sa_corridor += (int)cnt[a][5];
+    }
+    if (!kp_.sa_dump.empty())
+      if (FILE* f = std::fopen(kp_.sa_dump.c_str(), "w")) {
+        std::fprintf(f, "# a b ta tb zx zy zt x0 y0 t0 W00 W01 W02 W11 W12 W22 trn axis\n");
+        for (int a = 0; a < ns; ++a)
+          for (const GEdge& e : out[a])
+            std::fprintf(f, "%d %d %.6f %.6f %.6f %.6f %.6f %.6f %.6f %.6f %.6g %.6g %.6g %.6g %.6g %.6g %.4f %.4f\n", e.a, e.b,
+                         kf_[e.a].t, kf_[e.b].t, e.z.x, e.z.y, e.z.t, e.Hraw[0], e.Hraw[1], e.Hraw[2], e.W[0], e.W[1], e.W[2],
+                         e.W[4], e.W[5], e.W[8], e.trn, e.axis);
+        std::fclose(f);
+      }
+    optimise(3 * kp_.gn_iters, sn.P, E, st_);
+    {
+      std::lock_guard<std::mutex> lk(dc_mu_);
+      dcor_.resize(sn.P.size());
+      for (size_t k = 0; k < sn.P.size(); ++k) dcor_[k] = comp(sn.P[k], inv(sn.L[k]));
+    }
+    st_.sa_passes++;
+    st_.sa_s += std::chrono::duration<double>(std::chrono::steady_clock::now() - t0).count();
   }
 
   // Map optimisation (offline, after the run): every keyframe is registered (GICP) against a global map rendered

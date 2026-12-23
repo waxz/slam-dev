@@ -248,6 +248,9 @@ struct Params {
   double kf_unc = 0;
   int map_opt = 0;
   double map_opt_info = 0.1;
+  int sub_align = 0, sa_adjacent = 1, sa_stride = 2, sa_corridor = 0;  // --sub-align (KfParams)
+  std::string sa_dump;
+  double sa_overlap = 0.2, sa_info = 1.0, sa_max_t = 0.3, sa_max_r = 0.052;
   bool async = false, omp = true;
   bool kf_graph = false;  // submaps as pose-graph nodes with loop closure (global regret)
   bool loop = false;         // back end: keyframes, loop closure, pose graph (ct_backend.hpp)
@@ -1016,6 +1019,14 @@ int main(int argc, char** argv) {
     else if (s == "--no-omp") P.omp = false;
     else if (s == "--map-opt") P.map_opt = static_cast<int>(nxt());
     else if (s == "--map-opt-info") P.map_opt_info = nxt();
+    else if (s == "--sub-align") P.sub_align = static_cast<int>(nxt());
+    else if (s == "--sa-overlap") P.sa_overlap = nxt();
+    else if (s == "--sa-info") P.sa_info = nxt();
+    else if (s == "--sa-max") { P.sa_max_t = nxt(); P.sa_max_r = nxt() * M_PI / 180; }
+    else if (s == "--sa-adjacent") P.sa_adjacent = static_cast<int>(nxt());
+    else if (s == "--sa-corridor") P.sa_corridor = static_cast<int>(nxt());
+    else if (s == "--sa-dump") P.sa_dump = argv[++a];
+    else if (s == "--sa-stride") P.sa_stride = std::max(1, static_cast<int>(nxt()));
     else if (s == "--slam") {  // full SLAM preset: keyframe map, uncertainty-weighted rendering, submap pose graph
       P.kfmap = true; P.kf_win = 1; P.kf_dist = 0.1; P.kf_time = 0.25; P.render_submaps = 4; P.kf_unc = 0.05;
       P.kf_graph = true;
@@ -1231,6 +1242,9 @@ int main(int argc, char** argv) {
   KP.omp = P.omp;
   KP.map_opt = P.map_opt;
   KP.map_opt_info = P.map_opt_info;
+  KP.sub_align = P.sub_align, KP.sa_overlap = P.sa_overlap, KP.sa_info = P.sa_info, KP.sa_max_t = P.sa_max_t;
+  KP.sa_max_r = P.sa_max_r, KP.sa_adjacent = P.sa_adjacent, KP.sa_stride = P.sa_stride, KP.sa_corridor = P.sa_corridor;
+  KP.sa_dump = P.sa_dump;
   KP.lc_info = P.lc_info;
   KP.lc_info_scale = P.lc_info_scale;
   KP.lc_floor_t = P.lc_floor[0];
@@ -2022,6 +2036,12 @@ int main(int argc, char** argv) {
                     K.loop_checks, K.loop_cands, K.loops, K.rej_score, K.rej_ambiguous, K.rej_degenerate, K.rej_inlier,
                     K.rej_consistency, K.optimisations, K.loop_s, K.opt_s, K.max_opt_correction * 100, K.async_applied, K.async_skipped);
       ls += kb;
+      if (P.sub_align) {
+        std::snprintf(kb, sizeof(kb), ", \"sub_align\": {\"passes\": %d, \"pairs\": %d, \"edges\": %d, \"rej_move\": %d, "
+                      "\"rej_reg\": %d, \"corridor\": %d, \"mean_move_cm\": %.2f, \"s\": %.2f}", K.sa_passes, K.sa_pairs, K.sa_edges,
+                      K.sa_rej_move, K.sa_rej_reg, K.sa_corridor, K.sa_edges ? 100 * K.sa_move_sum / K.sa_edges : 0.0, K.sa_s);
+        ls += kb;
+      }
       std::snprintf(kb, sizeof(kb), ", \"loops_by_source\": {\"radius\": %d, \"overlap\": %d, \"place\": %d, \"fixed\": %d, \"sc\": %d}, "
                     "\"sc_queries\": %d, \"cand_sc\": %d", K.loops_src[0], K.loops_src[1], K.loops_src[2], K.loops_src[3],
                     K.loops_src[4], K.sc_queries, K.cand_sc);
