@@ -238,3 +238,137 @@ Limits: the search reaches about one `voxel` size around the query, so the voxel
 The iVox table is open addressing (linear probing, backward-shift erase, pool slots reused) and prunes distant cells every `prune_every` (4) insertions. The matcher fits the plane with a closed-form 3x3 eigen solve (trigonometric roots plus a cross product, checked against Eigen in the tests), accumulates the normal equations in one pass, and the neighbour search keeps the k best unordered (the plane fit does not need them sorted) with points stored as floats per cell. The voxel filter of the raw cloud uses a flat hash set. Tried and left at the defaults: smaller cells or a coarser `res` cut the neighbour search by 15-25 % but raised the simulator ATE (rigid 0.9 -> 1.2-1.4 cm). Not done: an IMU-style motion prior (the data here has wheel odometry or none; KITTI odometry has no IMU) and fewer ICP iterations (the simulator already needs 2.7).
 
 **Default change.** The C++ `slam3d` now builds `ivox` unless `--set local_map=window` is given (the Python reference keeps the window map, so the two implementations differ here by design; their results still agree to about a centimetre on the simulator). Effect of the switch on the simulator without deskew, the one case that changed visibly: front end 30.2 / 13.4 -> 27.5 / 10.6 cm (first pose / rigid), with the back end 7.7 / 5.3 -> 10.5 / 4.8 cm (end drift 6.6 -> 7.3 cm). With deskew, and on Husky, nothing moved. The iVox defaults (0.5 m cells, 7 neighbours) are tuned for the simulator and Husky; for the sparser KITTI source scans use `--set map.voxel=1.0 --set map.res=0.15 --set map.max_pts=60 --set map.nearby=19` or `--set local_map=window` (the KITTI back-end test, which takes poses from outside, does not use a local map).
+
+## IMU odometry, mid-sweep deskew, turn-aware gate and re-seed (Newer College OS0-128)
+
+`odometry=imu` (C++): the sweep's rotation is the gyro integral (bias learned online from the matched rotation), the
+translation repeats the previous velocity in the new body frame. Needs an L3S2 sequence (L3S1 plus the IMU samples of each
+sweep; `lio/tools/l3d_eval.py` of slam-dev writes it from a LID1 recording and scores the run). `desk.ref=0.5` brings the cloud
+to mid-sweep and the pose then belongs to that time (stamp it `+0.05 s`): referencing the sweep start with a velocity-only
+translation was unstable, and scoring a mid-sweep pose at the sweep start costs about 1 cm on quad-easy.
+
+Ported from the 2-D work, tested on math-hard (fast shaking, up to 175 deg/s), quad-easy and stairs, one run each, same settings:
+
+| front end ATE (m) | quad-easy | math-hard | stairs |
+|---|---|---|---|
+| `odometry=imu`, `desk.ref=0.5` | 0.0730 | 1.179 | **0.184** |
+| + turn-aware gate (`turn_tau=0.03`, the correspondence gate widened with the predicted turn rate) | | 4.18 (7.3 with all stages widened) | |
+| + re-seed on rejection only (`rescue_deg=4`) | | 8.56 | |
+| + re-seed on a poor match too (`rescue_deg=4 rescue_q=1.5`) | 0.0730 (never triggers) | **0.0689** | 0.2016 |
+| same, `rescue_q=2.0` | 0.0730 | **0.0667** | 0.398 |
+
+- **The failure on math-hard was an accepted match, not a rejected one:** around 125 s the residual doubles (0.071 against a typical
+  0.037, 10 iterations against 5), the pose jumps 0.7 m and nothing is rejected. Re-seeding only after a rejection made it
+  worse; re-seeding when the residual exceeds `rescue_q` times its running level, from yaw-rotated, half-step, stopped and
+  translated seeds (best median residual, accepted only if it clearly beats the poor match), fixes it (1.18 -> 0.069 m).
+- **Widening the gate with the turn rate hurts:** more distant wrong planes enter the fit. Off by default (`turn_tau=0`).
+- **Not a free win:** stairs is 10 % worse with `rescue_q=1.5` and 2x worse with 2.0. The rescue is off by default
+  (`rescue_deg=0`); `rescue_deg=4 rescue_q=1.5` is the setting measured here. The settings were chosen on math-hard.
+
+## The back end on someone else's odometry (Newer College OS0-128, December 2026)
+
+`slam-dev/lio/tools/l3d_backend_eval.py` feeds FAST-LIO2 (`lio_ref`) or GLIM-odometry poses to `slam3d --odom-poses` (no front
+end, zero start, no ground truth) and scores the input and the optimised trajectory (ATE, m; IMU against ground truth,
+Umeyama SE(3)). Same settings everywhere: `pre.voxel=0.4 pre.rmax=50 be.det.sc.rmax=50 be.voxel=0.4`.
+
+| input odometry -> optimised | quad-easy | math-hard | stairs |
+|---|---|---|---|
+| FAST-LIO2 (`blind` 1 m on stairs) | 0.0689 -> 0.0686 (268 loops) | 0.0613 -> 0.0657 (46) | 0.421 -> 0.405 (33) |
+| GLIM odometry, adaptive voxels | 0.0702 -> 0.0698 (268) | 0.0517 -> 0.0605 (50) | 0.165 -> **0.107** (32) |
+| `be.ver.sigma_scale=4`, FAST-LIO2 / GLIM | 0.0684 / 0.0695 | 0.0629 / 0.0563 | 0.418 / 0.0999 |
+
+Every accepted loop is a real revisit (index gap 400-1000 sweeps). Each loop scored against the ground truth, next to the
+odometry's own relative error between the same two sweeps (median, cm):
+
+| | quad-easy | math-hard | stairs (FAST-LIO2 / GLIM) |
+|---|---|---|---|
+| loop registration error | 3.1 / 3.3 | 8.0 / 7.2 | 7.2 / 6.7 |
+| odometry relative error | 3.2 / 3.0 | 9.4 / 7.7 | 7.8 / **36.9** |
+| loop closer to the truth than the odometry | 41-42 % | 59 / 38 % | 55 / **100 %** |
+
+- **The same lesson as the 2-D sub-map alignment:** a loop is worth adding only where the odometry's drift between the two
+  sweeps exceeds the registration's own error (3-8 cm, 0.3-2.6 deg here). Only GLIM on stairs drifts that much (37 cm), and
+  that is where the back end helps (0.165 -> 0.107 m, as good as the paper's 0.106).
+- **On math-hard the loops hurt:** their errors are about as large as the odometry's and they are correlated (they all tie the same
+  revisited stretch). Widening the loop sigma (`be.ver.sigma_scale`, default 1 = the verifier's own 3 cm / 0.6 deg, which is
+  about half the measured error) reduces the harm but does not remove it (0.0605 -> 0.0563 at 4x); with the loops
+  ignored (`sigma_scale=1000`) the output equals the input, so the back end itself adds nothing.
+- **A finer verification voxel (`be.voxel` 0.2, 0.3 against 0.4) changes nothing.**
+
+## What was behind the tuned front-end parameters (Newer College OS0-128, December 2026)
+
+An earlier version of this section recommended `map.res=0.1` and the re-seed from single runs. Repeating every setting under
+five input changes that should not matter (`pre.rmax` 50 +- 0.3 m, `pre.rmin` 0.8 +- 0.01 m;
+`slam-dev/lio/tools/l3d_grid.py`) showed what they were compensating for.
+
+**1. The matcher solved about the world origin** (`match.center=1` fixes it). Far from the start, a small heading correction
+needs a large translation of the origin, and the trust region (0.5 m) cut it. **2. The gyro prediction was half a sweep late**
+(`gyro_mid=1`): with `desk.ref=0.5` a pose belongs to mid-sweep, but the gyro was integrated from sweep start to sweep start.
+Against the ground truth's turn per sweep the late window is wrong by 0.95 / 1.67 deg rms (quad-easy / math-hard), the right one by
+0.11 / 0.20 deg. `gyro_deskew=1` moves the points along the measured rotation instead of a constant rate.
+
+ATE (m), median [min .. max] of the five runs, front end only, **no re-seed**:
+
+| | quad-easy | math-hard | stairs |
+|---|---|---|---|
+| neither fix, `map.res=0.10` | 0.0716 | 2.79 [0.98 .. 26.1] | 0.152 [0.098 .. 0.185] |
+| `match.center=1`, 0.10 | 0.0715 | 0.0560 [0.055 .. 0.058] | 0.142 [0.100 .. 0.173] |
+| `match.center=1`, 0.15 | 0.0730 | 0.0804 [0.066 .. 1.09] | 0.349 [0.171 .. 3.32] |
+| `match.center=1`, 0.07 | 0.0711 | 0.0734 [0.068 .. 1.37] | 0.142 [0.120 .. 0.178] |
+| + `gyro_mid=1`, 0.10 | 0.0715 | **0.0520 [0.051 .. 0.053]** | 0.136 [0.111 .. 0.507] |
+| + `gyro_mid=1 gyro_deskew=1`, 0.10 | **0.0706** | 0.0561 [0.055 .. 0.057] | 0.143 [0.087 .. 1.19] |
+| the same, 0.15 | 0.0707 | 0.0788 [0.078 .. 0.082] | 0.185 [0.127 .. 2.48] |
+| the same, 0.07 | 0.0702 | 0.0558 [0.055 .. 0.057] | 0.138 [0.124 .. 0.222] |
+
+- **math-hard:** with both fixes no run fails at any spacing, and the re-seed is not needed. 0.15 stays less accurate.
+- **stairs is not solved by these two fixes** (see the next section): results differ by 2x or more between runs that should be equal, and some runs fail. No setting here is
+  shown to be better than another, and the earlier "0.202 -> 0.127 m with `map.res=0.1`" was within that spread.
+- `gyro_deskew=1` without `gyro_mid=1` fails on math-hard (2.35 m): use them together.
+- **Full cells matter:** at 0.10, 78-84 % of the new points on quad-easy and math-hard are refused because the cell holds `map.max_pts=60`.
+  Lifting the cap made it worse on all three (0.0756 / 0.0720 / 0.266, with the re-seed on).
+- Tried and worse: planes on a fixed 0.3 / 0.5 m patch (`match.patch`; 0.64 / 0.54 m on quad-easy, not run on the others).
+- All settings were chosen on these three sequences; nothing here is a held-out result. The fixes are on by default since
+  2026-12-23 (`match.center`, `gyro_mid`, `gyro_deskew`; 0 switches them off). `match.center` also applies to the loop verifier.
+
+## Stairs: one resolution does not fit a stairwell and a quad (December 2026)
+
+Nearly every stairs run stumbled at 33 s and 92-95 s, the same place (z about 3.3 m) on the way up and down. There 77 % of the
+points are nearer than `pre.rmin` (0.8 m), the 0.3 m voxel leaves 340-430 points, and their normals hold the height with the
+weight of 10-15 points (start area: about 440). The planes were fitted on patches of 0.23 m radius; the steps are 0.17 m.
+Only settings that made the patches smaller than a step were stable: a finer voxel alone, `pre.rmin=0.3` alone or a finer `map.res`
+alone were not, and with 1 m cells `map.max_pts=60` starves the stairwell (over 90 % of the new points refused at `map.res=0.05`).
+
+`pre.target_n=N` refines the voxel (x0.75 per step, down to `pre.voxel_min=0.1`) while a sweep keeps fewer than N points, and scales
+`map.res` by the same factor and the cell limit by 1 / factor^2. Use it with `map.voxel=0.5 map.max_pts=15` (in an open scene the
+same density as 1.0 / 60). ATE (m), median [min .. max], front end only, `map.res=0.10`, no re-seed; 10 runs on stairs, 5 elsewhere:
+
+| | quad-easy | math-hard | stairs |
+|---|---|---|---|
+| `map.voxel=1.0 map.max_pts=60` | 0.0706 | 0.0561 [0.055 .. 0.057] | 0.134 [0.076 .. 1.94] |
+| `map.voxel=0.5 map.max_pts=15` | 0.0703 | 0.0543 [0.054 .. 0.055] | 0.131 [0.085 .. 0.214] |
+| + `pre.target_n=1500` | 0.0703 | 0.0543 | **0.083 [0.064 .. 0.099]** |
+| + `pre.target_n=2000` | 0.0703 | 0.0543 | 0.094 [0.074 .. 0.125] |
+| + `pre.target_n=3000` | 0.0703 | 0.0543 | 0.083 [0.076 .. 0.104] |
+
+Off by default (`pre.target_n=0`). It was developed on this stairs recording: an unseen sequence has not been scored yet.
+
+## Input without copies (December 2026)
+
+`slam3d` reads sweep by sweep, without converting: a ROS 1 bag (`include/l3d/bag.hpp`; split recordings as `a.bag,b.bag`; LZ4 or
+uncompressed chunks), a LID1 recording (`slam-dev/lio/tools/lid.py`), or a LID1 stream on stdin (`lid.py stream BAG | slam3d -`, for ROS 2
+bags). `l3d_eval.py` takes any of them. Poses from the bags and from the `.lid` files are bit-identical on quad-easy, math-hard (two
+bags) and stairs. A bag with several IMUs: the one in the lidar's namespace is taken; `--imu TOPIC` chooses.
+
+ms per sweep, first 600 sweeps, file in the page cache, 12 threads (`--read-only` times the loader alone):
+
+| | stairs | math-hard | quad-easy |
+|---|---|---|---|
+| Python bag decoder (`lid.py`) | 15.0 | 14.5 | 15.1 |
+| C++ bag reader, 1 / 4 / 8 threads | 12.6 / 3.9 / 2.9 | 12.3 / 4.0 / 3.0 | 11.6 / 3.8 / 3.0 |
+| `.lid` | 0.85 | 0.70 | 0.66 |
+| SLAM on `.lid`, whole run | 3.8 | 6.8 | 7.9 |
+| SLAM on the bag, 8 threads, whole run | 4.4 | 8.1 | 9.3 |
+
+From this machine's SATA SSD (NTFS) a bag that is not cached takes 22-35 ms per sweep: about 5 MB each, camera images and raw
+packets included, since they share the chunks.
+Set `OMP_WAIT_POLICY=passive` (`l3d_eval.py` does): OpenMP's spinning threads otherwise take the cores from the reader.

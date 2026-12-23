@@ -1,6 +1,8 @@
 // slam3d: run the modular 3-D lidar SLAM on a recorded sequence and score it
 // against ground truth.
-//   slam3d seq.l3s [--gt gt.txt] [--out poses.txt] [--out-opt poses_opt.txt]
+//   slam3d REC   (a ROS 1 bag or its parts a.bag,b.bag, a LID1 .lid recording, an L3S .l3s file, or - for a LID1
+//   stream on stdin: lid.py stream BAG | slam3d -)
+//          [--gt gt.txt] [--out poses.txt] [--out-opt poses_opt.txt]
 //   [--map map.xyz] [--loops loops.txt]
 //          [--odom-poses file]   skip the front end: back end on these poses
 //          (one row-major 4x4 per sweep)
@@ -9,9 +11,11 @@
 //          [--kitti dir [--stride n]]   a KITTI odometry velodyne folder
 //          instead of a sequence file
 //          [--n frames] [--no-backend] [--list]
+#include <chrono>
 #include <cstring>
 #include <iostream>
 
+#include <l3d/bag.hpp>
 #include "l3d/evaluate.hpp"
 #include "l3d/io.hpp"
 #include "l3d/pipeline.hpp"
@@ -20,10 +24,12 @@ using namespace l3d;
 
 int main(int argc, char **argv) {
   std::string seq, gt, out, out_opt, map_out, kitti, loops_out, odom_poses,
-      info_out;
+      info_out, stamps_out;
   int stride = 1;
   Params p;
   int nmax = 0;
+  BagOptions bag_opt;
+  bool read_only = false;
   for (int i = 1; i < argc; ++i) {
     const std::string a = argv[i];
     auto next = [&]() -> std::string {
@@ -37,6 +43,16 @@ int main(int argc, char **argv) {
       kitti = next();
     else if (a == "--loops")
       loops_out = next();
+    else if (a == "--imu")
+      bag_opt.imu = next();
+    else if (a == "--lidar")
+      bag_opt.lidar = next();
+    else if (a == "--bag-threads")
+      bag_opt.threads = std::stoi(next());
+    else if (a == "--read-only")
+      read_only = true;
+    else if (a == "--stamps")
+      stamps_out = next();
     else if (a == "--info")
       info_out = next();
     else if (a == "--odom-poses")
@@ -76,23 +92,50 @@ int main(int argc, char **argv) {
       seq = a;
   }
   if (seq.empty() && kitti.empty()) {
-    std::cerr << "usage: slam3d seq.l3s [--gt gt.txt] [--out poses.txt] [--set "
+    std::cerr << "usage: slam3d REC.bag[,REC2.bag]|REC.lid|seq.l3s|- [--imu TOPIC] [--lidar TOPIC] [--bag-threads 8] [--read-only] [--gt gt.txt] [--out poses.txt] [--set "
                  "key=value]... [--list]\n";
     return 2;
   }
   try {
-    const auto frames = kitti.empty() ? load_sequence(seq, nmax)
-                                      : load_kitti(kitti, stride, nmax);
     SlamPipeline pipe(p);
-    if (!odom_poses.empty()) { // back end only, on an external odometry
-      const auto op = load_poses(odom_poses);
-      for (const auto &f : frames)
+    const auto op = odom_poses.empty() ? std::vector<Mat4>()
+                                       : load_poses(odom_poses);
+    size_t n_frames = 0;
+    std::vector<double> stamps;
+    auto feed = [&](const Frame &f) {
+      if (!odom_poses.empty()) // back end only, on an external odometry
         pipe.track_external(f, op.at(f.index));
-    } else {
-      for (const auto &f : frames)
+      else
         pipe.process(f);
+      ++n_frames;
+      stamps.push_back(f.stamp);
+    };
+    if (kitti.empty()) { // one sweep in memory at a time
+      const auto reader = open_recording(seq, nmax, bag_opt);
+      if (const auto *b = dynamic_cast<const BagReader *>(reader.get()))
+        std::cout << "bag topics: " << b->lidar_topic << ", " << b->imu_topic << "\n";
+      if (read_only) { // the loader alone
+        size_t n = 0, np = 0;
+        const auto t0 = std::chrono::steady_clock::now();
+        for (Frame f; reader->next(f); ++n)
+          np += f.points.size();
+        const double s = std::chrono::duration<double>(std::chrono::steady_clock::now() - t0).count();
+        std::cout << "read " << n << " sweeps, " << np << " points in " << s << " s: " << 1e3 * s / std::max<size_t>(n, 1) << " ms/sweep\n";
+        return 0;
+      }
+      for (Frame f; reader->next(f);)
+        feed(f);
+    } else {
+      for (const auto &f : load_kitti(kitti, stride, nmax))
+        feed(f);
     }
     pipe.finalize();
+    if (!stamps_out.empty()) { // the sweeps' stamps, one per line
+      std::ofstream fo(stamps_out);
+      fo.precision(17);
+      for (double t : stamps)
+        fo << t << '\n';
+    }
     double ms = 0;
     for (auto &s : pipe.info)
       ms += s.ms;
@@ -106,12 +149,19 @@ int main(int argc, char **argv) {
     double it = 0, qs = 0, nn = 0;
     for (auto &s : pipe.info)
       it += s.iters, qs += s.queries, nn += s.n;
-    std::cout << "per sweep: " << it / frames.size() << " ICP iterations, "
-              << qs / frames.size() << " neighbour searches, "
-              << nn / frames.size() << " matched points\n";
-    std::cout << frames.size() << " sweeps, " << ms / frames.size()
+    std::cout << "per sweep: " << it / n_frames << " ICP iterations, "
+              << qs / n_frames << " neighbour searches, "
+              << nn / n_frames << " matched points\n";
+    double pr = 0, th = 0, pl = 0;
+    for (auto &s : pipe.info)
+      pr += s.patch_r, th += s.thick, pl += s.planar;
+    std::cout << "plane fits: patch radius " << pr / n_frames
+              << " m, thickness " << th / n_frames << " m, usable "
+              << pl / n_frames << "; map points refused by full cells "
+              << pipe.map_refused() << "\n";
+    std::cout << n_frames << " sweeps, " << ms / n_frames
               << " ms/sweep (front end), " << pipe.rejected
-              << " rejected matches\n";
+              << " rejected matches (" << pipe.rescued << " recovered by the re-seed)\n";
     if (!out.empty())
       save_poses(out, pipe.poses);
     if (!out_opt.empty())

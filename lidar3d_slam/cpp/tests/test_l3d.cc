@@ -3,6 +3,7 @@
 #include <iostream>
 #include <random>
 
+#include <l3d/bag.hpp>
 #include "l3d/evaluate.hpp"
 #include "l3d/pipeline.hpp"
 
@@ -271,6 +272,156 @@ static void test_scan_context_shift() {
   CHECK((ka - kb).norm() < 0.1 * ka.norm());
 }
 
+// IMU odometry: the gyro integral over the sweep is the rotation, the previous
+// step's velocity is carried into the new body frame, and a constant gyro bias
+// is learned from the matched rotation.
+// The turn-aware gate: a start rotated well beyond the stock correspondence
+// gate fails or ends off; the widened gate (gate_scale) finds the pose.
+static void test_gate_scale() {
+  std::mt19937 g(5);
+  const Cloud world = voxel_centroid(room(g), 0.15);
+  Params wp;
+  wp.num["voxel"] = 0.15;
+  WindowMap map(wp);
+  map.insert(world, Mat4::Identity());
+  const Mat4 Tt = makeT(rpyMat(0, 0, 0.14), Vec3(0.05, 0, 0)); // 8 deg of yaw
+  Cloud scan;
+  std::uniform_int_distribution<size_t> pick(0, world.size() - 1);
+  for (int i = 0; i < 3000; ++i)
+    scan.push_back(apply(inv(Tt), world[pick(g)]));
+  PointToPlaneICP narrow(Params{}), wide(Params{});
+  wide.gate_scale(3.0);
+  const MatchOut a = narrow.match(scan, Mat4::Identity(), map);
+  const MatchOut b = wide.match(scan, Mat4::Identity(), map);
+  CHECK(b.ok);
+  const Mat4 eb = inv(Tt) * b.T;
+  CHECK(trans(eb).norm() < 0.02 && logSO3(rot(eb)).norm() < 0.005);
+  // never worse than the narrow gate
+  const double ea = a.ok ? (inv(Tt) * a.T).block<3, 1>(0, 3).norm() : 1e9;
+  CHECK(trans(eb).norm() <= ea + 1e-9);
+  wide.gate_scale(0.2); // clamped to 1: never narrower than the schedule
+  CHECK(wide.gscale == 1.0);
+}
+
+static void test_imu_odometry() {
+  ImuOdometry odo(Params{});
+  const Vec3 w(0.0, 0.0, 0.5), b(0.0, 0.0, 0.03); // true rate; gyro bias
+  auto frame = [&](int idx) {
+    Frame f;
+    f.index = idx;
+    for (int i = 0; i <= 10; ++i) {
+      ImuSample s;
+      s.t = 0.01 * i;
+      s.gyro = w + b;
+      f.imu.push_back(s);
+    }
+    return f;
+  };
+  const Mat4 d0 = odo.delta(frame(0));
+  CHECK((logSO3(rot(d0)) - 0.53 * 0.1 * Vec3::UnitZ()).norm() < 1e-9);
+  // the matched step has the true rotation 0.5 * 0.1 and a forward velocity
+  const Mat4 step = makeT(expSO3(w * 0.1), Vec3(0.1, 0, 0));
+  for (int k = 1; k < 200; ++k) {
+    odo.delta(frame(k)); // cached for feedback, as the pipeline does
+    odo.delta(frame(k + 1));
+    odo.feedback(frame(k + 1), step);
+  }
+  CHECK(std::abs(odo.bias(2) - 0.03) < 2e-3); // the bias is found
+  const Mat4 d = odo.delta(frame(300));
+  CHECK((trans(d) - rot(step).transpose() * Vec3(0.1, 0, 0)).norm() < 1e-9);
+  CHECK((logSO3(rot(d)) - w * 0.1).norm() < 1e-3);
+  // no samples: constant velocity
+  Frame bare;
+  bare.index = 400;
+  CHECK((odo.delta(bare) - step).norm() < 1e-12);
+}
+
+template <class F> static bool throws(F f) {
+  try {
+    f();
+  } catch (const std::runtime_error &) {
+    return true;
+  }
+  return false;
+}
+// LZ4: a literal run, an overlapping match, damaged input that must not write outside.
+static void test_lz4() {
+  const std::vector<uint8_t> b = {0x35, 'a', 'b', 'c', 3, 0, 0x20, 'x', 'y'};
+  std::vector<uint8_t> o(64);
+  const size_t n = bag::lz4_block(b.data(), b.size(), o.data(), 0, o.size());
+  CHECK(std::string(o.begin(), o.begin() + n) == "abcabcabcabcxy");
+  CHECK(throws([&] { bag::lz4_block(b.data(), b.size(), o.data(), 0, 10); }));
+  for (size_t cut : {1u, 3u, 5u, 6u, 8u})
+    CHECK(throws([&] { bag::lz4_block(b.data(), cut, o.data(), 0, 64); }));
+  std::vector<uint8_t> far = b;
+  far[4] = 4; // before the start
+  CHECK(throws([&] { bag::lz4_block(far.data(), far.size(), o.data(), 0, 64); }));
+  srand(1);
+  for (int k = 0; k < 20000; ++k) { // random bytes: an error or a result, never a crash
+    std::vector<uint8_t> r(1 + rand() % 40), q(48);
+    for (auto &x : r)
+      x = (uint8_t)rand();
+    throws([&] { CHECK(bag::lz4_block(r.data(), r.size(), q.data(), 0, q.size()) <= q.size()); });
+  }
+}
+static void test_adaptive_voxel() {
+  auto kept = [](double size, double target) {
+    Frame f;
+    for (int i = 0; i < 100; ++i)
+      for (int j = 0; j < 100; ++j)
+        f.points.push_back(Vec3(2, size * i / 100, size * j / 100)),
+            f.frac.push_back(0);
+    Params p;
+    p.num["voxel"] = 0.3, p.num["target_n"] = target;
+    Cloud c;
+    std::vector<double> fr;
+    VoxelPreprocessor(p).run(f, c, fr);
+    return c.size();
+  };
+  CHECK(kept(2, 400) > 1.7 * kept(2, 0)); // small scene: refined
+  CHECK(kept(12, 400) == kept(12, 0));  // large scene: unchanged
+}
+// A turn whose rate changes: the prediction between mid-sweep poses and the
+// deskewed cloud must follow the samples, not the previous sweep.
+static void test_gyro_timing() {
+  auto ang = [](double t) { return 4.0 * t * t; }; // yaw (rad), rate 8 t
+  auto frame = [&](int k) {
+    Frame f;
+    f.index = k, f.stamp = 0.1 * k;
+    for (int i = 0; i <= 100; ++i) {
+      ImuSample s;
+      s.t = 0.001 * i;
+      s.gyro = Vec3(0, 0, 8.0 * (f.stamp + s.t + 0.0005));
+      s.acc = Vec3::Zero();
+      f.imu.push_back(s);
+    }
+    return f;
+  };
+  ImuOdometry o{Params()};
+  const Frame a = frame(1), b = frame(2);
+  const double want = ang(0.25) - ang(0.15);
+  const double got = logSO3(rot(o.predict(a, b, 0.5))).z();
+  const double late = logSO3(rot(o.delta(a))).z();
+  CHECK(std::abs(got - want) < 1e-6);
+  CHECK(std::abs(late - want) > 0.03); // what the start-to-start window gives
+  Params dp;
+  dp.num["ref"] = 0.5;
+  MotionDeskew d(dp);
+  std::vector<double> t;
+  std::vector<Mat3> R;
+  CHECK(o.rotation_curve(b, t, R));
+  Cloud pts;
+  std::vector<double> fr;
+  const Vec3 w(10, 3, 1); // one fixed point seen during the whole sweep
+  for (int i = 0; i <= 10; ++i) {
+    fr.push_back(0.1 * i);
+    pts.push_back(expSO3(Vec3(0, 0, -ang(0.2 + 0.01 * i))) * w);
+  }
+  const Vec3 ref = expSO3(Vec3(0, 0, -ang(0.25))) * w;
+  for (const Vec3 &q : d.run_curve(pts, fr, Mat4::Identity(), t, R))
+    CHECK((q - ref).norm() < 1e-4);
+}
+
 int main() {
   test_se3();
   test_kdtree();
@@ -280,6 +431,11 @@ int main() {
   test_optimizer();
   test_registry();
   test_deskew();
+  test_imu_odometry();
+  test_gate_scale();
+  test_gyro_timing();
+  test_adaptive_voxel();
+  test_lz4();
   test_backend_drops_contradicting_loop();
   test_scan_context_shift();
   std::cout << (failures ? "FAILED" : "all tests passed") << "\n";

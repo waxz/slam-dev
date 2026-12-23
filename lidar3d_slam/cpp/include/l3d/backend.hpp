@@ -191,7 +191,10 @@ inline Cloud submap(const std::vector<Keyframe> &kfs, int k, int half,
 // translation degeneracy, bounded shift.
 struct ICPVerifier : IVerifier {
   int half;
-  double voxel, min_overlap, max_med, degen_ratio, max_shift;
+  double voxel, min_overlap, max_med, degen_ratio, max_shift,
+      sigma_scale; // sigma_scale: loop edges are this much less certain than
+                   // the registration claims (measured loop error on Newer
+                   // College is 2x its sigma)
   PointToPlaneICP icp;
   struct Log {
     int i, j;
@@ -209,6 +212,7 @@ struct ICPVerifier : IVerifier {
   }
   explicit ICPVerifier(const Params &p)
       : half((int)p.get("half", 4)), voxel(p.get("voxel", 0.4)),
+        sigma_scale(p.get("sigma_scale", 1.0)),
         min_overlap(p.get("min_overlap", 0.45)),
         max_med(p.get("max_med", 0.06)),
         degen_ratio(p.get("degen_ratio", 0.05)),
@@ -274,7 +278,7 @@ struct ICPVerifier : IVerifier {
     e->j = kf.id;
     e->T = best.T;
     e->loop = true;
-    const double f = 1 + 10 * best.med;
+    const double f = (1 + 10 * best.med) * sigma_scale;
     e->sigma << 0.01 * f, 0.01 * f, 0.01 * f, 0.03 * f, 0.03 * f, 0.03 * f;
     return e;
   }

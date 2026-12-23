@@ -13,6 +13,7 @@ struct SweepInfo {
   double ms = 0, rms = 0, med = 0;
   int n = 0, iters = 0, queries = 0;
   bool degenerate = false;
+  double patch_r = 0, thick = 0, planar = 0;
 };
 
 class SlamPipeline {
@@ -20,8 +21,9 @@ public:
   std::vector<Mat4> poses, poses_opt; // front-end pose of every sweep (start of
                                       // sweep), and after the final solve
   std::vector<SweepInfo> info;
+  double map_refused() const { return lmap_->refused(); }
   std::unique_ptr<PoseGraphBackend> backend;
-  int rejected = 0;
+  int rejected = 0, rescued = 0; // rejected matches; rejected ones recovered by a re-seed
 
   explicit SlamPipeline(const Params &p) {
     pre_ = Registry<IPreprocessor>::get().build(p.gets("preprocessor", "voxel"),
@@ -39,18 +41,42 @@ public:
                                              sub(p, "desk."));
     matcher_ = Registry<IScanMatcher>::get().build(p.gets("matcher", "p2plane"),
                                                    sub(p, "match."));
-    lmap_ = Registry<ILocalMap>::get().build(p.gets("local_map", "ivox"),
-                                             sub(p, "map."));
+    Params lp = sub(p, "map.");
+    if (p.get("pre.target_n", 0) > 0) // room for the finest scale
+      lp.num["scale_min"] = std::min(
+          1.0, p.get("pre.voxel_min", 0.1) / p.get("pre.voxel", 0.3));
+    lmap_ = Registry<ILocalMap>::get().build(p.gets("local_map", "ivox"), lp);
     policy_ = Registry<IKeyframePolicy>::get().build(
         p.gets("keyframe_policy", "dist_angle"), sub(p, "kf."));
     if (p.get("backend", 1) != 0)
       backend = std::make_unique<PoseGraphBackend>(sub(p, "be."));
+    // The poses belong to the fraction desk.ref of a sweep. gyro_mid: predict
+    // from ref to ref (else the prediction is ref x sweep late); gyro_deskew:
+    // move the points along the measured rotation instead of a constant rate.
+    pose_ref_ = p.get("desk.ref", 0.0);
+    gyro_mid_ = p.get("gyro_mid", 1) != 0;
+    gyro_deskew_ = p.get("gyro_deskew", 1) != 0;
     passes_ = (int)p.get("passes", 1);
     max_t_ = p.get("max_corr_t", 1.0);
     max_r_ = p.get("max_corr_r", 0.35);
     init_max_ =
         p.get("init_speed_max", 0.0); // >0: the second sweep tries forward
                                       // steps 0..max (m), keeps the best fit
+    // Turn-aware gate: the prediction's heading is uncertain by about
+    // turn rate x timing jitter (2-D: --odom-tau); at range `turn_range` that
+    // is a position error, which widens the correspondence gate and the
+    // plausibility bounds. turn_tau = 0 switches it off.
+    turn_tau_ = p.get("turn_tau", 0.0);
+    turn_range_ = p.get("turn_range", 10.0);
+    // Rescue: when a match fails or is implausible, the match is tried again
+    // from yaw-rotated seeds (+-k * rescue_deg, k = 1..rescue_n) and from a
+    // half step; the best fit (smallest median residual) that is plausible
+    // against the widened gate is kept.
+    rescue_deg_ = p.get("rescue_deg", 0.0);
+    rescue_n_ = (int)p.get("rescue_n", 3);
+    rescue_q_ = p.get("rescue_q", 0.0); // >0: also when the residual exceeds
+                                        // this multiple of its running level
+    rescue_t_ = p.get("rescue_t", 0.15); // translation seeds (m, body x and y)
     coast_ = p.gets("lost", "stop") ==
              "coast"; // when the match is lost: "stop" (at rest) or "coast"
                       // (keep the prediction)
@@ -69,12 +95,29 @@ public:
       T = makeT(rpyMat(g(0), g(1), 0.0), Vec3::Zero());
     } else {
       T = orthonormalized(
-          T_ * odom_->delta(prev_frame_)); // asked now, after the module's
-                                           // feedback (velocity-based modules)
+          T_ * (gyro_mid_ ? odom_->predict(prev_frame_, f, pose_ref_)
+                          : odom_->delta(
+                                prev_frame_))); // asked now, after the module's
+                                                // feedback (velocity-based
+                                                // modules)
     }
     Mat4 delta = odom_->delta(f);
+    // predicted turn of this sweep -> how far the prediction may be off
+    const double period = (have_stamp_ && f.stamp > prev_stamp_)
+                              ? std::min(0.5, f.stamp - prev_stamp_)
+                              : 0.1;
+    turn_err_ = turn_tau_ > 0
+                    ? turn_range_ * turn_tau_ * logSO3(rot(delta)).norm() /
+                          period
+                    : 0.0; // metres at turn_range
+    gscale_ = 1.0 + turn_err_ / 0.5;
+    prev_stamp_ = f.stamp, have_stamp_ = true;
     prev_frame_ = f;
-    Cloud body = desk_->run(pts, frac, delta);
+    std::vector<double> ct;
+    std::vector<Mat3> cR;
+    const bool curve = gyro_deskew_ && odom_->rotation_curve(f, ct, cR);
+    Cloud body = curve ? desk_->run_curve(pts, frac, delta, ct, cR)
+                       : desk_->run(pts, frac, delta);
     MatchOut out;
     bool matched = false, tried = false;
     if (!lmap_->empty()) {
@@ -94,14 +137,58 @@ public:
           T = T * makeT(Mat3::Identity(), Vec3(best_x, 0, 0));
       }
       const Mat4 T_pred = T;
+      matcher_->gate_scale(gscale_);
       out = matcher_->match(body, T, *lmap_);
-      if (out.ok && plausible(T_pred, out.T)) {
+      const bool good = out.ok && plausible(T_pred, out.T);
+      const bool poor = good && rescue_q_ > 0 && rms_level_ > 0 &&
+                        out.rms > rescue_q_ * rms_level_;
+      if (good && !poor) {
         T = out.T;
         matched = true;
         matcher_->accepted(T_pred, out.T);
+        rms_level_ = rms_level_ > 0 ? 0.95 * rms_level_ + 0.05 * out.rms
+                                    : out.rms;
       } else {
-        out.ok = false;
-        ++rejected;
+        if (!good) {
+          out.ok = false;
+          ++rejected;
+        }
+        if (good && poor) { // keep the poor match as the fallback
+          T = out.T;
+          matched = true;
+        }
+        if (rescue_deg_ > 0) {
+          MatchOut best;
+          best.med = (good && poor) ? 0.8 * out.med : 1e300; // must be clearly
+                                                             // better than
+                                                             // the poor match
+          std::vector<Mat4> seeds;
+          for (int k = 1; k <= rescue_n_; ++k)
+            for (int sgn = -1; sgn <= 1; sgn += 2) {
+              const double a = sgn * k * rescue_deg_ * M_PI / 180.0;
+              seeds.push_back(T_pred *
+                              makeT(expSO3(Vec3(0, 0, a)), Vec3::Zero()));
+            }
+          // a half step: the prediction overshoots when the motion stops
+          seeds.push_back(T_ * interpDelta(inv(T_) * T_pred, 0.5));
+          seeds.push_back(T_); // stopped
+          if (rescue_t_ > 0)
+            for (const Vec3 &d : {Vec3(1, 0, 0), Vec3(-1, 0, 0), Vec3(0, 1, 0),
+                                  Vec3(0, -1, 0)})
+              seeds.push_back(T_pred * makeT(Mat3::Identity(), rescue_t_ * d));
+          for (const Mat4 &Ts : seeds) {
+            const MatchOut o = matcher_->match(body, Ts, *lmap_);
+            if (o.ok && plausible(T_pred, o.T, 2.0) && o.med < best.med)
+              best = o;
+          }
+          if (best.ok && best.med < 1e299) {
+            out = best;
+            T = best.T;
+            matched = true;
+            ++rescued;
+            matcher_->accepted(T_pred, best.T);
+          }
+        }
       }
       for (int pass = 1; pass < passes_ && matched;
            ++pass) { // re-deskew with the estimated motion, match again
@@ -139,6 +226,8 @@ public:
       for (const Vec3 &q : body)
         world.push_back(apply(T, q));
     }
+    if (!map_pre_)
+      lmap_->set_scale(pre_->scale());
     lmap_->insert(world, T);
     if (backend && policy_->want(T, have_kf_ ? &last_kf_T_ : nullptr)) {
       backend->add_keyframe(f.index, f.stamp, T, voxel_centroid(body, 0.4),
@@ -157,6 +246,7 @@ public:
     si.iters = out.iters;
     si.queries = out.queries;
     si.degenerate = out.degenerate;
+    si.patch_r = out.patch_r, si.thick = out.thick, si.planar = out.planar;
     info.push_back(si);
     return T;
   }
@@ -206,9 +296,10 @@ public:
   }
 
 private:
-  bool plausible(const Mat4 &Tp, const Mat4 &T) const {
+  bool plausible(const Mat4 &Tp, const Mat4 &T, double widen = 1.0) const {
     const Mat4 d = inv(Tp) * T;
-    return trans(d).norm() < max_t_ && logSO3(rot(d)).norm() < max_r_;
+    const double g = widen * gscale_;
+    return trans(d).norm() < max_t_ * g && logSO3(rot(d)).norm() < max_r_ * g;
   }
   std::unique_ptr<IPreprocessor> pre_, map_pre_;
   std::unique_ptr<IOdometry> odom_;
@@ -220,6 +311,13 @@ private:
   Mat4 T_ = Mat4::Identity(), last_kf_T_ = Mat4::Identity();
   bool have_kf_ = false, coast_ = false;
   int passes_ = 1;
+  double pose_ref_ = 0;
+  bool gyro_mid_ = false, gyro_deskew_ = false;
+  double turn_tau_ = 0, turn_range_ = 10, turn_err_ = 0, gscale_ = 1,
+         rescue_deg_ = 0, prev_stamp_ = 0;
+  int rescue_n_ = 3;
+  double rescue_q_ = 0, rescue_t_ = 0.15, rms_level_ = 0;
+  bool have_stamp_ = false;
   double max_t_ = 1.0, max_r_ = 0.35, init_max_ = 0.0;
 };
 } // namespace l3d

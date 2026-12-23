@@ -1,6 +1,7 @@
 // Front-end modules: preprocess, odometry, deskew, local map, point-to-plane
 // ICP, keyframe policy.
 #pragma once
+#include <map>
 #include <algorithm>
 #include <array>
 #include <cstdint>
@@ -74,9 +75,17 @@ inline Cloud voxel_centroid(const Cloud &pts, double size) {
 
 struct VoxelPreprocessor : IPreprocessor {
   double voxel, rmin, rmax;
+  // target_n > 0: where the sweep leaves fewer points than this (a narrow
+  // stairwell), the voxel is refined in steps of 0.75, down to voxel_min.
+  // Open scenes keep `voxel`.
+  double voxel_min;
+  size_t target_n;
+  mutable double last_scale = 1;
+  double scale() const override { return last_scale; }
   explicit VoxelPreprocessor(const Params &p)
       : voxel(p.get("voxel", 0.3)), rmin(p.get("rmin", 0.8)),
-        rmax(p.get("rmax", 25.0)) {}
+        rmax(p.get("rmax", 25.0)), voxel_min(p.get("voxel_min", 0.1)),
+        target_n((size_t)p.get("target_n", 0)) {}
   void run(const Frame &f, Cloud &pts,
            std::vector<double> &frac) const override {
     Cloud c;
@@ -92,7 +101,12 @@ struct VoxelPreprocessor : IPreprocessor {
     }
     pts.clear();
     frac.clear();
-    for (int i : voxel_first(c, voxel)) {
+    last_scale = 1;
+    auto keep = voxel_first(c, voxel);
+    for (double v = 0.75 * voxel; keep.size() < target_n && v >= voxel_min;
+         v *= 0.75)
+      keep = voxel_first(c, v), last_scale = v / voxel;
+    for (int i : keep) {
       pts.push_back(c[i]);
       frac.push_back(fr[i]);
     }
@@ -117,6 +131,119 @@ struct ConstantVelocity : IOdometry { // no odometry: the previous interval's
 };
 L3D_REGISTER(IOdometry, "constvel", ConstantVelocity);
 
+// Inertial odometry without wheels: the sweep's rotation is the gyro integral
+// (body rates, bias removed); the translation repeats the previous interval's
+// velocity, carried into the new body frame by the rotation. The gyro bias is
+// learned online from the disagreement between the integral and the matched
+// rotation (a first-order filter: `bias_gain` per sweep, clamped to
+// `bias_max` rad/s). Without samples in the frame it falls back to constant
+// velocity. Options: bias_gain (0.05), bias_max (0.05), bias0x/y/z.
+struct ImuOdometry : IOdometry {
+  Mat4 last = Mat4::Identity();
+  Vec3 bias = Vec3::Zero();
+  double gain, bmax;
+  struct Pred {
+    Mat3 R = Mat3::Identity();
+    double dt = 0;
+    bool ok = false;
+  };
+  std::map<int, Pred> cache; // gyro integral per frame index, for feedback()
+  explicit ImuOdometry(const Params &p)
+      : gain(p.get("bias_gain", 0.05)), bmax(p.get("bias_max", 0.05)) {
+    bias = Vec3(p.get("bias0x", 0.0), p.get("bias0y", 0.0), p.get("bias0z", 0.0));
+  }
+  Pred integrate(const Frame &f) const {
+    Pred o;
+    if (f.imu.size() < 2)
+      return o;
+    for (size_t i = 0; i + 1 < f.imu.size(); ++i) {
+      const double dt = f.imu[i + 1].t - f.imu[i].t;
+      if (dt <= 0 || dt > 0.1)
+        continue;
+      o.R = o.R * expSO3((f.imu[i].gyro - bias) * dt);
+      o.dt += dt;
+    }
+    o.ok = o.dt > 0.02;
+    return o;
+  }
+  Mat4 delta(const Frame &f) override {
+    Pred pr = integrate(f);
+    cache[f.index] = pr;
+    if (cache.size() > 4)
+      cache.erase(cache.begin());
+    if (!pr.ok)
+      return last;
+    // rotate the previous body-frame displacement into the new body frame
+    const Vec3 t = rot(last).transpose() * trans(last);
+    return makeT(pr.R, t);
+  }
+  // gyro integral of a sweep from the fraction a to the fraction b
+  Pred part(const Frame &f, double a, double b) const {
+    Pred o;
+    if (f.imu.size() < 2)
+      return o;
+    const double T = f.imu.back().t, ta = a * T, tb = b * T;
+    for (size_t i = 0; i + 1 < f.imu.size(); ++i) {
+      const double t0 = std::max(ta, f.imu[i].t),
+                   t1 = std::min(tb, f.imu[i + 1].t);
+      if (t1 <= t0)
+        continue;
+      o.R = o.R * expSO3((f.imu[i].gyro - bias) * (t1 - t0));
+      o.dt += t1 - t0;
+    }
+    o.ok = true;
+    return o;
+  }
+  Pred between; // of the last predict(), for feedback()
+  Mat4 predict(const Frame &prev, const Frame &cur, double ref) override {
+    const Pred a = part(prev, ref, 1.0), b = part(cur, 0.0, ref);
+    between = Pred();
+    if (!a.ok || !b.ok)
+      return last;
+    between.R = a.R * b.R, between.dt = a.dt + b.dt;
+    between.ok = between.dt > 0.02;
+    return makeT(between.R, rot(last).transpose() * trans(last));
+  }
+  bool rotation_curve(const Frame &f, std::vector<double> &t,
+                      std::vector<Mat3> &R) const override {
+    if (f.imu.size() < 2)
+      return false;
+    t.assign(1, f.imu[0].t), R.assign(1, Mat3::Identity());
+    for (size_t i = 0; i + 1 < f.imu.size(); ++i) {
+      const double dt = f.imu[i + 1].t - f.imu[i].t;
+      if (dt <= 0)
+        continue;
+      t.push_back(f.imu[i + 1].t);
+      R.push_back(R.back() * expSO3((f.imu[i].gyro - bias) * dt));
+    }
+    return t.size() > 1;
+  }
+  void feedback(const Frame &, const Mat4 &s) override {
+    last = s;
+    if (between.ok) { // predict() is in use: the same interval as `s`
+      const Vec3 e = logSO3(between.R.transpose() * rot(s));
+      bias -= gain * e / between.dt;
+      for (int k = 0; k < 3; ++k)
+        bias(k) = std::max(-bmax, std::min(bmax, bias(k)));
+      return;
+    }
+    // `s` is the matched motion over the previous frame's interval: that is
+    // the frame whose gyro integral was cached just before
+    int prev = -1;
+    for (auto &kv : cache)
+      if (kv.first < (int)(cache.rbegin()->first))
+        prev = kv.first;
+    auto it = cache.find(prev);
+    if (it == cache.end() || !it->second.ok)
+      return;
+    const Vec3 err = logSO3(it->second.R.transpose() * rot(s)); // true - gyro
+    bias -= gain * err / it->second.dt;
+    for (int k = 0; k < 3; ++k)
+      bias(k) = std::max(-bmax, std::min(bmax, bias(k)));
+  }
+};
+L3D_REGISTER(IOdometry, "imu", ImuOdometry);
+
 struct NoOdometry : IOdometry {
   explicit NoOdometry(const Params &) {}
   Mat4 delta(const Frame &) override { return Mat4::Identity(); }
@@ -135,18 +262,40 @@ L3D_REGISTER(IDeskewer, "none", NoDeskew);
 // Each point is moved by the fraction of the sweep motion elapsed when it was
 // fired; a static sweep is untouched.
 struct MotionDeskew : IDeskewer {
-  double st, sr;
+  double st, sr, scale, ref; // scale: diagnostic (1 = the motion as predicted);
+                             // ref: the sweep fraction the cloud is brought to
+                             // (0 = start, 0.5 = middle: the pose then belongs
+                             // to that time)
   explicit MotionDeskew(const Params &p)
-      : st(p.get("static_trans", 1e-4)), sr(p.get("static_rot", 1e-5)) {}
+      : st(p.get("static_trans", 1e-4)), sr(p.get("static_rot", 1e-5)),
+        scale(p.get("scale", 1.0)), ref(p.get("ref", 0.0)) {}
   Cloud run(const Cloud &pts, const std::vector<double> &frac,
             const Mat4 &D) const override {
-    const Vec3 w = logSO3(rot(D));
+    const Vec3 w = scale * logSO3(rot(D));
     if (trans(D).norm() < st && w.norm() < sr)
       return pts;
-    const Vec3 t = trans(D);
+    const Vec3 t = scale * trans(D);
     Cloud out(pts.size());
     for (size_t i = 0; i < pts.size(); ++i)
-      out[i] = expSO3(frac[i] * w) * pts[i] + frac[i] * t;
+      out[i] = expSO3((frac[i] - ref) * w) * pts[i] + (frac[i] - ref) * t;
+    return out;
+  }
+  Cloud run_curve(const Cloud &pts, const std::vector<double> &frac,
+                  const Mat4 &D, const std::vector<double> &t,
+                  const std::vector<Mat3> &R) const override {
+    auto at = [&](double s) -> Mat3 {
+      size_t k = std::upper_bound(t.begin(), t.end(), s) - t.begin();
+      k = std::min(std::max<size_t>(k, 1), t.size() - 1);
+      const double a = (s - t[k - 1]) / (t[k] - t[k - 1]);
+      return R[k - 1] *
+             expSO3(std::min(std::max(a, 0.0), 1.0) *
+                    logSO3(R[k - 1].transpose() * R[k]));
+    };
+    const Mat3 R0t = at(ref * t.back()).transpose();
+    Cloud out(pts.size());
+    for (size_t i = 0; i < pts.size(); ++i)
+      out[i] = R0t * (at(frac[i] * t.back()) * pts[i]) +
+               (frac[i] - ref) * trans(D);
     return out;
   }
 };
@@ -216,17 +365,27 @@ struct IVoxMap : ILocalMap {
         n = 0; // points live in pool[slot * max_pts, slot * max_pts + n)
   };
   static constexpr uint64_t kEmpty = ~0ull;
-  static constexpr int kMaxPts = 64;
+  static constexpr int kMaxPts = 1024;
   double voxel, res2, min_dist, min_angle, radius;
   float res2f;
-  size_t max_pts;
+  size_t max_pts, base_pts, cap; // storage per cell; limit at scale 1; limit now
+  double base_res2;
+  // Finer scale: a smaller spacing, and as many more points per cell as a
+  // surface then holds (1 / scale^2).
+  void set_scale(double s) override {
+    res2f = (float)(base_res2 * s * s);
+    cap = std::min(max_pts, (size_t)std::lround(base_pts / (s * s)));
+  }
   int prune_every, n_inserts = 0;
   std::vector<std::array<int, 3>> offs;
   std::vector<Cell> table;
   std::vector<float> pool; // per slot: x[max_pts], y[max_pts], z[max_pts]
                            // (float, SoA: the distance loop vectorises)
   std::vector<int> free_slots;
-  size_t used = 0, n_slots = 0;
+  size_t used = 0, n_slots = 0, n_new = 0, n_refused = 0;
+  double refused() const override {
+    return n_new ? (double)n_refused / n_new : 0;
+  }
   bool have_last = false;
   Mat4 last_T = Mat4::Identity();
   explicit IVoxMap(const Params &p)
@@ -234,7 +393,11 @@ struct IVoxMap : ILocalMap {
         min_dist(p.get("min_dist", 0.3)),
         min_angle(p.get("min_angle_deg", 5.0) * M_PI / 180.0),
         radius(p.get("radius", 60.0)),
-        max_pts((size_t)std::min(64.0, p.get("max_pts", 20))),
+        max_pts((size_t)std::min<double>(
+            kMaxPts, std::ceil(p.get("max_pts", 20) /
+                               std::pow(p.get("scale_min", 1.0), 2)))),
+        base_pts((size_t)std::min<double>(kMaxPts, p.get("max_pts", 20))),
+        cap(base_pts), base_res2(res2),
         prune_every((int)p.get("prune_every", 4)) {
     res2f = (float)res2;
     const int nearby = (int)p.get("nearby", 7);
@@ -359,9 +522,13 @@ struct IVoxMap : ILocalMap {
           break;
         }
       }
-      if (!near && (size_t)c.n < max_pts) {
-        x[c.n] = px, y[c.n] = py, z[c.n] = pz;
-        ++c.n;
+      if (!near) {
+        ++n_new;
+        if ((size_t)c.n < cap) {
+          x[c.n] = px, y[c.n] = py, z[c.n] = pz;
+          ++c.n;
+        } else
+          ++n_refused;
       }
     }
     if (++n_inserts % prune_every == 0) { // forget what is far behind
@@ -515,8 +682,22 @@ inline bool smallest_plane(double a, double b, double c, double d, double e,
 struct PointToPlaneICP : IScanMatcher {
   int k, max_iter, min_matches;
   std::vector<double> schedule;
+  double gscale = 1.0; // turn-aware widening of the gate, set per sweep
+  void gate_scale(double s) override { gscale = std::max(1.0, s); }
   double planarity, huber, degen_ratio, neigh_radius;
   bool degen_remap;
+  // center: solve for a rotation about the sensor instead of the world origin.
+  // About the origin the trust region cuts the step of a far sensor (at 30 m a
+  // 1 deg correction needs a 0.52 m translation, the limit is 0.5 m).
+  bool center;
+  // patch > 0: planes are fitted on all map points within `patch` metres of the
+  // nearest one (at most 48), whatever the map's point spacing; 0: on the k
+  // nearest, whose extent follows the spacing.
+  double patch;
+  // prior_r (rad), prior_t (m) > 0: the prediction is a measurement with these
+  // sigmas in the solve. The scan counts as n_indep independent points of
+  // sigma `sigma_pt` (neighbouring points share their map planes).
+  double prior_r, prior_t, sigma_pt, n_indep;
   double reassoc_t, reassoc_r; // neighbours and planes are searched again after
                                // the pose moved this far (or a new stage)
   explicit PointToPlaneICP(const Params &p)
@@ -527,8 +708,13 @@ struct PointToPlaneICP : IScanMatcher {
         degen_ratio(p.get("degen_ratio", 0.02)),
         neigh_radius(p.get("neigh_radius", 1.0)),
         degen_remap(p.get("degen_remap", 1) != 0),
+        center(p.get("center", 1) != 0), patch(p.get("patch", 0.0)),
+        prior_r(p.get("prior_r", 0.0)), prior_t(p.get("prior_t", 0.0)),
+        sigma_pt(p.get("sigma_pt", 0.04)), n_indep(p.get("n_indep", 100)),
         reassoc_t(p.get("reassoc_t", 0.03)),
         reassoc_r(p.get("reassoc_r", 0.005)) {
+    if (prior_r > 0 || prior_t > 0)
+      center = true; // the prior is written for the sensor-centred step
     if (p.num.count("d3"))
       schedule.push_back(p.get("d3", 0.5));
   }
@@ -554,8 +740,11 @@ struct PointToPlaneICP : IScanMatcher {
     Mat4 T_assoc = T0;
     double prev_dmax = -1;
     for (; it < max_iter; ++it) {
-      const double dmax = schedule[std::min<size_t>(
-          it * schedule.size() / max_iter, schedule.size() - 1)];
+      const size_t stage =
+          std::min<size_t>(it * schedule.size() / max_iter, schedule.size() - 1);
+      // the widening applies to the first stage only: the later ones must stay
+      // tight, or distant wrong planes enter the fit
+      const double dmax = (stage == 0 ? gscale : 1.0) * schedule[stage];
       const double reach2 = std::pow(std::max(dmax, neigh_radius), 2);
       // neighbours and plane fits depend on the pose only through which map
       // points are near: they are redone when the gate changes or the pose
@@ -569,24 +758,39 @@ struct PointToPlaneICP : IScanMatcher {
         ++out.queries;
         T_assoc = T;
         prev_dmax = dmax;
-#pragma omp parallel
+        double sr = 0, st = 0;
+        int nq = 0, ng = 0;
+#pragma omp parallel reduction(+ : sr, st, nq, ng)
         {
-          std::vector<Vec3> nb(k);
-          std::vector<double> d2(k);
+          const int kk = patch > 0 ? 48 : k;
+          std::vector<Vec3> nb(kk);
+          std::vector<double> d2(kk);
 #pragma omp for schedule(static)
           for (int a = 0; a < np; ++a) {
             good[a] = 0;
             const Vec3 pw = apply(T, pts[a]);
-            if (map.knn(pw, k, reach2, nb.data(), d2.data()) < k ||
-                *std::min_element(d2.begin(), d2.end()) >= dmax * dmax)
-              continue;
+            int m = k;
+            if (patch > 0) {
+              if (map.knn(pw, 1, dmax * dmax, nb.data(), d2.data()) < 1)
+                continue;
+              ++nq;
+              const Vec3 c0 = nb[0];
+              m = map.knn(c0, kk, patch * patch, nb.data(), d2.data());
+              if (m < 5)
+                continue;
+            } else {
+              if (map.knn(pw, k, reach2, nb.data(), d2.data()) < k ||
+                  *std::min_element(d2.begin(), d2.end()) >= dmax * dmax)
+                continue;
+              ++nq;
+            }
             double mx = 0, my = 0, mz = 0;
-            for (int b = 0; b < k; ++b)
+            for (int b = 0; b < m; ++b)
               mx += nb[b].x(), my += nb[b].y(), mz += nb[b].z();
-            const double ik = 1.0 / k;
+            const double ik = 1.0 / m;
             mx *= ik, my *= ik, mz *= ik;
             double sxx = 0, sxy = 0, sxz = 0, syy = 0, syz = 0, szz = 0;
-            for (int b = 0; b < k; ++b) {
+            for (int b = 0; b < m; ++b) {
               const double dx = nb[b].x() - mx, dy = nb[b].y() - my,
                            dz = nb[b].z() - mz;
               sxx += dx * dx, sxy += dx * dy, sxz += dx * dz;
@@ -602,8 +806,15 @@ struct PointToPlaneICP : IScanMatcher {
             pn[a] = nrm;
             pc[a] = c;
             good[a] = 1;
+            double far2 = 0;
+            for (int b = 0; b < m; ++b)
+              far2 = std::max(far2, (nb[b] - c).squaredNorm());
+            sr += std::sqrt(far2), st += std::sqrt(std::max(0.0, l0)), ++ng;
           }
         }
+        if (ng)
+          out.patch_r = sr / ng, out.thick = st / ng,
+          out.planar = (double)ng / nq;
       }
       // residuals at the current pose, normal equations accumulated in one pass
       // (upper triangle of H)
@@ -620,7 +831,7 @@ struct PointToPlaneICP : IScanMatcher {
           const Vec3 &nn = pn[a];
           const double r = nn.dot(pw - pc[a]), ra = std::abs(r);
           const double wt = ra < huber ? 1.0 : huber / std::max(ra, 1e-9);
-          const Vec3 pxn = pw.cross(nn);
+          const Vec3 pxn = (center ? Vec3(pw - t) : pw).cross(nn);
           const double J[6] = {pxn.x(), pxn.y(), pxn.z(),
                                nn.x(),  nn.y(),  nn.z()};
           int q = 0;
@@ -648,6 +859,21 @@ struct PointToPlaneICP : IScanMatcher {
       rms = std::sqrt(s2 / ar.size());
       std::nth_element(ar.begin(), ar.begin() + ar.size() / 2, ar.end());
       med = ar[ar.size() / 2];
+      if (prior_r > 0 || prior_t > 0) {
+        // the scan's information per point is scaled so that it counts as
+        // n_indep points; everything is in units of that scale
+        const double s = sigma_pt * sigma_pt * (double)ar.size() / n_indep;
+        if (prior_r > 0) {
+          const double l = s / (prior_r * prior_r);
+          H.topLeftCorner<3, 3>() += l * Mat3::Identity();
+          g.head<3>() += l * logSO3(rot(T) * rot(T0).transpose());
+        }
+        if (prior_t > 0) {
+          const double l = s / (prior_t * prior_t);
+          H.bottomRightCorner<3, 3>() += l * Mat3::Identity();
+          g.tail<3>() += l * (trans(T) - trans(T0));
+        }
+      }
       Vec6 delta = -(H + 1e-6 * Mat6::Identity()).ldlt().solve(g);
       if (!delta.allFinite()) {
         out.iters = it;
@@ -666,7 +892,9 @@ struct PointToPlaneICP : IScanMatcher {
       delta.head<3>() =
           delta.head<3>().cwiseMax(-0.1).cwiseMin(0.1); // trust region
       delta.tail<3>() = delta.tail<3>().cwiseMax(-0.5).cwiseMin(0.5);
-      T = perturb(T, delta);
+      T = center ? makeT(expSO3(delta.head<3>()) * rot(T),
+                         trans(T) + delta.tail<3>())
+                 : perturb(T, delta);
       if (delta.head<3>().norm() < 1e-5 && delta.tail<3>().norm() < 1e-4) {
         ++it;
         break;

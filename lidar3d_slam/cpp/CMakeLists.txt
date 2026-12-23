@@ -12,7 +12,8 @@ find_package(OpenMP)  # optional: parallel correspondence search in the ICP
 # header-only library: include/l3d/*.hpp (Eigen is the only dependency)
 add_library(l3d INTERFACE)
 target_include_directories(l3d INTERFACE include)
-target_link_libraries(l3d INTERFACE Eigen3::Eigen)
+find_package(Threads REQUIRED) # the bag reader's chunks
+target_link_libraries(l3d INTERFACE Eigen3::Eigen Threads::Threads)
 if(OpenMP_CXX_FOUND)
   target_link_libraries(l3d INTERFACE OpenMP::OpenMP_CXX)
 endif()

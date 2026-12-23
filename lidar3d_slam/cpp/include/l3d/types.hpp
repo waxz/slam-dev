@@ -8,6 +8,14 @@
 namespace l3d {
 using Cloud = std::vector<Vec3>;
 
+// One inertial sample inside a sweep: time after the sweep's start, gyro (rad/s)
+// and accelerometer (m/s^2) in the lidar frame (the rotation between the IMU
+// and the lidar is taken as identity or applied by the exporter).
+struct ImuSample {
+  double t = 0;
+  Vec3 gyro = Vec3::Zero(), acc = Vec3::Zero();
+};
+
 // One lidar sweep with the synchronous side data a front end may use.
 struct Frame {
   int index = 0;
@@ -16,6 +24,8 @@ struct Frame {
   std::vector<double> frac; // fire time as a fraction of the sweep
   std::optional<Mat4> odom; // motion from this sweep's start to the next one's
   std::optional<Eigen::Vector2d> gravity; // roll, pitch at the sweep start
+  std::vector<ImuSample> imu; // samples from this sweep's start to the next
+                              // one's (L3S2 files)
 };
 
 struct MatchOut {
@@ -26,6 +36,9 @@ struct MatchOut {
       queries = 0;       // queries: neighbour searches done (cache misses)
   Mat6 H = Mat6::Zero(); // (rot, trans) information, unscaled
   bool degenerate = false;
+  // diagnostics of the plane fits: mean radius of the patches (m), mean plane
+  // thickness (m), share of the points with a usable plane
+  double patch_r = 0, thick = 0, planar = 0;
 };
 
 struct Keyframe {
