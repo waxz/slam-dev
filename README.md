@@ -1,7 +1,93 @@
 # slam-dev
 
-A 2-D lidar SLAM system and its evaluation: a continuous-time scan-to-map front end with a keyframe/submap pose graph
-(C++, no ROS), Cartographer and GMapping as baselines, a live web viewer, and scoring on the Freiburg benchmark logs.
+Lidar SLAM in C++ without ROS, and its evaluation:
+
+- **2-D** (`cpp_frontend/`): a continuous-time scan-to-map front end with a keyframe / submap pose graph, scored on the
+  Freiburg benchmark logs, with Cartographer and GMapping as baselines;
+- **3-D** (`lidar3d_slam/`): modular lidar-inertial odometry with a pose graph, scored on Newer College ([its README](lidar3d_slam/README.md));
+- a **web UI** ([viser-webui](https://github.com/waxz/viser-webui)) that starts, replays and inspects the runs.
+
+**Start here:** [install](#install) · [web UI](#web-ui) · [2-D SLAM](#2-d-slam-from-the-command-line) · [3-D SLAM](#3-d-slam-from-the-command-line)
+
+## Install
+
+Needs Linux, a C++17 compiler, CMake, Eigen 3 and [uv](https://docs.astral.sh/uv/). The repositories sit next to each other; the 2-D
+build needs the `fastmq` checkout.
+
+```bash
+git clone https://github.com/waxz/slam-dev
+git clone https://github.com/waxz/fastmq
+git clone https://github.com/waxz/viser-webui
+cd slam-dev
+
+cmake -S cpp_frontend -B cpp_frontend/build -DCMAKE_BUILD_TYPE=Release && cmake --build cpp_frontend/build -j            # 2-D SLAM
+cmake -S lidar3d_slam/cpp -B lidar3d_slam/cpp/build -DCMAKE_BUILD_TYPE=Release && cmake --build lidar3d_slam/cpp/build -j # 3-D SLAM
+cmake -S lio -B lio/build && cmake --build lio/build -j                                                                  # 3-D replay
+
+uv venv && uv pip install -r requirements.txt rosbags small_gicp ../fastmq -e ../viser-webui
+```
+
+All commands below run in `slam-dev/`.
+
+## Web UI
+
+```bash
+.venv/bin/python ../viser-webui/examples/slam_viewer/app.py --port 8097 --slam-viewer slam_viewer \
+    --runs runs --records records --maps maps --lio-data lio_data \
+    --lio-python .venv/bin/python --loc-python .venv/bin/python
+```
+
+Open <http://127.0.0.1:8097>. The four folders are where runs, exported records, maps and 3-D recordings live (their defaults are
+this project's workstation paths). `--host 0.0.0.0` opens it to the network: anyone who can reach the page can start runs.
+
+- **2-D: the Run tab.** Choose a dataset and start `ours`, or `cartographer` with [cartographer-dev](https://github.com/waxz/cartographer-dev) built next to
+  this repository (or `CARTO_DEV=<path>`). Datasets are found under `/mnt/disk-1/datasets`; add your own scan file with
+  `--input name=/path/scans_odom_imu_bt.bin`.
+- **3-D: the LIO tab.** Put recordings (`.lid`) or ROS 1 / ROS 2 bags under `--lio-data`. The tab converts bags, replays them and
+  runs a front end live: FAST-LIO2 ([fastlio-dev](https://github.com/waxz/fastlio-dev), `--lio-ref ../fastlio-dev`) or GLIM
+  ([glim-dev](https://github.com/waxz/glim-dev), `--glim-ref ../glim-dev`), each built as its README says. A ground truth file (`.csv`) there scores the run.
+  The default configurations are for open scenes and drift away on Newer College's stairs; there use
+  `gpu_adaptive` (GLIM, about 0.2 m) or `os0_128_blind1.yaml` (FAST-LIO2, 0.42 m).
+- **Our own 3-D SLAM is not in the web UI yet:** run it from the command line, below.
+
+`python slam_viewer/server.py --port 8095 --runs runs` starts the older 2-D viewer, which needs no viser.
+
+## 2-D SLAM from the command line
+
+```bash
+# a CARMEN log (intel.clf, from the Freiburg SLAM benchmark) -> data.npz and the SLAM input scans_odom_imu_bt.bin
+.venv/bin/python scripts/freiburg_reader.py intel.clf data/intel --relations intel.relations
+.venv/bin/python -c "import sys; sys.path.insert(0, 'cpp_frontend'); import run_cpp; run_cpp.export(__import__('pathlib').Path('data/intel'))"
+
+cpp_frontend/build/ct_frontend data/intel/scans_odom_imu_bt.bin intel.tum --slam \
+    --lc-adaptive --lc-degenerate --lc-free-side \
+    --odom-tau 0.06 --rot-search 1 --rescue 3 --odom-stall 2 --kp g_sig_turn=0.03
+
+# the benchmark score. intel's clock is rebuilt, so it has its own relations file; the other logs use <log>.relations
+.venv/bin/python scripts/eval_relations.py data/intel/relations intel.tum:ours
+```
+
+Every option is described in [docs/options.md](docs/options.md). The simulator scripts and some tests also need an ir-sim checkout
+(`IRSIM_ROOT`, default `../ir-sim`).
+
+## 3-D SLAM from the command line
+
+`slam3d` reads a ROS 1 bag or a `.lid` recording directly. These are the settings for lidar + IMU; the built-in defaults expect
+wheel odometry and lose track without it.
+
+```bash
+export OMP_WAIT_POLICY=passive     # idle threads must not take the cores from the bag reader
+lidar3d_slam/cpp/build/slam3d stairs.bag --out poses.txt --out-opt poses_opt.txt --map map.xyz \
+    --set odometry=imu --set deskewer=motion --set desk.ref=0.5 --set lost=coast \
+    --set pre.voxel=0.3 --set pre.rmax=50 --set pre.target_n=1500 \
+    --set map.voxel=0.5 --set map.max_pts=15 --set map.nearby=19 --set map.res=0.10
+```
+
+- `poses.txt`: the front end's pose of each sweep, one row-major 4x4 matrix per line; `poses_opt.txt`: after the pose graph.
+- A split bag: `a.bag,b.bag`. A bag with several IMUs: `--imu TOPIC`. A ROS 2 bag:
+  `.venv/bin/python lio/tools/lid.py stream BAG | slam3d - ...`, or convert it once with `lid.py convert BAG out.lid`.
+- With a ground truth, `lio/tools/l3d_eval.py REC GT --slam3d lidar3d_slam/cpp/build/slam3d --out DIR --set ...` runs and scores it
+  (a bag also needs `--extrinsics JSON`). Newer College stairs with these settings: 0.074 m front end, 0.079 m with the pose graph.
 
 ## Benchmark
 
@@ -84,8 +170,8 @@ Sources of the published results (`scripts/published_results.py`):
 - **[H16]** Hess et al., *Real-Time Loop Closure in 2D LIDAR SLAM*, ICRA 2016, tuned per dataset by its authors.
 
 Configuration: `--slam --lc-adaptive --lc-degenerate --lc-free-side --odom-tau 0.06 --rot-search 1 --rescue 3
---odom-stall 2 --kp g_sig_turn=0.03`. The input carries the odometry stream; intel's stream is rejected because it is
-stamped on arrival.
+--odom-stall 2 --kp g_sig_turn=0.03`. The input carries the odometry stream. intel's row was run with its stream rejected (its
+stamps are wrong); the reader has since rebuilt that log's clock, with the same result (0.015 m, 0.25°).
 
 Our settings were developed on these logs, so this is **not a held-out test**.
 
@@ -166,26 +252,6 @@ cpp_frontend/build/ct_frontend <...> --free-space --events run.jsonl            
 python scripts/events_gif.py run.jsonl run.gif --frames 120 --title <name>               # the GIF of the run
 ```
 
-## Quick start
-
-```
-cmake -S cpp_frontend -B cpp_frontend/build -DCMAKE_BUILD_TYPE=Release && cmake --build cpp_frontend/build -j
-pip install -r requirements.txt
-
-# a CARMEN log (e.g. intel.clf) -> data.npz, then the SLAM input scans_odom_imu_bt.bin
-python scripts/freiburg_reader.py intel.clf data/intel
-python -c "import sys; sys.path.insert(0, 'cpp_frontend'); import run_cpp; run_cpp.export(__import__('pathlib').Path('data/intel'))"
-
-cpp_frontend/build/ct_frontend data/intel/scans_odom_imu_bt.bin intel.tum --slam \
-    --lc-adaptive --lc-degenerate --lc-free-side \
-    --odom-tau 0.06 --rot-search 1 --rescue 3 --odom-stall 2 --kp g_sig_turn=0.03
-python scripts/eval_relations.py intel.relations intel.tum:ours     # the benchmark score
-python slam_viewer/server.py --port 8095                            # the live viewer: http://127.0.0.1:8095
-```
-
-Python 3.10+. The simulator scripts also need an ir-sim checkout for its sensor and odometry models (`IRSIM_ROOT`,
-default: `../ir-sim` next to this repository); the tests use them too. Every SLAM option is described in [docs/options.md](docs/options.md).
-
 ## Map export for localisation
 
 `scripts/map_export.py` turns a run (its scan file and trajectory) into maps a localisation program can load; the web
@@ -260,8 +326,10 @@ recording 2 localized (8,140 scans, 408 s). Error against the truth in cm, p50 /
 
 | path | contents |
 |---|---|
-| `cpp_frontend/` | the SLAM system (`ct_frontend.cpp`, `ct_kfmap.hpp`), map cleaning, localisation evaluation, simulators, matcher benchmark |
-| `slam_viewer/` | live viewer and run manager (stdlib server, WebGL page) |
+| `cpp_frontend/` | the 2-D SLAM system (`ct_frontend.cpp`, `ct_kfmap.hpp`), map cleaning, localisation evaluation, simulators, matcher benchmark |
+| `lidar3d_slam/` | the 3-D SLAM system (`cpp/`: `slam3d`), its Python reference and simulator |
+| `lio/` | 3-D recordings: conversion, replay over fastmq, scoring and diagnosis tools |
+| `slam_viewer/` | the run manager the web UI uses, and the older 2-D viewer |
 | `scripts/` | readers, evaluation, simulation, plots and experiment scripts |
 | `sim_envs/` | simulator environments (walls, obstacles, routes) for `scripts/sim2d.py` |
 | `tools/analysis/` | the analysis scripts behind [docs/findings-2026-12.md](docs/findings-2026-12.md) |
@@ -269,6 +337,3 @@ recording 2 localized (8,140 scans, 408 s). Error against the truth in cm, p50 /
 | `tests/` | `pytest tests` |
 | `docs/` | benchmark, options, findings, design notes, reading list |
 | `legacy/` | superseded experiments, kept for reference |
-
-A 3-D viewer with a run / replay / performance / loop-editor panel is the example application of
-[viser-webui](https://github.com/waxz/viser-webui); it uses `slam_viewer/server.py` as its run manager.
