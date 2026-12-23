@@ -14,6 +14,7 @@ from __future__ import annotations
 
 import argparse
 import json
+from pathlib import Path
 
 import numpy as np
 
@@ -32,6 +33,12 @@ def rel(P, i, j):
     c, s = np.cos(P[i, 2]), np.sin(P[i, 2])
     dx, dy = P[j, 0] - P[i, 0], P[j, 1] - P[i, 1]
     return np.c_[c * dx + s * dy, -s * dx + c * dy, wrap(P[j, 2] - P[i, 2])]
+
+
+def relations_file(seq_dir, raw):
+    """The relations to score a sequence with: its own (a rebuilt clock, freiburg_reader.py --relations) or `raw`."""
+    own = Path(seq_dir) / "relations"
+    return own if own.exists() else Path(raw)
 
 
 def score(relfile, est, tol=0.002):

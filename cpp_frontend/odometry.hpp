@@ -10,7 +10,7 @@
 // Checks, per wheel message (the interval ending at it), as messages arrive (flags(), report()):
 //   GAP           interval > max(0.5 s, 3 x the running median interval)
 //   CATCHUP       speed > v_max or turn rate > w_max (a frozen reading released, a log gap)
-//   FROZEN        exactly no motion while the gyro turns (> frozen_gyro), or right before a catch-up
+//   FROZEN        exactly no motion while the gyro turns (> frozen_gyro), or in the run of such steps right before a catch-up
 //   SLIP          wheel and gyro turn rates differ by > slip rad/s (wheel slip, a bump, a lifted wheel)
 //   OUT_OF_ORDER  a message not newer than the last one (dropped)
 // Gyro, estimated online: the gain against the wheels (regression of the wheels' heading change on the gyro's over
@@ -312,7 +312,8 @@ class Stream {
     const double ds = std::hypot(dx, dy);
     if (ds > m.v_max * dt + 0.01 || std::fabs(dth) > m.w_max * dt + 0.01) {
       flags[k] |= CATCHUP;
-      if (k >= 2 && zero_step(x[k - 1] - x[k - 2], y[k - 1] - y[k - 2], th[k - 1] - th[k - 2])) flags[k - 1] |= FROZEN;
+      // every step without motion right before it (a robot that stood still first is marked too: it cannot be told)
+      for (size_t j = k - 1; j >= 1 && zero_step(x[j] - x[j - 1], y[j] - y[j - 1], th[j] - th[j - 1]); --j) flags[j] |= FROZEN;
     }
     if (gain_known_ && m.use_gyro && !gt_.empty() && gt_.back() >= t[k]) {
       const double dg = gyro_dth(t[k - 1], t[k]);

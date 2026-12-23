@@ -222,7 +222,7 @@ def main():
         te, E = load_tum(est)
         grid = occupancy(t, ang, scans, te, E)
         Gplot, m = None, {"dataset": name}
-        rel = Path(a.freiburg_raw) / f"{name}.relations"
+        rel = data / "relations" if (data / "relations").exists() else Path(a.freiburg_raw) / f"{name}.relations"
         if (data / "gt.tum").exists():
             g, Gplot = gt_metrics(data / "gt.tum", te, E)
             m.update(reference="ground truth", **g)

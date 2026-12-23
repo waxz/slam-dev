@@ -81,12 +81,11 @@ wheel odometry it does not close the loops. The gap is the odometry, not the fil
 
 ### Cartographer ([cartographer-dev](https://github.com/waxz/cartographer-dev))
 
-Runs since December 2026, with one configuration for wheel odometry without an IMU: intel 2.2, aces 5.0, fr079 5.8, mit-csail 72.9,
-mit-killian 403 cm (with online correlative matching: 6.4, 17.2, 4.4, 193, 21.2 cm). The earlier verdict here, "not reproducible", had
-causes on our side and in Cartographer's defaults: without an IMU its extrapolator turns by the previous interval's rate, one scan
-late; the default matcher weights keep that heading; our run switched the motion filter off; and the "NaN in the probability grids"
-was memory our program freed at exit while loop-closure threads still read it. Details and numbers are in that repository's README.
-mit-killian and mit-csail stay well short of the published results: use the published numbers for the comparison.
+Runs since December 2026, with one configuration for wheel odometry without an IMU and the odometry from our odometry module: intel
+2.3, aces 3.8, fr079 5.2, mit-killian 131, mit-csail 214 cm; with online correlative matching 5.7, 12.4, 4.3, 18.4, 4.5 cm. The earlier
+verdict here, "not reproducible", had causes on our side (motion filter off, memory freed at exit while still in use, unchecked
+odometry, intel's scans out of order) and in Cartographer's defaults (without an IMU the predicted heading is one scan late, and
+the matcher keeps it). Details are in that repository's README. The comparison uses the published numbers.
 
 ## Why mit-csail was failing, and the fix
 
@@ -110,6 +109,10 @@ stream (`ODS1`; see [odometry_sync_and_threads.md](odometry_sync_and_threads.md)
 | mit-killian | 2.76 / 0.32 | 2.75 / 0.32 | **2.61 / 0.29** |
 | mit-csail | 2.97 / 0.38 | 3.00 / 0.37 | 3.00 / 0.37 (no odometry messages) |
 | fr079 | 4.34 / 0.46 | 4.31 / 0.46 | **4.29 / 0.45** |
+
+intel's rows are on scans sorted by stamp, which interleaves them (its stamps are up to 2.9 s off and step back). Since 23 December 2026
+`freiburg_reader.py` rebuilds that log's clock from its 10 Hz message count; the stream is then accepted (τ −0.13 s), and the
+result is 1.5 cm / 0.25° (worst 11 cm, 3.0°): the same.
 
 The "committed code" column is the Dec 18 binary rerun now. The table above has the earlier published values, which
 differ in the last digit.

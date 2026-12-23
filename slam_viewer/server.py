@@ -87,7 +87,8 @@ def datasets(extra: dict[str, str]) -> list[dict]:
     out = []
     fr = Path("/mnt/disk-1/datasets/freiburg")
     for d in sorted(fr.glob("*/scans_odom_imu_bt.bin")):
-        rel = fr / "raw" / f"{d.parent.name}.relations"
+        rel = d.parent / "relations"  # in the rebuilt clock (freiburg_reader.py --relations)
+        rel = rel if rel.exists() else fr / "raw" / f"{d.parent.name}.relations"
         out.append({"name": d.parent.name, "bin": str(d), "data": str(d.parent / "data.npz"), "kind": "log",
                     "relations": str(rel) if rel.exists() else None, "gt": None})
     q = Path("/mnt/disk-1/datasets/stata/seq/2012-01-27-07-37-01")

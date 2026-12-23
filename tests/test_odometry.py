@@ -49,7 +49,7 @@ def test_flags_gap_frozen_catchup():
     P = np.delete(P, range(150, 170), axis=0)
     od = O.Odometry(t, P)
     r = od.report()
-    assert r["intervals_gap"] == 1 and r["intervals_catchup"] >= 1 and r["intervals_frozen"] >= 1
+    assert r["intervals_gap"] == 1 and r["intervals_catchup"] >= 1 and r["intervals_frozen"] == 5  # the whole freeze
     inc, cov, fl = od.increments(np.array([9.0, 10.6, 14.0, 17.5]))
     assert fl[1] & O.FLAGS["catchup"] and fl[3] & O.FLAGS["gap"]
     assert cov[1][0, 0] > 10 * (0.05 * inc[1][0] + 0.001) ** 2  # a flagged increment is wide, not dropped

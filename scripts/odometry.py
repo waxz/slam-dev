@@ -131,7 +131,9 @@ class Odometry:
         catch = (dist / dtp > self.p["v_max"]) | (np.abs(self.dth_w) / dtp > self.p["w_max"])
         flags[catch] |= FLAGS["catchup"]
         zero = (dist == 0) & (self.dth_w == 0)
-        frozen = zero & np.r_[catch[1:], False]  # a zero increment released by a catch-up
+        frozen = zero & np.r_[catch[1:], False]  # the zero increments released by a catch-up: the whole run
+        for k in range(len(dt) - 2, -1, -1):
+            frozen[k] |= zero[k] and frozen[k + 1]
         if embedded:
             flags |= FLAGS["embedded"]
         self.gyro = None

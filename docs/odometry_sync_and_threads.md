@@ -13,6 +13,9 @@ along the way.
 
 Options: [options.md](options.md). Benchmark: [benchmark.md](benchmark.md).
 
+> **intel (23 December 2026):** the text below rejects intel's odometry stream. Its messages are regular (10 Hz) and only the stamps are
+> wrong; `freiburg_reader.py` now rebuilds the clock from the message count, and the stream is used.
+
 ## 1. How it started: a "random drift" in the viewer
 
 In the replay of an aces run, the red live scan at the west end of the bottom corridor jumped off the map. The viewer

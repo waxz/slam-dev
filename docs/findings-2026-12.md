@@ -48,8 +48,8 @@ and graph mapping results on four of the five logs; graph mapping keeps mit-csai
 
 - **GMapping** (OpenSLAM, fr079): 124.7 cm near its defaults, 49.6 cm tuned, 4.58 cm with our front end's poses as
   odometry, which is how the published RBPF results were made (scan-matching preprocessing).
-- **Cartographer** (now in [cartographer-dev](https://github.com/waxz/cartographer-dev)): works on intel, aces and fr079 (2.2 / 5.0 / 5.8 cm)
-  after four fixes; mit-csail and mit-killian still fail in places. Details in [benchmark.md](benchmark.md).
+- **Cartographer** (now in [cartographer-dev](https://github.com/waxz/cartographer-dev)): close to its published results on four logs (mit-csail
+  and fr079 with correlative matching), mit-killian 18 cm. Details in [benchmark.md](benchmark.md).
 
 ## Maps
 
