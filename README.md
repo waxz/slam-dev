@@ -260,12 +260,12 @@ recording 2 localized (8,140 scans, 408 s). Error against the truth in cm, p50 /
 
 | path | contents |
 |---|---|
-| `cpp_frontend/` | the SLAM system (`ct_frontend.cpp`, `ct_kfmap.hpp`), Cartographer without ROS (`carto_offline.cc`), map cleaning, localisation evaluation, simulators, matcher benchmark |
+| `cpp_frontend/` | the SLAM system (`ct_frontend.cpp`, `ct_kfmap.hpp`), map cleaning, localisation evaluation, simulators, matcher benchmark |
 | `slam_viewer/` | live viewer and run manager (stdlib server, WebGL page) |
 | `scripts/` | readers, evaluation, simulation, plots and experiment scripts |
 | `sim_envs/` | simulator environments (walls, obstacles, routes) for `scripts/sim2d.py` |
 | `tools/analysis/` | the analysis scripts behind [docs/findings-2026-12.md](docs/findings-2026-12.md) |
-| `baselines/cartographer_ros/` | Cartographer through ROS 2 (bags, configs, replay) |
+| [cartographer-dev](https://github.com/waxz/cartographer-dev) | Cartographer without ROS (and the older ROS 2 way), its own repository |
 | `tests/` | `pytest tests` |
 | `docs/` | benchmark, options, findings, design notes, reading list |
 | `legacy/` | superseded experiments, kept for reference |

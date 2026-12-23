@@ -1435,7 +1435,8 @@ class KeyframeMap {
     }
     return F;
   }
-  static int64_t cell_key(int i, int j) { return ((int64_t)i << 32) ^ (int64_t)(uint32_t)j; }
+  // (unsigned: shifting a negative value left is undefined in C++17)
+  static int64_t cell_key(int i, int j) { return (int64_t)(((uint64_t)(uint32_t)i << 32) | (uint32_t)j); }
   // the fraction of the query points (current keyframe's frame) that fall on the submap's footprint (or next to it)
   double overlap(const Snap& sn, int sm, int cur, const std::vector<float>& qx, const std::vector<float>& qy) const {
     const std::vector<int64_t>& F = footprint(sn, sm);
@@ -2318,7 +2319,7 @@ class KeyframeMap {
     if (ns < 2) return;
     const double cell = 0.5;
     auto key = [cell](double x, double y) {
-      return ((int64_t)(int32_t)std::floor(x / cell) << 32) ^ (int64_t)(uint32_t)(int32_t)std::floor(y / cell);
+      return cell_key((int)std::floor(x / cell), (int)std::floor(y / cell));
     };
     struct SM {
       std::vector<float> x, y;  // every kept point, in the origin's frame

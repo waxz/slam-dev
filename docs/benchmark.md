@@ -79,14 +79,14 @@ update, odometry in between):
 With scan-matched odometry, as the published RBPF used, GMapping is at the published level (6.1 cm); with the raw
 wheel odometry it does not close the loops. The gap is the odometry, not the filter.
 
-### Cartographer (`carto_offline`, official 2-D settings)
+### Cartographer ([cartographer-dev](https://github.com/waxz/cartographer-dev))
 
-Not reproducible here: (1) intel's log has 1479 scans stamped under 1 ms after the previous one (the logger wrote in
-bursts) and Cartographer's pose extrapolator divides by that interval (spinning heading); `CARTO_MIN_DT` spaces the
-stamps and helps, but not enough. (2) On every log NaN values reach its probability grids (most with odometry on); the
-fast correlative matcher's `non_ascending_maxima_` check then aborts. (3) Its local SLAM is weaker than ours on fr079
-(best variant, odometry + online correlative matching: 0.71° / 5.4 cm short-term against our 0.43° / 2.8 cm); the logs'
-odometry timing jitter (turn rates up to 379°/s on aces) feeds its extrapolator. Use the published numbers.
+Runs since December 2026, with one configuration for wheel odometry without an IMU: intel 2.2, aces 5.0, fr079 5.8, mit-csail 72.9,
+mit-killian 403 cm (with online correlative matching: 6.4, 17.2, 4.4, 193, 21.2 cm). The earlier verdict here, "not reproducible", had
+causes on our side and in Cartographer's defaults: without an IMU its extrapolator turns by the previous interval's rate, one scan
+late; the default matcher weights keep that heading; our run switched the motion filter off; and the "NaN in the probability grids"
+was memory our program freed at exit while loop-closure threads still read it. Details and numbers are in that repository's README.
+mit-killian and mit-csail stay well short of the published results: use the published numbers for the comparison.
 
 ## Why mit-csail was failing, and the fix
 

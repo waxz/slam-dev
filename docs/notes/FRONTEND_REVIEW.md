@@ -1,5 +1,8 @@
 # 2-D lidar SLAM front end: design, head-to-head with Cartographer, error analysis
 
+> The Cartographer code named here (`carto_offline.cc`, `run_carto.py`, `tune_carto.py`, `carto.lua`) moved to
+> [cartographer-dev](https://github.com/waxz/cartographer-dev) in December 2026.
+
 Status 2026-12-17. Work folder `usage/27_slam_comparison/`. This is the current design and evaluation reference;
 `SIM_REALISM.md` covers the real data set and the simulator, and `BEAM_EVENT_FRONTEND.md` and `handover.md` are the
 history of the earlier Python front ends.

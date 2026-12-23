@@ -14,8 +14,8 @@ Runs written by another program (a 3-D lidar experiment, a replay) are viewed th
 with meta.json {"external": true, ...} and events.jsonl (the format: README.md); it counts as running while the file
 grows and has no "end" event.
 
-Two frameworks: ours (ct_frontend --slam) and Cartographer (cpp_frontend/build_carto/carto_offline in the micromamba
-env "carto", official 2-D settings from cpp_frontend/carto.lua, odometry on, no IMU; CARTO_EVENTS writes the same
+Two frameworks: ours (ct_frontend --slam) and Cartographer (carto_offline of github.com/waxz/cartographer-dev, a
+checkout next to this repository or CARTO_DEV, in the micromamba env "carto"; config/freiburg.lua, odometry on, no IMU; CARTO_EVENTS writes the same
 event stream). Cartographer's result is carto_global.tum (scored like out.tum).
 
 API: GET /api/datasets, GET /api/runs, GET /api/matchers, POST /api/start {dataset, framework: ours|cartographer, matcher,
@@ -48,7 +48,8 @@ FLAGS = {"--lc-adaptive": ["--lc-adaptive"], "--lc-degenerate": ["--lc-degenerat
          "--lc-bnb": ["--lc-bnb"], "--async": ["--async"],  # the back end on its own thread: never waits, the same result as synchronous
          "--lc-pair-info": ["--lc-pair-info"], "--free-space": ["--free-space"], "--map-opt": ["--map-opt", "3"]}
 SEG_RE = re.compile(r"^\d+:\d+(,\d+:\d+)*$")
-CARTO_BIN = COMP / "cpp_frontend" / "build_carto" / "carto_offline"
+CARTO_DEV = Path(os.environ.get("CARTO_DEV", COMP.parent / "cartographer-dev"))
+CARTO_BIN = CARTO_DEV / "build" / "carto_offline"
 # ct_frontend built with Ceres (-DWITH_CERES=ON in the carto env): the ceres-p2l matcher; its libraries from that env
 CERES_BIN = COMP / "cpp_frontend" / "build_ceres" / "ct_frontend"
 CERES_LIB = Path.home() / ".local/share/mamba/envs/carto/lib"
@@ -434,7 +435,7 @@ class Viewer:
             else:
                 params = {}
                 argv = ["micromamba", "run", "-n", "carto", str(CARTO_BIN), str(cbin), str(run / "carto"),
-                        str(COMP / "cpp_frontend"), "carto.lua"]
+                        str(CARTO_DEV / "config"), "freiburg.lua"]
                 env.update(CARTO_IMU="0", CARTO_ODOM="1", CARTO_EVENTS=str(run / "events.jsonl"))
             meta = {"dataset": ds["name"], "framework": fw, "matcher": matcher, "solver": solver, "detectors": detectors, "flags": flags, "params": params, "label": label,
                     "segments": segments or None, "seg_init_run": seg_from or None, "realtime": realtime or None,

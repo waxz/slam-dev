@@ -9,7 +9,7 @@ matplotlib.use("Agg")
 import matplotlib.pyplot as plt
 import numpy as np
 
-sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "baselines" / "cartographer_ros"))
+sys.path.insert(0, str(Path(__file__).resolve().parents[2] / "cartographer-dev" / "ros"))
 import constraint_audit as ca
 
 S = "/tmp/claude-0/s/840028564401/scratchpad/dx/"

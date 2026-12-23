@@ -86,18 +86,16 @@ target_compile_options(loc_eval PRIVATE -O3 -march=native -Wall)
 add_executable(odom_tool odom_tool.cc)
 target_compile_options(odom_tool PRIVATE -O3 -Wall)
 
-# Cartographer without ROS (optional): build inside the conda env that provides cartographer,
+# Comparisons with Cartographer's scan matchers (optional): build inside the conda env that provides cartographer,
 #   micromamba run -n carto cmake -S . -B build_carto -DWITH_CARTOGRAPHER=ON -G Ninja
-option(WITH_CARTOGRAPHER "build carto_offline against libcartographer" OFF)
+# Cartographer itself without ROS (carto_offline) is in its own repository: github.com/waxz/cartographer-dev
+option(WITH_CARTOGRAPHER "build matcher_bench and slam_modular against libcartographer" OFF)
 if(WITH_CARTOGRAPHER)
   find_package(cartographer REQUIRED)
   # the conda-forge package exports the build machine's /usr/lib/libm.so; link plain libm instead
   get_target_property(_carto_libs cartographer INTERFACE_LINK_LIBRARIES)
   list(TRANSFORM _carto_libs REPLACE "^/usr/lib/libm\\.so$" "m")
   set_target_properties(cartographer PROPERTIES INTERFACE_LINK_LIBRARIES "${_carto_libs}")
-  add_executable(carto_offline carto_offline.cc)
-  target_link_libraries(carto_offline PRIVATE cartographer)
-  target_compile_options(carto_offline PRIVATE -O2)
   # matcher-only benchmark: our ICP / GICP against Cartographer's scan matchers (same scans, map, starts)
   add_executable(matcher_bench matcher_bench.cc)
   target_link_libraries(matcher_bench PRIVATE cartographer)
