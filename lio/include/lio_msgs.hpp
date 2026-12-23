@@ -73,6 +73,7 @@ enum DiagFlag : uint32_t {
   DIVERGING = 8,    // |v| > 30 m/s, |b_a| > 2 m/s^2, |b_g| > 1 rad/s or |g| off 9.81 by > 1 m/s^2
   SLOW = 16,        // processing took longer than the time since the previous scan
   NO_POINTS = 32,   // no point survived the filters (scan skipped)
+  LOST = 64,        // no acceptable match: the pose is only predicted (slam3d_fastmq)
 };
 struct LioDiag {
   uint32_t version, seq;

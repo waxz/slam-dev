@@ -167,12 +167,72 @@ private:
   }
 };
 
+// The rotation of T_imu_lidar in a recording's metadata (JSON, row-major 4x4): the 16 numbers after the key. Identity
+// when it has none.
+inline bool meta_T_imu_lidar(const std::string &meta, Mat4 &T) {
+  size_t p = meta.find("\"T_imu_lidar\"");
+  T = Mat4::Identity();
+  if (p == std::string::npos || (p = meta.find_first_not_of(" \t\r\n:", p + 13)) == std::string::npos || meta[p] != '[')
+    return false;
+  const char *c = meta.c_str() + p + 1;
+  Mat4 M;
+  for (int i = 0; i < 16; ++i) {
+    char *e;
+    M(i / 4, i % 4) = std::strtod(c, &e);
+    if (e == c)
+      return false;
+    for (c = e; *c == ',' || *c == ' ' || *c == '\n'; ++c)
+      ;
+  }
+  T = M;
+  return true;
+}
+// IMU samples into the lidar's axes. Mounted parallel to it (identity): left as they are, bit for bit.
+struct ImuRotation {
+  bool on = false;
+  Mat3 R = Mat3::Identity(); // lidar <- IMU
+  void set(const Mat4 &T_imu_lidar) {
+    R = rot(T_imu_lidar).transpose();
+    on = (R - Mat3::Identity()).norm() > 1e-9;
+  }
+  void apply(ImuSample &s) const {
+    if (on)
+      s.gyro = (R * s.gyro).eval(), s.acc = (R * s.acc).eval();
+  }
+};
+// A lidar record: u32 version, seq, n, sensor, f64 stamp, t_end, then 20-byte points (the LID1 file's and the PREFIX.lidar
+// topic's payload). false: shorter than its n says.
+inline bool parse_lidar(const char *d, size_t size, Frame &g) {
+  uint32_t n;
+  if (size < 32)
+    return false;
+  std::memcpy(&n, d + 8, 4);
+  std::memcpy(&g.stamp, d + 16, 8);
+  if (32 + 20 * (size_t)n > size)
+    return false;
+  std::vector<float> q(4 * (size_t)n);
+  float span = 0;
+  for (uint32_t i = 0; i < n; ++i) {
+    std::memcpy(&q[4 * i], d + 32 + 20 * (size_t)i, 16);
+    span = std::max(span, q[4 * i + 3]);
+  }
+  span = std::max(span, 1e-6f);
+  g.points.resize(n), g.frac.resize(n);
+  for (uint32_t i = 0; i < n; ++i) {
+    g.points[i] = Vec3(q[4 * i], q[4 * i + 1], q[4 * i + 2]);
+    g.frac[i] = q[4 * i + 3] / span;
+  }
+  g.span = span;
+  return true;
+}
+
 // A LID1 recording (slam-dev lio/tools/lid.py) read forward only, so it can also be a pipe: `lid.py stream BAG` decodes a
 // bag into one, and nothing is written to disk.
 class LidReader : public RecordSource {
   std::ifstream file;
   std::istream *f;
   uint64_t off = 0; // bytes read
+  ImuRotation imu_rot;
 
   bool get(void *p, size_t n) {
     f->read((char *)p, n);
@@ -206,26 +266,12 @@ protected:
         std::memcpy(a, d.data(), sizeof a);
         r.kind = 2, r.stamp = a[0];
         r.imu = {a[0], Vec3(a[1], a[2], a[3]), Vec3(a[4], a[5], a[6])};
+        imu_rot.apply(r.imu);
         return true;
-      } else if (h[0] == 1) { // lidar: u32 version, seq, n, sensor, f64 stamp, t_end, then 20-byte points
+      } else if (h[0] == 1) {
         Frame &g = r.sweep;
-        uint32_t n;
-        std::memcpy(&n, d.data() + 8, 4);
-        std::memcpy(&g.stamp, d.data() + 16, 8);
-        if (32 + 20 * (size_t)n > size)
+        if (!parse_lidar(d.data(), size, g))
           bad("short lidar record");
-        std::vector<float> q(4 * (size_t)n);
-        float span = 0;
-        for (uint32_t i = 0; i < n; ++i) {
-          std::memcpy(&q[4 * i], d.data() + 32 + 20 * (size_t)i, 16);
-          span = std::max(span, q[4 * i + 3]);
-        }
-        span = std::max(span, 1e-6f);
-        g.points.resize(n), g.frac.resize(n);
-        for (uint32_t i = 0; i < n; ++i) {
-          g.points[i] = Vec3(q[4 * i], q[4 * i + 1], q[4 * i + 2]);
-          g.frac[i] = q[4 * i + 3] / span;
-        }
         r.kind = 1, r.stamp = g.stamp;
         return true;
       }
@@ -251,6 +297,9 @@ public:
     std::vector<char> meta(((12 + (size_t)v[1] + 7) & ~(size_t)7) - 12);
     if (!get(meta.data(), meta.size()))
       bad("truncated metadata");
+    Mat4 T;
+    meta_T_imu_lidar(std::string(meta.data(), std::min(meta.size(), (size_t)v[1])), T);
+    imu_rot.set(T);
   }
 };
 

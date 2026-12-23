@@ -29,6 +29,19 @@ endif()
 add_executable(slam3d src/slam3d.cc)
 target_link_libraries(slam3d PRIVATE l3d)
 
+# slam3d live on the lio topics (slam-dev lio/include/lio_msgs.hpp), as the web UI runs it; needs fastmq (header only): a
+# checkout next to slam-dev, or FASTMQ_INCLUDE_DIR
+find_path(FASTMQ_INCLUDE_DIR fastmq/fastmq.hpp HINTS ${CMAKE_CURRENT_SOURCE_DIR}/../../../fastmq/include $ENV{HOME}/.local/include)
+if(FASTMQ_INCLUDE_DIR)
+  add_executable(slam3d_fastmq src/slam3d_fastmq.cc)
+  target_include_directories(slam3d_fastmq PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/../../lio/include)
+  target_include_directories(slam3d_fastmq SYSTEM PRIVATE ${FASTMQ_INCLUDE_DIR})
+  target_link_libraries(slam3d_fastmq PRIVATE l3d rt)
+  target_compile_options(slam3d_fastmq PRIVATE -msse4.2)
+else()
+  message(STATUS "fastmq not found: slam3d_fastmq (the web UI's front end) is not built")
+endif()
+
 enable_testing()
 add_executable(test_l3d tests/test_l3d.cc)
 target_link_libraries(test_l3d PRIVATE l3d)

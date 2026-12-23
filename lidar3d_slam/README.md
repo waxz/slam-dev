@@ -356,6 +356,24 @@ same density as 1.0 / 60). ATE (m), median [min .. max], front end only, `map.re
 
 Off by default (`pre.target_n=0`). It was developed on this stairs recording: an unseen sequence has not been scored yet.
 
+## Live, and in the web UI (`slam3d_fastmq`)
+
+`slam3d_fastmq` runs the same pipeline on the lio topics (`lio/include/lio_msgs.hpp`: a replay, a live bag or a driver) and publishes the
+pose, the registered sweep and per-sweep diagnostics; the web UI's LIO tab starts it. It is built when a fastmq checkout is found.
+
+```
+slam3d_fastmq --config config/lidar_imu.conf --prefix lio --pub lio_ref --out DIR [--odometry-only] [--set key=value]
+```
+
+Started by hand before the replay, it attaches to topics left by an earlier replay and waits forever: remove them first
+(`rm -f /dev/shm/lio.*`). The web UI does this itself.
+
+Its poses equal those of `slam3d` on the recording (stairs, math-hard, quad-easy, Husky: to the 1e-6 m written). A sweep is processed when the next
+one arrives, so it lags by one sweep. The back end runs in the same thread: a loop search delays the next sweep.
+
+The IMU's rotation against the lidar comes from the recording's metadata, here and in `slam3d` on a `.lid`. Until 24 December 2026 it was ignored: no
+difference on Newer College (parallel axes), wrong roll and pitch rates on the Husky (180 deg about z).
+
 ## Input without copies (December 2026)
 
 `slam3d` reads sweep by sweep, without converting: a ROS 1 bag (`include/l3d/bag.hpp`; split recordings as `a.bag,b.bag`; LZ4 or

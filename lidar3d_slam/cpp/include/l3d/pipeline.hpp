@@ -14,6 +14,11 @@ struct SweepInfo {
   int n = 0, iters = 0, queries = 0;
   bool degenerate = false;
   double patch_r = 0, thick = 0, planar = 0;
+  // parts of ms: preprocessing + deskew, matching, map insertion, back end
+  double ms_pre = 0, ms_match = 0, ms_map = 0, ms_back = 0;
+  int points = 0;       // after the voxel filter
+  bool lost = false;    // no acceptable match: the pose is the prediction (or the last pose)
+  Mat6 H = Mat6::Zero(); // (rot, trans) information of the match, unscaled
 };
 
 class SlamPipeline {
@@ -21,6 +26,8 @@ public:
   std::vector<Mat4> poses, poses_opt; // front-end pose of every sweep (start of
                                       // sweep), and after the final solve
   std::vector<SweepInfo> info;
+  const IOdometry &odometry() const { return *odom_; }
+  Cloud last_world; // the last sweep, deskewed and filtered, in the world frame of `poses`
   double map_refused() const { return lmap_->refused(); }
   std::unique_ptr<PoseGraphBackend> backend;
   int rejected = 0, rescued = 0; // rejected matches; rejected ones recovered by a re-seed
@@ -119,6 +126,7 @@ public:
     Cloud body = curve ? desk_->run_curve(pts, frac, delta, ct, cR)
                        : desk_->run(pts, frac, delta);
     MatchOut out;
+    const auto t1 = std::chrono::steady_clock::now();
     bool matched = false, tried = false;
     if (!lmap_->empty()) {
       tried = true;
@@ -212,6 +220,7 @@ public:
                                // extrapolate
     odom_->feedback(f, step);
     T_ = T;
+    const auto t2 = std::chrono::steady_clock::now();
     Cloud world;
     if (map_pre_) {
       Cloud mpts;
@@ -229,6 +238,8 @@ public:
     if (!map_pre_)
       lmap_->set_scale(pre_->scale());
     lmap_->insert(world, T);
+    last_world = std::move(world);
+    const auto t3 = std::chrono::steady_clock::now();
     if (backend && policy_->want(T, have_kf_ ? &last_kf_T_ : nullptr)) {
       backend->add_keyframe(f.index, f.stamp, T, voxel_centroid(body, 0.4),
                             f.gravity);
@@ -240,6 +251,12 @@ public:
     si.ms = std::chrono::duration<double, std::milli>(
                 std::chrono::steady_clock::now() - t0)
                 .count();
+    auto part = [](auto a, auto b) { return std::chrono::duration<double, std::milli>(b - a).count(); };
+    si.ms_pre = part(t0, t1), si.ms_match = part(t1, t2), si.ms_map = part(t2, t3);
+    si.ms_back = si.ms - part(t0, t3);
+    si.points = (int)pts.size();
+    si.lost = tried && !out.ok;
+    si.H = out.H;
     si.rms = out.rms;
     si.med = out.gate;
     si.n = out.n_eff;

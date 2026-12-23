@@ -43,12 +43,17 @@ this project's workstation paths). `--host 0.0.0.0` opens it to the network: any
 - **2-D: the Run tab.** Choose a dataset and start `ours`, or `cartographer` with [cartographer-dev](https://github.com/waxz/cartographer-dev) built next to
   this repository (or `CARTO_DEV=<path>`). Datasets are found under `/mnt/disk-1/datasets`; add your own scan file with
   `--input name=/path/scans_odom_imu_bt.bin`.
-- **3-D: the LIO tab.** Put recordings (`.lid`) or ROS 1 / ROS 2 bags under `--lio-data`. The tab converts bags, replays them and
-  runs a front end live: FAST-LIO2 ([fastlio-dev](https://github.com/waxz/fastlio-dev), `--lio-ref ../fastlio-dev`) or GLIM
-  ([glim-dev](https://github.com/waxz/glim-dev), `--glim-ref ../glim-dev`), each built as its README says. A ground truth file (`.csv`) there scores the run.
-  The default configurations are for open scenes and drift away on Newer College's stairs; there use
-  `gpu_adaptive` (GLIM, about 0.2 m) or `os0_128_blind1.yaml` (FAST-LIO2, 0.42 m).
-- **Our own 3-D SLAM is not in the web UI yet:** run it from the command line, below.
+- **3-D: the LIO tab.** Put recordings (`.lid`) or ROS 1 / ROS 2 bags under `--lio-data`, choose one, choose a front end and press Play. The
+  map, the trajectory and the per-scan diagnostics appear live; a ground truth file (`.csv`) under the same folder scores the run.
+
+  | front end | needs |
+  |---|---|
+  | **slam3d (ours)**, odometry alone or with its back end | nothing more: built by the install step above |
+  | FAST-LIO2 | [fastlio-dev](https://github.com/waxz/fastlio-dev) built as its README says, `--lio-ref ../fastlio-dev` |
+  | GLIM, odometry alone or with its back end | [glim-dev](https://github.com/waxz/glim-dev) built as its README says, `--glim-ref ../glim-dev` |
+
+  On Newer College's stairs the default configurations of FAST-LIO2 and GLIM drift away; there use `os0_128_blind1.yaml` (0.42 m) and
+  `gpu_adaptive` (about 0.2 m). slam3d's default scores 0.074 m there (it was developed on that recording).
 
 `python slam_viewer/server.py --port 8095 --runs runs` starts the older 2-D viewer, which needs no viser.
 
@@ -72,22 +77,24 @@ Every option is described in [docs/options.md](docs/options.md). The simulator s
 
 ## 3-D SLAM from the command line
 
-`slam3d` reads a ROS 1 bag or a `.lid` recording directly. These are the settings for lidar + IMU; the built-in defaults expect
-wheel odometry and lose track without it.
+`slam3d` reads a ROS 1 bag or a `.lid` recording directly. `lidar_imu.conf` holds the settings for a lidar with an IMU; without it the
+built-in defaults expect wheel odometry and lose track.
 
 ```bash
 export OMP_WAIT_POLICY=passive     # idle threads must not take the cores from the bag reader
-lidar3d_slam/cpp/build/slam3d stairs.bag --out poses.txt --out-opt poses_opt.txt --map map.xyz \
-    --set odometry=imu --set deskewer=motion --set desk.ref=0.5 --set lost=coast \
-    --set pre.voxel=0.3 --set pre.rmax=50 --set pre.target_n=1500 \
-    --set map.voxel=0.5 --set map.max_pts=15 --set map.nearby=19 --set map.res=0.10
+lidar3d_slam/cpp/build/slam3d stairs.bag --config lidar3d_slam/config/lidar_imu.conf \
+    --out poses.txt --out-opt poses_opt.txt --map map.xyz
 ```
 
 - `poses.txt`: the front end's pose of each sweep, one row-major 4x4 matrix per line; `poses_opt.txt`: after the pose graph.
 - A split bag: `a.bag,b.bag`. A bag with several IMUs: `--imu TOPIC`. A ROS 2 bag:
   `.venv/bin/python lio/tools/lid.py stream BAG | slam3d - ...`, or convert it once with `lid.py convert BAG out.lid`.
-- With a ground truth, `lio/tools/l3d_eval.py REC GT --slam3d lidar3d_slam/cpp/build/slam3d --out DIR --set ...` runs and scores it
-  (a bag also needs `--extrinsics JSON`). Newer College stairs with these settings: 0.074 m front end, 0.079 m with the pose graph.
+- `--set key=value` after `--config` changes one setting.
+- With a ground truth, `lio/tools/l3d_eval.py REC GT --slam3d lidar3d_slam/cpp/build/slam3d --config lidar3d_slam/config/lidar_imu.conf
+  --stamp-shift 0.05 --out DIR` runs and scores it (a bag also needs `--extrinsics JSON`). Newer College stairs: 0.074 m front end, 0.077 m with
+  the pose graph.
+- A bag is read as if its IMU and lidar axes were parallel; a `.lid` recording carries the rotation between them.
+- `slam3d_fastmq` is the same SLAM on live topics; it is what the web UI runs.
 
 ## Benchmark
 

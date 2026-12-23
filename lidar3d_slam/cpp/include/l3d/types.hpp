@@ -20,6 +20,7 @@ struct ImuSample {
 struct Frame {
   int index = 0;
   double stamp = 0;
+  double span = 0;          // s from the first to the last point (0: not known)
   Cloud points;             // lidar frame at each point's own time
   std::vector<double> frac; // fire time as a fraction of the sweep
   std::optional<Mat4> odom; // motion from this sweep's start to the next one's

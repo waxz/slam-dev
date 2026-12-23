@@ -55,7 +55,7 @@ assert POINT.itemsize == 20 and LIDAR_HEAD.size == 32 and IMU_MSG.size == 64 and
 DIAG_VERSION = 1
 DIAG_BYTES, DIAG_CAP = 1024, 256
 LIO_DIAG = struct.Struct("<IId5f5I2f3f3f15df3f3fIfI")
-DIAG_FLAGS = {1: "degenerate", 2: "few_matches", 4: "imu_gap", 8: "diverging", 16: "slow", 32: "no_points"}
+DIAG_FLAGS = {1: "degenerate", 2: "few_matches", 4: "imu_gap", 8: "diverging", 16: "slow", 32: "no_points", 64: "lost"}
 assert LIO_DIAG.size == 248
 
 

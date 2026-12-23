@@ -40,6 +40,6 @@ python lio/tools/events.py rec.lid [--run runs/<id>] [--gt gt.csv] [--scene scen
 | `tests/test_lid.py` | L0 checks on the smallest recording with everything (MOLA's `husky_benches_fragment.mcap`) |
 
 The web UI's LIO tab (viser-webui `examples/slam_viewer`, `lio_view.py`) converts bags, replays recordings or plays
-bags live, and shows the scans, the wheel-odometry path and the IMU while they arrive. With the front end `lio_ref` it
-runs FAST-LIO2 on the replay, records each run to `runs/<id>/` in the data folder, and shows the registered scan, the
+bags live, and shows the scans, the wheel-odometry path and the IMU while they arrive. With a front end (our
+`slam3d`, FAST-LIO2 or GLIM) it runs that on the replay, records each run to `runs/<id>/` in the data folder, and shows the registered scan, the
 map, the trajectory against the wheel odometry and the per-scan diagnostics; finished runs are shown again, scan by scan.

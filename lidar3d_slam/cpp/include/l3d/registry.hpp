@@ -1,6 +1,7 @@
 // Name -> factory registry, one table per module kind (the plugin mechanism of
 // the 2-D framework's slam_modular.cc).
 #pragma once
+#include <fstream>
 #include <functional>
 #include <map>
 #include <memory>
@@ -36,6 +37,18 @@ struct Params {
     } catch (...) {
     }
     str[k] = v;
+  }
+  // a configuration file: one key=value per line, # starts a comment
+  void load(const std::string &path) {
+    std::ifstream f(path);
+    if (!f)
+      throw std::runtime_error("cannot open " + path);
+    for (std::string line; std::getline(f, line);) {
+      line = line.substr(0, line.find('#'));
+      const auto a = line.find_first_not_of(" \t\r");
+      if (a != std::string::npos)
+        set(line.substr(a, line.find_last_not_of(" \t\r") - a + 1));
+    }
   }
 };
 

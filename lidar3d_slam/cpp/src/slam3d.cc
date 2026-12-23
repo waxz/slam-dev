@@ -6,6 +6,7 @@
 //   [--map map.xyz] [--loops loops.txt]
 //          [--odom-poses file]   skip the front end: back end on these poses
 //          (one row-major 4x4 per sweep)
+//          [--config FILE]   key=value lines (config/lidar_imu.conf); --set after it overrides
 //          [--set key=value ...]   module names and options, e.g. --set
 //          odometry=constvel --set match.k=10
 //          [--kitti dir [--stride n]]   a KITTI odometry velodyne folder
@@ -65,6 +66,8 @@ int main(int argc, char **argv) {
       out_opt = next();
     else if (a == "--map")
       map_out = next();
+    else if (a == "--config")
+      p.load(next());
     else if (a == "--set")
       p.set(next());
     else if (a == "--n")
@@ -92,7 +95,7 @@ int main(int argc, char **argv) {
       seq = a;
   }
   if (seq.empty() && kitti.empty()) {
-    std::cerr << "usage: slam3d REC.bag[,REC2.bag]|REC.lid|seq.l3s|- [--imu TOPIC] [--lidar TOPIC] [--bag-threads 8] [--read-only] [--gt gt.txt] [--out poses.txt] [--set "
+    std::cerr << "usage: slam3d REC.bag[,REC2.bag]|REC.lid|seq.l3s|- [--imu TOPIC] [--lidar TOPIC] [--bag-threads 8] [--read-only] [--gt gt.txt] [--out poses.txt] [--config FILE] [--set "
                  "key=value]... [--list]\n";
     return 2;
   }

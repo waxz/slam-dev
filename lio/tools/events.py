@@ -51,7 +51,7 @@ import lid  # noqa: E402
 SEVERITY = {"jolt": "warn", "fast_turn": "info", "imu_gap": "bad", "imu_saturation": "bad", "frame_gap": "bad",
             "points_drop": "warn", "scene_change": "info", "weak_geometry": "warn", "odom_jump": "bad", "odom_stall": "warn",
             "odom_gap": "warn", "pose_jump": "bad", "rotation_jump": "bad", "speed_spike": "warn", "sigma_jump": "warn",
-            "flag_diverging": "bad", "flag_no_points": "bad", "flag_degenerate": "warn", "flag_few_matches": "warn",
+            "flag_diverging": "bad", "flag_no_points": "bad", "flag_lost": "bad", "flag_degenerate": "warn", "flag_few_matches": "warn",
             "flag_slow": "info", "flag_imu_gap": "bad", "drift_horizontal_m": "bad", "drift_vertical_m": "bad",
             "drift_heading_deg": "bad"}
 
@@ -209,7 +209,7 @@ def detect_estimate(run, I):
         D = [json.loads(s) for s in dj.read_text().splitlines() if s.strip()]
         if D:
             ts = np.array([d["stamp"] for d in D])
-            for name in ("degenerate", "few_matches", "slow", "no_points", "diverging", "imu_gap"):
+            for name in ("degenerate", "few_matches", "slow", "no_points", "diverging", "imu_gap", "lost"):
                 m = np.array([name in d.get("flag_names", []) for d in D])
                 if m.any():
                     ev += merge(ts[m], np.ones(m.sum()), f"flag_{name}", "estimate", 1, "",

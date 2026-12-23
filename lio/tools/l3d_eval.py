@@ -81,6 +81,7 @@ def write_state(d, stamps):
 def main():
     ap = argparse.ArgumentParser(description=__doc__.split("\n")[0])
     ap.add_argument("rec"), ap.add_argument("gt"), ap.add_argument("--slam3d", required=True), ap.add_argument("--out", required=True)
+    ap.add_argument("--config", help="a slam3d configuration (lidar3d_slam/config/*.conf); --set overrides it")
     ap.add_argument("--set", action="append", default=[]), ap.add_argument("--runs", type=int, default=1)
     ap.add_argument("--max-frames", type=int, default=0)
     ap.add_argument("--extrinsics", help="JSON extrinsics for a bag without /tf_static")
@@ -101,6 +102,8 @@ def main():
                "--stamps", str(d / "stamps.txt")]
         if a.max_frames:
             cmd += ["--n", str(a.max_frames)]
+        if a.config:
+            cmd += ["--config", a.config]
         for s in a.set:
             cmd += ["--set", s]
         t0 = time.time()
@@ -122,7 +125,7 @@ def main():
         runs.append(res)
         print(f"run{k}: {wall:.0f} s ({res['ms_per_frame']:.0f} ms/frame) front ATE {res['front']['ate_m']:.4g} m"
               + (f", + back end {res['opt']['ate_m']:.4g} m" if "opt" in res else ""), flush=True)
-    (out / "result.json").write_text(json.dumps({"kind": "l3d", "set": a.set, "runs": runs}, indent=1, default=str))
+    (out / "result.json").write_text(json.dumps({"kind": "l3d", "config": a.config, "set": a.set, "runs": runs}, indent=1, default=str))
     return 0
 
 
