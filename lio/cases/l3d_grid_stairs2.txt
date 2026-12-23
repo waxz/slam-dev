@@ -1,0 +1,13 @@
+v30_f05|map.res=0.05
+v20_f05|pre.voxel=0.2 map.res=0.05
+v15_f05|pre.voxel=0.15 map.res=0.05
+v10_f05|pre.voxel=0.1 map.res=0.05
+v15_f07|pre.voxel=0.15 map.res=0.07
+v15_f04|pre.voxel=0.15 map.res=0.04
+v15_f03|pre.voxel=0.15 map.res=0.03
+v10_f04|pre.voxel=0.1 map.res=0.04
+v10_f03|pre.voxel=0.1 map.res=0.03
+v15_f05_cap|pre.voxel=0.15 map.res=0.05 map.max_pts=400
+v15_f05_c50|pre.voxel=0.15 map.res=0.05 map.voxel=0.5
+v15_f05_k12|pre.voxel=0.15 map.res=0.05 match.k=12
+v15_f10_c50|pre.voxel=0.15 map.res=0.10 map.voxel=0.5

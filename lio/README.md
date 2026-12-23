@@ -19,6 +19,12 @@ python lio/tools/lid.py convert quad-easy.bag quad-easy.lid --lidar /os_cloud_no
     --extrinsics extrinsics_ncd2021.json                            # the bag has no /tf_static
 python lio/tools/eval_ref.py quad-easy.lid gt-nc-quad-easy.csv --config ~/dev/lio_ref/config/os0_128.yaml --out eval/qe --runs 3
 python lio/tools/ate.py traj.tum gt.csv --interp [--T-est-gt ...] # ATE / RPE alone
+
+# diagnosis: why an estimate fails (docs/glim_lessons.md, the stairs root cause)
+python lio/tools/diagnose.py audit rec.lid [--gt gt.csv]            # timing, IMU health, IMU-lidar clock and rotation from the data
+python lio/tools/diagnose.py explain rec.lid gt.csv est1.tum est2.tum [--state state.csv ...] --plot why.png
+python lio/tools/analyze.py lio/cases/ncd_stairs.json --out <dir>  # the whole root-cause workflow: <dir>/report.md (docs/diagnosis.md)
+python lio/tools/events.py rec.lid [--run runs/<id>] [--gt gt.csv] [--scene scene.npz]  # events: sudden changes and warnings (the web UI's Events tab)
 ```
 
 | file | what |
@@ -28,6 +34,9 @@ python lio/tools/ate.py traj.tum gt.csv --interp [--T-est-gt ...] # ATE / RPE al
 | `src/loader3d.cc` | replay: stamp-paced, back-pressure, pause / resume / speed / stop on `PREFIX.ctl` |
 | `tools/lid.py` | converter, live bag player, reader, replay check, `parse_diag` (Python, `rosbags`: no ROS) |
 | `tools/ate.py`, `tools/eval_ref.py` | ATE / RPE against ground truth; run a front end on a recording and score it (L1) |
+| `tools/analyze.py`, `cases/` | root-cause analysis from a case file (recording, ground truth, controls, eval_ref runs): audit, accuracy, localise, describe, attribute, configuration against the data, differential runs, causes per system; writes a report ([docs/diagnosis.md](../docs/diagnosis.md)) |
+| `tools/events.py` | events in a recording and a run: IMU (jolt, fast turn, gap, saturation), lidar (frame gap, point drop, scene change, weak geometry), wheel odometry (jump, stall, gap), the estimate (pose / rotation jump, speed spike, the front end's flags, σ jump), drift onsets against ground truth; robust thresholds (median + k·MAD) |
+| `tools/diagnose.py` | `audit` (the recording), `scene` (per-frame geometry from the scans: degeneracy, vertical information), `explain` (where and in which component an estimate fails, and the conditions that differ there) |
 | `tests/test_lid.py` | L0 checks on the smallest recording with everything (MOLA's `husky_benches_fragment.mcap`) |
 
 The web UI's LIO tab (viser-webui `examples/slam_viewer`, `lio_view.py`) converts bags, replays recordings or plays

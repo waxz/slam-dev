@@ -1,0 +1,77 @@
+{
+ "name": "Newer College 2021 stairs",
+ "data": "/mnt/disk-1/datasets/lio/newer_college",
+ "recording": "stairs.lid",
+ "gt": "ground_truth/gt-nc-stairs.csv",
+ "controls": [
+  {
+   "name": "quad-easy",
+   "recording": "quad-easy.lid",
+   "gt": "ground_truth/gt-nc-quad-easy.csv"
+  },
+  {
+   "name": "math-hard",
+   "recording": "math-hard.lid",
+   "gt": "ground_truth/gt_math_hard.csv"
+  }
+ ],
+ "estimates": [
+  {
+   "name": "GLIM odom GPU, stock",
+   "dir": "eval/odomcmp/stairs_glim_gpu",
+   "reference_ate_m": 0.106
+  },
+  {
+   "name": "GLIM odom GPU, paper-era settings",
+   "dir": "eval/odomcmp/stairs_glim_gpu2024"
+  },
+  {
+   "name": "GLIM odom GPU, near cut-off 1 m",
+   "dir": "eval/odomcmp/stairs_glim_gpu_near1"
+  },
+  {
+   "name": "GLIM odom GPU, dataset-file extrinsic",
+   "dir": "eval/odomcmp/stairs_glim_gpu_ncdfile"
+  },
+  {
+   "name": "GLIM odom GPU, IMU shifted -56 ms",
+   "dir": "eval/odomcmp/stairs_glim_gpu_off"
+  },
+  {
+   "name": "GLIM odom GPU, fine voxels",
+   "dir": "eval/odomcmp/stairs_glim_gpu_fine"
+  },
+  {
+   "name": "GLIM odom GPU, adaptive voxels",
+   "dir": "eval/odomcmp/stairs_glim_gpu_adaptive",
+   "reference_ate_m": 0.106
+  },
+  {
+   "name": "GLIM odom CPU, stock",
+   "dir": "eval/odomcmp/stairs_glim_cpu"
+  },
+  {
+   "name": "GLIM full GPU, stock",
+   "dir": "eval/odomcmp/stairs_glim_full",
+   "reference_ate_m": 0.046
+  },
+  {
+   "name": "FAST-LIO2, stock (blind 4 m)",
+   "dir": "eval/odomcmp/stairs_fastlio",
+   "reference_ate_m": 1.32
+  },
+  {
+   "name": "FAST-LIO2, blind 1 m",
+   "dir": "eval/odomcmp/stairs_fastlio_blind1_x3",
+   "reference_ate_m": 1.32
+  },
+  {
+   "name": "FAST-LIO2, blind 1 m, dataset-file extrinsic",
+   "dir": "eval/odomcmp/stairs_fastlio_blind1_ncdfile_x3"
+  },
+  {
+   "name": "FAST-LIO2, blind 1 m, IMU shifted -56 ms",
+   "dir": "eval/odomcmp/stairs_fastlio_blind1_off"
+  }
+ ]
+}

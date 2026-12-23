@@ -1,0 +1,35 @@
+{
+ "name": "Newer College 2021 math-hard",
+ "data": "/mnt/disk-1/datasets/lio/newer_college",
+ "recording": "math-hard.lid",
+ "gt": "ground_truth/gt_math_hard.csv",
+ "controls": [
+  {
+   "name": "quad-easy",
+   "recording": "quad-easy.lid",
+   "gt": "ground_truth/gt-nc-quad-easy.csv"
+  }
+ ],
+ "estimates": [
+  {
+   "name": "FAST-LIO2, stock",
+   "dir": "eval/odomcmp/math-hard_fastlio"
+  },
+  {
+   "name": "GLIM odom GPU, stock",
+   "dir": "eval/odomcmp/math-hard_glim_gpu"
+  },
+  {
+   "name": "GLIM odom GPU, adaptive voxels",
+   "dir": "eval/odomcmp/math-hard_glim_gpu_adaptive"
+  },
+  {
+   "name": "GLIM odom GPU, fine voxels",
+   "dir": "eval/odomcmp/math-hard_glim_gpu_fine"
+  },
+  {
+   "name": "GLIM odom CPU, stock",
+   "dir": "eval/odomcmp/math-hard_glim_cpu"
+  }
+ ]
+}

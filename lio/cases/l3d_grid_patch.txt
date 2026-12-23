@@ -1,0 +1,5 @@
+patch03|match.center=1 map.res=0.10 map.max_pts=400 match.patch=0.3
+patch05|match.center=1 map.res=0.10 map.max_pts=400 match.patch=0.5
+prior_r|match.center=1 map.res=0.10 map.max_pts=400 match.prior_r=0.002
+prior_r5|match.center=1 map.res=0.10 map.max_pts=400 match.prior_r=0.0005
+prior_rt|match.center=1 map.res=0.10 map.max_pts=400 match.prior_r=0.002 match.prior_t=0.05

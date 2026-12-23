@@ -1,0 +1,6 @@
+mid|match.center=1 map.res=0.10 rescue_deg=0 rescue_q=0 gyro_mid=1
+desk|match.center=1 map.res=0.10 rescue_deg=0 rescue_q=0 gyro_deskew=1
+both10|match.center=1 map.res=0.10 rescue_deg=0 rescue_q=0 gyro_mid=1 gyro_deskew=1
+both15|match.center=1 map.res=0.15 rescue_deg=0 rescue_q=0 gyro_mid=1 gyro_deskew=1
+both07|match.center=1 map.res=0.07 rescue_deg=0 rescue_q=0 gyro_mid=1 gyro_deskew=1
+both10_pr|match.center=1 map.res=0.10 rescue_deg=0 rescue_q=0 gyro_mid=1 gyro_deskew=1 match.prior_r=0.002

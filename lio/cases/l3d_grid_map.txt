@@ -1,0 +1,7 @@
+res15|
+res10|map.res=0.10
+res07|map.res=0.07
+res10_cap|map.res=0.10 map.max_pts=400
+res07_cap|map.res=0.07 map.max_pts=700
+res15_ctr|match.center=1
+res10_ctr|map.res=0.10 match.center=1

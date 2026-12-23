@@ -1,0 +1,9 @@
+now|
+rmin03|pre.rmin=0.3
+vox20|pre.voxel=0.2
+vox15|pre.voxel=0.15
+vox15_r03|pre.voxel=0.15 pre.rmin=0.3
+vox15_r03_f|pre.voxel=0.15 pre.rmin=0.3 map.res=0.05
+vox10_r03|pre.voxel=0.1 pre.rmin=0.3
+t1500_r03|pre.target_n=1500 pre.rmin=0.3
+t3000_r03|pre.target_n=3000 pre.rmin=0.3

@@ -1,0 +1,5 @@
+c50p15|map.voxel=0.5 map.max_pts=15
+a1500|map.voxel=0.5 map.max_pts=15 pre.target_n=1500
+a2000|map.voxel=0.5 map.max_pts=15 pre.target_n=2000
+a3000|map.voxel=0.5 map.max_pts=15 pre.target_n=3000
+a3000_c1|pre.target_n=3000

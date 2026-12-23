@@ -1,13 +1,14 @@
 """LID1 recordings for lio (docs/lio_design.md): convert ROS 1 / ROS 2 bags without ROS, inspect, play live, check.
 
-    python lid.py convert  <bag> <out.lid> [--lidar TOPIC] [--imu TOPIC] [--odom TOPIC]
+    python lid.py convert  <bag> [<bag>...] <out.lid> [--lidar TOPIC] [--imu TOPIC] [--odom TOPIC]
+    python lid.py stream   <bag> [<bag>...] [--extrinsics JSON]          the bag as LID1 on stdout, nothing on disk
     python lid.py info     <file.lid>
     python lid.py play-bag <bag> --prefix P [--speed 1] [--lidar ...]   live: the bag decoded and published directly
     python lid.py check    <file.lid> --prefix P [--timeout 60]          receive a replay, compare with the file
 
 A bag is a ROS 1 .bag, a ROS 2 directory or a single .mcap; `rosbags` (pure Python) reads them. The topics are found
-by type when not given: the first sensor_msgs/PointCloud2 (lidar), an Imu in the lidar's own frame tree if there is one
-(else the first Imu), the first nav_msgs/Odometry (wheel odometry). Stamps are the messages' header stamps (sensor
+by type when not given: the first sensor_msgs/PointCloud2 (lidar), an Imu in the lidar's own frame tree if there is one,
+else one in the lidar topic's namespace, else the first Imu, the first nav_msgs/Odometry (wheel odometry). Stamps are the messages' header stamps (sensor
 time); the file is sorted by them (stable: lidar, then IMU, then odometry at equal stamps).
 
 Lidar points (lio_msgs.hpp Point, 20 bytes): x y z in the sensor frame, t = seconds after the sweep start (the frame's
@@ -26,6 +27,7 @@ from __future__ import annotations
 
 import argparse
 import hashlib
+import heapq
 import json
 import math
 import struct
@@ -166,15 +168,28 @@ def odom_payload(m, seq, sensor=0):
     return s, ODOM_MSG.pack(s, p.x, p.y, p.z, q.x, q.y, q.z, q.w, v.x, v.y, v.z, w.x, w.y, w.z, seq, sensor)
 
 
+def pick_imu(cs, lidar_topic):
+    """Of several IMUs, the one published by the lidar's own driver (/os_cloud_node/points -> /os_cloud_node/imu). A
+    wrong one (a camera's) has other axes and another mounting, and the odometry fails without an error message."""
+    ns = lidar_topic.rsplit("/", 1)[0] + "/"
+    own = [c for c in cs if ns != "/" and c.topic.startswith(ns)]
+    topics = sorted({c.topic for c in own or cs})
+    if len(topics) > 1:
+        print(f"lid.py: several IMUs {topics}: taking {(own or cs)[0].topic}; choose with --imu", file=sys.stderr)
+    return (own or cs)[0]
+
+
 class Bag:
     """The bag's topics chosen, the frames and the static transforms; records() decodes in bag order."""
 
     def __init__(self, path, lidar=None, imu=None, odom=None):
+        """path: one bag, or a list of bags of one recording split in parts (read as one, merged by time)."""
         from rosbags.highlevel import AnyReader
         from rosbags.typesys import Stores, get_typestore
 
-        self.path = Path(path)
-        self.reader = AnyReader([self.path], default_typestore=get_typestore(Stores.ROS2_HUMBLE))
+        self.paths = [Path(p) for p in path] if isinstance(path, (list, tuple)) else [Path(path)]
+        self.path = self.paths[0]
+        self.reader = AnyReader(self.paths, default_typestore=get_typestore(Stores.ROS2_HUMBLE))
         self.reader.open()
         r = self.reader
         by_type = {}
@@ -214,7 +229,7 @@ class Bag:
             lf = self.frames["lidar"]
             lp = self.tree.parent.get(lf, (None,))[0]
             same = [c for c in imus if self.tree.parent.get(self.first_frame(c), (None,))[0] == lp and lp is not None]
-            self.imu = same[0] if same else imus[0]
+            self.imu = pick_imu(same or imus, self.lidar.topic)
         else:
             self.imu = None
         if self.imu is not None:
@@ -242,7 +257,9 @@ class Bag:
 
     def records(self, counts, how):
         """(kind, sensor, stamp, payload) in bag order."""
-        cons = [c for c in (self.lidar, self.imu, self.odom) if c is not None]
+        # every connection on the chosen topics: a recording split in several bags has one per bag and topic
+        chosen = {c.topic for c in (self.lidar, self.imu, self.odom) if c is not None}
+        cons = [c for c in self.reader.connections if c.topic in chosen]
         seq = {LIDAR: 0, IMU: 0, ODOM: 0}
         for con, _t, raw in self.reader.messages(connections=cons):
             m = self.reader.deserialize(raw, con.msgtype)
@@ -261,7 +278,8 @@ class Bag:
                 seq[ODOM] += 1
 
     def base_meta(self):
-        return {"format": "LID1", "version": VERSION, "source": str(self.path), "source_bytes": source_bytes(self.path),
+        return {"format": "LID1", "version": VERSION, "source": str(self.path) if len(self.paths) == 1 else [str(p) for p in self.paths],
+                "source_bytes": sum(source_bytes(p) for p in self.paths),
                 "topics": {"lidar": self.lidar.topic, "imu": self.imu.topic if self.imu else None,
                            "odom": self.odom.topic if self.odom else None},
                 "frames": self.frames, "extrinsics": self.extrinsics(),
@@ -325,6 +343,59 @@ def extrinsics_file(path):
     return e
 
 
+def fill_extrinsics(meta, extrinsics):
+    """The bag's own transforms win; the file fills what the bag lacks, and says so."""
+    ex, filled = meta["extrinsics"], []
+    # another base (a bag with no tree: its "base" is the lidar frame itself) -> the file's set, whole
+    other_base = bool(extrinsics.get("base_frame")) and extrinsics["base_frame"] != ex.get("base_frame")
+    for k in ("T_base_lidar", "T_base_imu", "T_imu_lidar"):
+        if (ex.get(k) is None or (other_base and k != "T_imu_lidar")) and extrinsics.get(k) is not None:
+            ex[k] = extrinsics[k]
+            filled.append(k)
+    if filled:
+        if extrinsics.get("base_frame"):
+            ex["base_frame"] = extrinsics["base_frame"]
+        ex["from_file"] = {"keys": filled, "source": extrinsics.get("source")}
+
+
+def by_stamp(records, window):
+    """Records in the order convert() writes them (stamp, kind, arrival), holding back only `window` seconds."""
+    heap, newest, last = [], -math.inf, -math.inf
+    for k, (kind, sensor, stamp, payload) in enumerate(records):
+        if stamp < last:
+            raise ValueError(f"a record {newest - stamp:.2f} s late: more than the {window} s window")
+        heapq.heappush(heap, (stamp, kind, k, sensor, payload))
+        newest = max(newest, stamp)
+        while heap[0][0] < newest - window:
+            last = heap[0][0]
+            yield heapq.heappop(heap)
+    while heap:
+        yield heapq.heappop(heap)
+
+
+def stream(bag, f, lidar=None, imu=None, odom=None, extrinsics=None, window=1.0):
+    """The bag as a LID1 recording written forward only (a pipe): the records equal convert()'s, the metadata has no
+    checks (they are known only at the end)."""
+    b = Bag(bag, lidar, imu, odom)
+    meta = b.base_meta()
+    if extrinsics:
+        fill_extrinsics(meta, extrinsics)
+    mj = json.dumps(meta, indent=1).encode()
+    off, offsets = pad8(12 + len(mj)), []
+    f.write((b"LID1" + struct.pack("<II", VERSION, len(mj)) + mj).ljust(off, b"\0"))
+    for stamp, kind, _k, sensor, payload in by_stamp(b.records({}, set()), window):
+        if kind == LIDAR:
+            offsets.append(off)
+        size = len(payload)
+        f.write(REC_HEAD.pack(kind, sensor, 0, size, stamp))
+        f.write(payload)
+        f.write(b"\0" * (pad8(size) - size))
+        off += 16 + pad8(size)
+    f.write(b"IDX1" + struct.pack("<Q", len(offsets)) + np.asarray(offsets, "<u8").tobytes() + struct.pack("<Q", off) + b"LIDE")
+    f.flush()
+    b.reader.close()
+
+
 def convert(bag, out, lidar=None, imu=None, odom=None, extrinsics=None):
     t0 = time.perf_counter()
     b = Bag(bag, lidar, imu, odom)
@@ -337,18 +408,8 @@ def convert(bag, out, lidar=None, imu=None, odom=None, extrinsics=None):
             tmp.write(payload)
         index.sort(key=lambda r: (r[0], r[1], r[2]))
         meta = b.base_meta()
-        if extrinsics:  # the bag's own transforms win; the file fills what the bag lacks, and says so
-            ex, filled = meta["extrinsics"], []
-            # another base (a bag with no tree: its "base" is the lidar frame itself) -> the file's set, whole
-            other_base = bool(extrinsics.get("base_frame")) and extrinsics["base_frame"] != ex.get("base_frame")
-            for k in ("T_base_lidar", "T_base_imu", "T_imu_lidar"):
-                if (ex.get(k) is None or (other_base and k != "T_imu_lidar")) and extrinsics.get(k) is not None:
-                    ex[k] = extrinsics[k]
-                    filled.append(k)
-            if filled:
-                if extrinsics.get("base_frame"):
-                    ex["base_frame"] = extrinsics["base_frame"]
-                ex["from_file"] = {"keys": filled, "source": extrinsics.get("source")}
+        if extrinsics:
+            fill_extrinsics(meta, extrinsics)
         meta["point_time_field"] = sorted(how)
         meta["checks"] = st.report()
         meta["checks"]["points_dropped"] = counts.get("points_dropped", 0)
@@ -589,11 +650,12 @@ def check(path, prefix, timeout=60.0):
 def main():
     ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     sp = ap.add_subparsers(dest="cmd", required=True)
-    for name in ("convert", "play-bag"):
+    for name in ("convert", "play-bag", "stream"):
         p = sp.add_parser(name)
-        p.add_argument("bag")
+        p.add_argument("bag", nargs="+", help="a bag, or the parts of one split recording")
         if name == "convert":
             p.add_argument("out")
+        if name != "play-bag":
             p.add_argument("--extrinsics", help="JSON extrinsics for a bag without /tf_static (lid.extrinsics_file)")
         else:
             p.add_argument("--prefix", required=True)
@@ -614,6 +676,8 @@ def main():
     elif a.cmd == "info":
         f = LidFile(a.file)
         print(json.dumps(f.meta, indent=1))
+    elif a.cmd == "stream":
+        stream(a.bag, sys.stdout.buffer, a.lidar, a.imu, a.odom, extrinsics_file(a.extrinsics) if a.extrinsics else None)
     elif a.cmd == "play-bag":
         play_bag(a.bag, a.prefix, a.speed, a.lidar, a.imu, a.odom)
     elif a.cmd == "check":

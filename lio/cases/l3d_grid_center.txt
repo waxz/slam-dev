@@ -1,0 +1,4 @@
+org_noresc|map.res=0.10 rescue_deg=0 rescue_q=0
+ctr_noresc|match.center=1 map.res=0.10 rescue_deg=0 rescue_q=0
+ctr15_noresc|match.center=1 map.res=0.15 rescue_deg=0 rescue_q=0
+ctr07_noresc|match.center=1 map.res=0.07 rescue_deg=0 rescue_q=0

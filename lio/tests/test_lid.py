@@ -92,3 +92,23 @@ def test_diag_layout_and_parse():
     assert abs(d["period_s"] - 0.1) < 1e-6
     vals[0] = 99
     assert lid.parse_diag(lid.LIO_DIAG.pack(*vals)) is None  # another version
+
+
+def test_stream_order_equals_the_sorted_file_and_a_late_record_is_an_error():
+    import pytest
+
+    recs = [(2, 0, 0.11, b"a"), (2, 0, 0.12, b"b"), (1, 0, 0.0, b"L0"), (2, 0, 0.2, b"c"), (1, 0, 0.11, b"L1")]
+    got = [(r[0], r[1], r[4]) for r in lid.by_stamp(iter(recs), 1.0)]
+    want = sorted(((s, k, i, p) for i, (k, _z, s, p) in enumerate(recs)))
+    assert got == [(s, k, p) for s, k, _i, p in want]
+    with pytest.raises(ValueError):
+        list(lid.by_stamp(iter([(2, 0, 0.0, b""), (2, 0, 5.0, b""), (1, 0, 0.0, b""), (2, 0, 5.1, b""), (1, 0, -1.0, b"")]), 1.0))
+
+
+def test_the_lidar_drivers_own_imu_is_chosen():
+    from types import SimpleNamespace as C
+
+    cam, own = C(topic="/alphasense_driver_ros/imu"), C(topic="/os_cloud_node/imu")
+    assert lid.pick_imu([cam, own], "/os_cloud_node/points") is own
+    assert lid.pick_imu([cam], "/os_cloud_node/points") is cam
+    assert lid.pick_imu([cam, own], "/points") is cam  # nothing to tell them apart: the first, with a warning
