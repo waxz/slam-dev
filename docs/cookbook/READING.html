@@ -1,0 +1,529 @@
+<!doctype html>
+<html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Reading list, and how it was read · The SLAM cookbook</title>
+<!-- made by code/build_html.py from READING.md: edit that -->
+<link rel="stylesheet" href="book.css">
+<link rel="stylesheet" href="https://cdn.jsdelivr.net/npm/katex@0.16.11/dist/katex.min.css">
+<script defer src="https://cdn.jsdelivr.net/npm/katex@0.16.11/dist/katex.min.js"></script>
+<script defer src="book.js"></script>
+</head><body>
+<details class="menu"><summary>The SLAM cookbook</summary></details>
+<nav class="book" aria-label="Chapters"><p><a href="../index.html">slam-dev</a></p>
+<a href="index.html">Contents</a>
+<b>I · Foundations</b>
+<a href="01-what-is-slam.html"><i>1</i>What SLAM is</a>
+<a href="02-frames-and-poses.html"><i>2</i>Frames and poses</a>
+<a href="03-probability-and-filters.html"><i>3</i>Uncertainty and filters</a>
+<a href="04-least-squares.html"><i>4</i>Least squares</a>
+<a href="05-lie-groups.html"><i>5</i>SO(3) and SE(3)</a>
+<a href="06-ekf-slam.html"><i>6</i>EKF-SLAM and consistency</a>
+<b>II · A working system</b>
+<a href="07-scan-matching.html"><i>7</i>Scan matching</a>
+<a href="08-sensors.html"><i>8</i>Sensors and clocks</a>
+<a href="09-pose-graphs.html"><i>9</i>Pose graphs and factor graphs</a>
+<a href="10-2d-slam.html"><i>10</i>A complete 2-D SLAM</a>
+<b>III · Lidar in 3-D</b>
+<a href="11-lidar-odometry.html"><i>11</i>Lidar odometry</a>
+<a href="12-imu.html"><i>12</i>IMU: error states, preintegration</a>
+<a href="13-lidar-inertial.html"><i>13</i>Lidar-inertial odometry</a>
+<a href="14-loops-and-global-maps.html"><i>14</i>Loop closure, global mapping</a>
+<b>IV · Cameras</b>
+<a href="15-camera-geometry.html"><i>15</i>Camera geometry</a>
+<a href="16-visual-odometry-and-ba.html"><i>16</i>Visual odometry, bundle adjustment</a>
+<a href="17-direct-methods.html"><i>17</i>Direct methods</a>
+<a href="18-feature-slam.html"><i>18</i>Feature-based SLAM</a>
+<a href="19-visual-inertial.html"><i>19</i>Visual-inertial odometry</a>
+<a href="20-learned-slam.html"><i>20</i>Learned SLAM</a>
+<a href="21-neural-and-gaussian-maps.html"><i>21</i>Neural and Gaussian maps</a>
+<b>V · Research</b>
+<a href="22-robust-and-certifiable.html"><i>22</i>Robust and certifiable estimation</a>
+<a href="23-observability-and-degeneracy.html"><i>23</i>Observability and degeneracy</a>
+<a href="24-evaluation.html"><i>24</i>Evaluation</a>
+<a href="25-case-studies.html"><i>25</i>Case studies</a>
+<a href="26-research.html"><i>26</i>Doing research</a>
+<a href="27-diagnosing-a-gap.html"><i>27</i>Diagnosing a gap to the baseline</a>
+<a href="28-anatomy-of-the-frameworks.html"><i>28</i>Anatomy of the frameworks</a>
+<a href="29-benchmarks-and-datasets.html"><i>29</i>Benchmarks, datasets, challenges</a>
+<a href="30-troubleshooting.html"><i>30</i>Troubleshooting: the complete guide</a>
+<a href="31-visual-slam-in-practice.html"><i>31</i>Visual SLAM in practice</a>
+<a href="32-camera-calibration.html"><i>32</i>Camera calibration</a>
+<b>More</b>
+<a href="MIRROR.html">Keeping book and project in step</a>
+<a href="READING.html" class=here>Reading list, and how it was read</a>
+</nav>
+<main>
+<h1 id="reading-list-and-how-it-was-read">Reading list, and how it was read</h1>
+<p>&quot;All SLAM papers&quot; would be tens of thousands. This is a core set: 71 papers and 34 code bases, chosen because the chapters need them.</p>
+<p><strong>How they were read (24 December 2026).</strong> Each paper's text was extracted from the PDF. Four AI reading assistants, one per field, went through papers and source and wrote
+notes with equation numbers and <code>file:line</code> references; the chapters were written from those notes. Key equations were compared with the rendered pages or with the
+code. Of the remarks &quot;paper against code&quot;, eighteen of the most striking were looked up a second time in the source, and all held. The code was read, not run (except FAST-LIO2, GLIM and Cartographer,
+which this project runs). Surveys and long works were read for the parts the chapters use.</p>
+<p><strong>Not available:</strong> the MSCKF paper (Mourikis, Roumeliotis 2007: download refused; its mathematics follows the OpenVINS documentation and code); the papers of Scan Context, DBoW2 and OpenVINS;
+source of GenZ-ICP, X-ICP, Traj-LO, RESPLE, STD, OverlapNet, MapClosures, KISS-Matcher, PTAM, Basalt, VINS-Fusion, SuperGlue, RAFT, VGGT, iMAP.</p>
+<p><strong>Not covered:</strong> radar, event cameras (one survey read), multi-robot, dynamic scenes, semantic SLAM, submarine and GPS-aided work, commercial systems.</p>
+<p>The PDFs and sources are not in this repository (copyright, licences, size). On w1 they are in <code>~/datasets/slam_library</code>; the reading notes in its <code>notes/</code> folder.</p>
+<h2 id="papers">Papers</h2>
+<div class="table"><table>
+<thead>
+<tr>
+<th></th>
+<th>arXiv</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td>Solà et al., A micro Lie theory for state estimation in robotics</td>
+<td><a href="https://arxiv.org/abs/1812.01537">1812.01537</a></td>
+</tr>
+<tr>
+<td>Solà, Quaternion kinematics for the error-state Kalman filter</td>
+<td><a href="https://arxiv.org/abs/1711.02508">1711.02508</a></td>
+</tr>
+<tr>
+<td>Cadena et al., Past, Present, and Future of SLAM</td>
+<td><a href="https://arxiv.org/abs/1606.05830">1606.05830</a></td>
+</tr>
+<tr>
+<td>Forster et al., On-Manifold Preintegration</td>
+<td><a href="https://arxiv.org/abs/1512.02363">1512.02363</a></td>
+</tr>
+<tr>
+<td>Rosen et al., SE-Sync</td>
+<td><a href="https://arxiv.org/abs/1612.07386">1612.07386</a></td>
+</tr>
+<tr>
+<td>Yang et al., Graduated Non-Convexity</td>
+<td><a href="https://arxiv.org/abs/1909.08605">1909.08605</a></td>
+</tr>
+<tr>
+<td>Yang et al., TEASER</td>
+<td><a href="https://arxiv.org/abs/2001.07715">2001.07715</a></td>
+</tr>
+<tr>
+<td>Xu, Zhang, FAST-LIO</td>
+<td><a href="https://arxiv.org/abs/2010.08196">2010.08196</a></td>
+</tr>
+<tr>
+<td>Xu et al., FAST-LIO2</td>
+<td><a href="https://arxiv.org/abs/2107.06829">2107.06829</a></td>
+</tr>
+<tr>
+<td>Shan et al., LIO-SAM</td>
+<td><a href="https://arxiv.org/abs/2007.00258">2007.00258</a></td>
+</tr>
+<tr>
+<td>Ye et al., LIO-mapping</td>
+<td><a href="https://arxiv.org/abs/1904.06993">1904.06993</a></td>
+</tr>
+<tr>
+<td>Vizzo et al., KISS-ICP</td>
+<td><a href="https://arxiv.org/abs/2209.15397">2209.15397</a></td>
+</tr>
+<tr>
+<td>Dellenbach et al., CT-ICP</td>
+<td><a href="https://arxiv.org/abs/2109.12979">2109.12979</a></td>
+</tr>
+<tr>
+<td>Chen et al., DLIO</td>
+<td><a href="https://arxiv.org/abs/2203.03749">2203.03749</a></td>
+</tr>
+<tr>
+<td>Koide et al., GLIM</td>
+<td><a href="https://arxiv.org/abs/2407.10344">2407.10344</a></td>
+</tr>
+<tr>
+<td>Yuan et al., VoxelMap</td>
+<td><a href="https://arxiv.org/abs/2109.07082">2109.07082</a></td>
+</tr>
+<tr>
+<td>Liu, Zhang, BALM</td>
+<td><a href="https://arxiv.org/abs/2010.08215">2010.08215</a></td>
+</tr>
+<tr>
+<td>Liu et al., BALM2</td>
+<td><a href="https://arxiv.org/abs/2209.08854">2209.08854</a></td>
+</tr>
+<tr>
+<td>Liu et al., HBA</td>
+<td><a href="https://arxiv.org/abs/2209.11939">2209.11939</a></td>
+</tr>
+<tr>
+<td>Tuna et al., X-ICP</td>
+<td><a href="https://arxiv.org/abs/2211.16335">2211.16335</a></td>
+</tr>
+<tr>
+<td>Guadagnino et al., KISS-SLAM</td>
+<td><a href="https://arxiv.org/abs/2503.12660">2503.12660</a></td>
+</tr>
+<tr>
+<td>Pan et al., PIN-SLAM</td>
+<td><a href="https://arxiv.org/abs/2401.09101">2401.09101</a></td>
+</tr>
+<tr>
+<td>Lee et al., LiDAR odometry survey</td>
+<td><a href="https://arxiv.org/abs/2312.17487">2312.17487</a></td>
+</tr>
+<tr>
+<td>Yuan et al., STD</td>
+<td><a href="https://arxiv.org/abs/2209.12435">2209.12435</a></td>
+</tr>
+<tr>
+<td>Chen et al., OverlapNet</td>
+<td><a href="https://arxiv.org/abs/2105.11344">2105.11344</a></td>
+</tr>
+<tr>
+<td>Lin, Zhang, R3LIVE</td>
+<td><a href="https://arxiv.org/abs/2109.07982">2109.07982</a></td>
+</tr>
+<tr>
+<td>Zheng et al., FAST-LIVO2</td>
+<td><a href="https://arxiv.org/abs/2408.14035">2408.14035</a></td>
+</tr>
+<tr>
+<td>Ferrari et al., MAD-ICP</td>
+<td><a href="https://arxiv.org/abs/2405.05828">2405.05828</a></td>
+</tr>
+<tr>
+<td>Mur-Artal et al., ORB-SLAM</td>
+<td><a href="https://arxiv.org/abs/1502.00956">1502.00956</a></td>
+</tr>
+<tr>
+<td>Mur-Artal, Tardós, ORB-SLAM2</td>
+<td><a href="https://arxiv.org/abs/1610.06475">1610.06475</a></td>
+</tr>
+<tr>
+<td>Campos et al., ORB-SLAM3</td>
+<td><a href="https://arxiv.org/abs/2007.11898">2007.11898</a></td>
+</tr>
+<tr>
+<td>Engel et al., Direct Sparse Odometry</td>
+<td><a href="https://arxiv.org/abs/1607.02565">1607.02565</a></td>
+</tr>
+<tr>
+<td>Qin et al., VINS-Mono</td>
+<td><a href="https://arxiv.org/abs/1708.03852">1708.03852</a></td>
+</tr>
+<tr>
+<td>Qin et al., VINS-Fusion</td>
+<td><a href="https://arxiv.org/abs/1901.03638">1901.03638</a></td>
+</tr>
+<tr>
+<td>Usenko et al., Basalt</td>
+<td><a href="https://arxiv.org/abs/1904.06504">1904.06504</a></td>
+</tr>
+<tr>
+<td>Rosinol et al., Kimera</td>
+<td><a href="https://arxiv.org/abs/1910.02490">1910.02490</a></td>
+</tr>
+<tr>
+<td>Zhou et al., SfMLearner</td>
+<td><a href="https://arxiv.org/abs/1704.07813">1704.07813</a></td>
+</tr>
+<tr>
+<td>DeTone et al., SuperPoint</td>
+<td><a href="https://arxiv.org/abs/1712.07629">1712.07629</a></td>
+</tr>
+<tr>
+<td>Sarlin et al., SuperGlue</td>
+<td><a href="https://arxiv.org/abs/1911.11763">1911.11763</a></td>
+</tr>
+<tr>
+<td>Lindenberger et al., LightGlue</td>
+<td><a href="https://arxiv.org/abs/2306.13643">2306.13643</a></td>
+</tr>
+<tr>
+<td>Arandjelović et al., NetVLAD</td>
+<td><a href="https://arxiv.org/abs/1511.07247">1511.07247</a></td>
+</tr>
+<tr>
+<td>Keetha et al., AnyLoc</td>
+<td><a href="https://arxiv.org/abs/2308.00688">2308.00688</a></td>
+</tr>
+<tr>
+<td>Teed, Deng, RAFT</td>
+<td><a href="https://arxiv.org/abs/2003.12039">2003.12039</a></td>
+</tr>
+<tr>
+<td>Teed, Deng, DROID-SLAM</td>
+<td><a href="https://arxiv.org/abs/2108.10869">2108.10869</a></td>
+</tr>
+<tr>
+<td>Teed et al., DPVO</td>
+<td><a href="https://arxiv.org/abs/2208.04726">2208.04726</a></td>
+</tr>
+<tr>
+<td>Wang et al., DUSt3R</td>
+<td><a href="https://arxiv.org/abs/2312.14132">2312.14132</a></td>
+</tr>
+<tr>
+<td>Murai, Dexheimer, Davison, MASt3R-SLAM</td>
+<td><a href="https://arxiv.org/abs/2412.12392">2412.12392</a></td>
+</tr>
+<tr>
+<td>Wang et al., VGGT</td>
+<td><a href="https://arxiv.org/abs/2503.11651">2503.11651</a></td>
+</tr>
+<tr>
+<td>Mildenhall et al., NeRF</td>
+<td><a href="https://arxiv.org/abs/2003.08934">2003.08934</a></td>
+</tr>
+<tr>
+<td>Sucar et al., iMAP</td>
+<td><a href="https://arxiv.org/abs/2103.12352">2103.12352</a></td>
+</tr>
+<tr>
+<td>Zhu et al., NICE-SLAM</td>
+<td><a href="https://arxiv.org/abs/2112.12130">2112.12130</a></td>
+</tr>
+<tr>
+<td>Kerbl et al., 3D Gaussian Splatting</td>
+<td><a href="https://arxiv.org/abs/2308.04079">2308.04079</a></td>
+</tr>
+<tr>
+<td>Keetha et al., SplaTAM</td>
+<td><a href="https://arxiv.org/abs/2312.02126">2312.02126</a></td>
+</tr>
+<tr>
+<td>Matsuki et al., Gaussian Splatting SLAM</td>
+<td><a href="https://arxiv.org/abs/2312.06741">2312.06741</a></td>
+</tr>
+<tr>
+<td>Wang et al., TartanAir</td>
+<td><a href="https://arxiv.org/abs/2003.14338">2003.14338</a></td>
+</tr>
+<tr>
+<td>Gallego et al., Event-based vision survey</td>
+<td><a href="https://arxiv.org/abs/1904.08405">1904.08405</a></td>
+</tr>
+<tr>
+<td>Hess et al., Real-time loop closure in 2D lidar SLAM (Cartographer)</td>
+<td>ICRA 2016</td>
+</tr>
+<tr>
+<td>Lee et al., GenZ-ICP</td>
+<td><a href="https://arxiv.org/abs/2411.06766">2411.06766</a></td>
+</tr>
+<tr>
+<td>Lim et al., KISS-Matcher</td>
+<td><a href="https://arxiv.org/abs/2409.15615">2409.15615</a></td>
+</tr>
+<tr>
+<td>Gupta et al., MapClosures</td>
+<td><a href="https://arxiv.org/abs/2501.07399">2501.07399</a></td>
+</tr>
+<tr>
+<td>Zheng, Zhu, Traj-LO</td>
+<td><a href="https://arxiv.org/abs/2309.13842">2309.13842</a></td>
+</tr>
+<tr>
+<td>Cao et al., RESPLE</td>
+<td><a href="https://arxiv.org/abs/2504.11580">2504.11580</a></td>
+</tr>
+<tr>
+<td>MOLA</td>
+<td><a href="https://arxiv.org/abs/2407.20465">2407.20465</a></td>
+</tr>
+<tr>
+<td>Potokar, Kaess, component study of lidar odometry</td>
+<td><a href="https://arxiv.org/abs/2507.16000">2507.16000</a></td>
+</tr>
+<tr>
+<td>Hilti SLAM challenge 2023</td>
+<td><a href="https://arxiv.org/abs/2404.09765">2404.09765</a></td>
+</tr>
+<tr>
+<td>Gupta et al., information-aware odometry and retroactive loops</td>
+<td><a href="https://arxiv.org/abs/2607.13516">2607.13516</a></td>
+</tr>
+<tr>
+<td>Zhang, Singh, LOAM (RSS 2014)</td>
+<td>–</td>
+</tr>
+<tr>
+<td>Segal et al., Generalized-ICP (RSS 2009)</td>
+<td>–</td>
+</tr>
+<tr>
+<td>Kaess et al., iSAM2 (IJRR 2012)</td>
+<td>–</td>
+</tr>
+<tr>
+<td>Dellaert, Kaess, Factor Graphs for Robot Perception (2017)</td>
+<td>–</td>
+</tr>
+<tr>
+<td>Klein, Murray, PTAM (ISMAR 2007)</td>
+<td>–</td>
+</tr>
+</tbody>
+</table></div>
+<h2 id="books-and-texts-to-go-on-with">Books and texts to go on with</h2>
+<p>From memory, not read for this book: Thrun, Burgard, Fox, <em>Probabilistic Robotics</em>; Barfoot, <em>State Estimation for Robotics</em>; Hartley, Zisserman, <em>Multiple View Geometry</em>; the <em>SLAM Handbook</em> project.</p>
+<h2 id="source-code">Source code</h2>
+<div class="table"><table>
+<thead>
+<tr>
+<th>repository</th>
+<th>commit read</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td><a href="https://github.com/HKUST-Aerial-Robotics/A-LOAM">A-LOAM</a></td>
+<td><code>e51f88c</code></td>
+</tr>
+<tr>
+<td><a href="https://github.com/hku-mars/BALM">BALM</a></td>
+<td><code>5dc1bf9</code></td>
+</tr>
+<tr>
+<td><a href="https://github.com/dorian3d/DBoW2">DBoW2</a></td>
+<td><code>3924753</code></td>
+</tr>
+<tr>
+<td><a href="https://github.com/princeton-vl/DPVO">DPVO</a></td>
+<td><code>0ac95b6</code></td>
+</tr>
+<tr>
+<td><a href="https://github.com/princeton-vl/DROID-SLAM">DROID-SLAM</a></td>
+<td><code>2dfd39f</code></td>
+</tr>
+<tr>
+<td><a href="https://github.com/hku-mars/FAST-LIVO2">FAST-LIVO2</a></td>
+<td><code>0d2c034</code></td>
+</tr>
+<tr>
+<td><a href="https://github.com/hku-mars/HBA">HBA</a></td>
+<td><code>a0cdd47</code></td>
+</tr>
+<tr>
+<td><a href="https://github.com/MIT-SPARK/Kimera-VIO">Kimera-VIO</a></td>
+<td><code>ce8c59b</code></td>
+</tr>
+<tr>
+<td><a href="https://github.com/TixiaoShan/LIO-SAM">LIO-SAM</a></td>
+<td><code>0be1fbe</code></td>
+</tr>
+<tr>
+<td><a href="https://github.com/cvg/LightGlue">LightGlue</a></td>
+<td><code>5a650c4</code></td>
+</tr>
+<tr>
+<td><a href="https://github.com/rmurai0610/MASt3R-SLAM">MASt3R-SLAM</a></td>
+<td><code>e6f4e3d</code></td>
+</tr>
+<tr>
+<td><a href="https://github.com/muskie82/MonoGS">MonoGS</a></td>
+<td><code>6c9254c</code></td>
+</tr>
+<tr>
+<td><a href="https://github.com/UZ-SLAMLab/ORB_SLAM3">ORB_SLAM3</a></td>
+<td><code>4452a3c</code></td>
+</tr>
+<tr>
+<td><a href="https://github.com/PRBonn/PIN_SLAM">PIN_SLAM</a></td>
+<td><code>e2b7fbf</code></td>
+</tr>
+<tr>
+<td><a href="https://github.com/david-m-rosen/SE-Sync">SE-Sync</a></td>
+<td><code>9b631b6</code></td>
+</tr>
+<tr>
+<td><a href="https://github.com/spla-tam/SplaTAM">SplaTAM</a></td>
+<td><code>da6bbcd</code></td>
+</tr>
+<tr>
+<td><a href="https://github.com/MIT-SPARK/TEASER-plusplus">TEASER-plusplus</a></td>
+<td><code>52a9c52</code></td>
+</tr>
+<tr>
+<td><a href="https://github.com/HKUST-Aerial-Robotics/VINS-Mono">VINS-Mono</a></td>
+<td><code>90dabb5</code></td>
+</tr>
+<tr>
+<td><a href="https://github.com/hku-mars/VoxelMap">VoxelMap</a></td>
+<td><code>d787ee8</code></td>
+</tr>
+<tr>
+<td><a href="https://github.com/ceres-solver/ceres-solver">ceres-solver</a></td>
+<td><code>c32e2b0</code></td>
+</tr>
+<tr>
+<td><a href="https://github.com/jedeschaud/ct_icp">ct_icp</a></td>
+<td><code>eeea4ca</code></td>
+</tr>
+<tr>
+<td><a href="https://github.com/vectr-ucla/direct_lidar_inertial_odometry">direct_lidar_inertial_odometry</a></td>
+<td><code>fc8d183</code></td>
+</tr>
+<tr>
+<td><a href="https://github.com/JakobEngel/dso">dso</a></td>
+<td><code>7b0c99f</code></td>
+</tr>
+<tr>
+<td><a href="https://github.com/RainerKuemmerle/g2o">g2o</a></td>
+<td><code>fd65627</code></td>
+</tr>
+<tr>
+<td><a href="https://github.com/PRBonn/kiss-icp">kiss-icp</a></td>
+<td><code>1ffa7d7</code></td>
+</tr>
+<tr>
+<td><a href="https://github.com/PRBonn/kiss-slam">kiss-slam</a></td>
+<td><code>3d4d1fa</code></td>
+</tr>
+<tr>
+<td><a href="https://github.com/cvg/nice-slam">nice-slam</a></td>
+<td><code>7af15cc</code></td>
+</tr>
+<tr>
+<td><a href="https://github.com/rpng/open_vins">open_vins</a></td>
+<td><code>6948812</code></td>
+</tr>
+<tr>
+<td><a href="https://github.com/gisbi-kim/scancontext">scancontext</a></td>
+<td><code>9367283</code></td>
+</tr>
+<tr>
+<td><a href="https://github.com/koide3/small_gicp">small_gicp</a></td>
+<td><code>a8f2a42</code></td>
+</tr>
+<tr>
+<td>FAST_LIO (as built in <code>waxz/fastlio-dev</code>)</td>
+<td><code>7cc4175</code></td>
+</tr>
+<tr>
+<td>GLIM, gtsam_points, GTSAM (as built in <code>waxz/glim-dev</code>)</td>
+<td>see that repository</td>
+</tr>
+<tr>
+<td>Cartographer</td>
+<td>GitHub master, December 2026</td>
+</tr>
+</tbody>
+</table></div>
+<h2 id="notes">Notes</h2>
+<p>Chapter 28 rests on two reading notes with file and line numbers (<code>anatomy_lidar.md</code>, <code>anatomy_visual.md</code>), chapter 29 on <code>benchmarks.md</code> (web pages seen on 24 December 2026, with a list of what could not be verified). They are kept with the papers, outside the repository, in <code>~/datasets/slam_library/notes</code>.</p>
+<p>Chapter 30: the guides of Cartographer, GLIM, LIO-SAM, OpenVINS, Kalibr, DSO, RTAB-Map and Ceres (copies in <code>~/datasets/slam_library/guides</code>), six papers on failure detection (<code>diag_*.pdf</code>: CorAl, corruptions, SuperLoc, DLIOM, SLAMFuse, indoor failures; read in the parts that are cited, not in full) and about twenty issue threads of the projects, seen on 24 December 2026.</p>
+<p>Chapter 31: VILENS-MC (2109.05975, tables and evaluation) and the dataset's paper (2112.08854); the rest is our own measurement of 24 December 2026.</p>
+<h2 id="licences-what-you-may-copy">Licences: what you may copy</h2>
+<div class="table"><table>
+<thead>
+<tr>
+<th>free to reuse (keep the notice)</th>
+<th>copyleft: linking or copying makes your code GPL</th>
+<th>not for commercial use</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td>KISS-ICP, KISS-SLAM, CT-ICP, DLIO, small_gicp, GLIM, PIN-SLAM, DPVO (MIT); LIO-SAM, DROID-SLAM, GTSAM, most of g2o, Ceres, Kimera-VIO (BSD); Cartographer, NICE-SLAM, LightGlue (Apache-2.0)</td>
+<td>FAST-LIO2, FAST-LIVO2, BALM, HBA (GPL-2); ORB-SLAM3, DSO, VINS-Mono, OpenVINS (GPL-3)</td>
+<td>Scan Context (CC BY-NC-SA), DUSt3R, MASt3R-SLAM, 3DGS, MonoGS, parts of SplaTAM, SuperPoint's weights</td>
+</tr>
+</tbody>
+</table></div>
+<p>A reading of the licence files, not legal advice.</p>
+<nav class="turn" aria-label="Previous and next"><a class="prev" href="MIRROR.html"><small>Previous</small>Keeping book and project in step</a></nav>
+<footer><a href="https://github.com/waxz/slam-dev/blob/main/docs/cookbook/READING.md">This page on GitHub</a> · text and code: MIT</footer>
+</main></body></html>

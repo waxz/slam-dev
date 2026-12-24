@@ -1,6 +1,6 @@
 # Case: a match that is none
 
-Follows [research_workflow.md](../research_workflow.md). 24 December 2026. **State: in use, `fit_ratio=3` in `lidar3d_slam/config/lidar_imu.conf`.** Continues [lost_sweeps.md](lost_sweeps.md). Theory: [chapter 30](../../cookbook/30-troubleshooting.md), section 3.
+Follows [research_workflow.md](../research_workflow.md). 24 December 2026. **State: in use, `fit_ratio=3` in `lidar3d_slam/config/lidar_imu.conf`.** Continues [lost_sweeps.md](lost_sweeps.md). Theory: [chapter 30](../cookbook/30-troubleshooting.md), section 3.
 
 ## Problem
 ICP converges on nonsense. Of 90 sweeps of pure noise, `slam3d` called 70 a match, half of them over 1.8 m off. They entered the map and the velocity.

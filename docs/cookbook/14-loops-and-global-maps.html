@@ -1,0 +1,165 @@
+<!doctype html>
+<html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+<title>14. Loop closure and global mapping · The SLAM cookbook</title>
+<!-- made by code/build_html.py from 14-loops-and-global-maps.md: edit that -->
+<link rel="stylesheet" href="book.css">
+<link rel="stylesheet" href="https://cdn.jsdelivr.net/npm/katex@0.16.11/dist/katex.min.css">
+<script defer src="https://cdn.jsdelivr.net/npm/katex@0.16.11/dist/katex.min.js"></script>
+<script defer src="book.js"></script>
+</head><body>
+<details class="menu"><summary>The SLAM cookbook</summary></details>
+<nav class="book" aria-label="Chapters"><p><a href="../index.html">slam-dev</a></p>
+<a href="index.html">Contents</a>
+<b>I · Foundations</b>
+<a href="01-what-is-slam.html"><i>1</i>What SLAM is</a>
+<a href="02-frames-and-poses.html"><i>2</i>Frames and poses</a>
+<a href="03-probability-and-filters.html"><i>3</i>Uncertainty and filters</a>
+<a href="04-least-squares.html"><i>4</i>Least squares</a>
+<a href="05-lie-groups.html"><i>5</i>SO(3) and SE(3)</a>
+<a href="06-ekf-slam.html"><i>6</i>EKF-SLAM and consistency</a>
+<b>II · A working system</b>
+<a href="07-scan-matching.html"><i>7</i>Scan matching</a>
+<a href="08-sensors.html"><i>8</i>Sensors and clocks</a>
+<a href="09-pose-graphs.html"><i>9</i>Pose graphs and factor graphs</a>
+<a href="10-2d-slam.html"><i>10</i>A complete 2-D SLAM</a>
+<b>III · Lidar in 3-D</b>
+<a href="11-lidar-odometry.html"><i>11</i>Lidar odometry</a>
+<a href="12-imu.html"><i>12</i>IMU: error states, preintegration</a>
+<a href="13-lidar-inertial.html"><i>13</i>Lidar-inertial odometry</a>
+<a href="14-loops-and-global-maps.html" class=here><i>14</i>Loop closure, global mapping</a>
+<b>IV · Cameras</b>
+<a href="15-camera-geometry.html"><i>15</i>Camera geometry</a>
+<a href="16-visual-odometry-and-ba.html"><i>16</i>Visual odometry, bundle adjustment</a>
+<a href="17-direct-methods.html"><i>17</i>Direct methods</a>
+<a href="18-feature-slam.html"><i>18</i>Feature-based SLAM</a>
+<a href="19-visual-inertial.html"><i>19</i>Visual-inertial odometry</a>
+<a href="20-learned-slam.html"><i>20</i>Learned SLAM</a>
+<a href="21-neural-and-gaussian-maps.html"><i>21</i>Neural and Gaussian maps</a>
+<b>V · Research</b>
+<a href="22-robust-and-certifiable.html"><i>22</i>Robust and certifiable estimation</a>
+<a href="23-observability-and-degeneracy.html"><i>23</i>Observability and degeneracy</a>
+<a href="24-evaluation.html"><i>24</i>Evaluation</a>
+<a href="25-case-studies.html"><i>25</i>Case studies</a>
+<a href="26-research.html"><i>26</i>Doing research</a>
+<a href="27-diagnosing-a-gap.html"><i>27</i>Diagnosing a gap to the baseline</a>
+<a href="28-anatomy-of-the-frameworks.html"><i>28</i>Anatomy of the frameworks</a>
+<a href="29-benchmarks-and-datasets.html"><i>29</i>Benchmarks, datasets, challenges</a>
+<a href="30-troubleshooting.html"><i>30</i>Troubleshooting: the complete guide</a>
+<a href="31-visual-slam-in-practice.html"><i>31</i>Visual SLAM in practice</a>
+<a href="32-camera-calibration.html"><i>32</i>Camera calibration</a>
+<b>More</b>
+<a href="MIRROR.html">Keeping book and project in step</a>
+<a href="READING.html">Reading list, and how it was read</a>
+</nav>
+<main>
+<h1 id="14-loop-closure-and-global-mapping">14. Loop closure and global mapping</h1>
+<details class="toc"><summary>On this page</summary><ul><li><a href="#1-where-candidates">1. Where: candidates</a></li><li><a href="#2-which-pose-registration">2. Which pose: registration</a></li><li><a href="#3-is-it-true-verification">3. Is it true? Verification</a></li><li><a href="#4-how-sure-weights">4. How sure? Weights</a></li><li><a href="#is-a-loop-worth-adding">Is a loop worth adding?</a></li><li><a href="#beyond-pose-graphs-optimise-the-maps-consistency">Beyond pose graphs: optimise the map's consistency</a></li><li><a href="#case-should-we-build-a-better-back-end">Case: should we build a better back end?</a></li><li><a href="#exercises">Exercises</a></li><li><a href="#mirror">Mirror</a></li></ul></details>
+<p><em>Level: advanced. Needs: chapters 7, 9, 11. Code: the loop part of <code>ch10_slam2d.py</code>.</em></p>
+<p>A loop closure is four questions. Keep them apart: <strong>where</strong> might I have been? <strong>which pose</strong> relates the two visits? <strong>is it true?</strong> <strong>how sure</strong> am I?</p>
+<h2 id="1-where-candidates">1. Where: candidates</h2>
+<p><strong>By position.</strong> Old poses within a radius. Trivial and good, while the drift is smaller than the radius.</p>
+<p><strong>By appearance.</strong> When drift is large, recognise the place itself.</p>
+<div class="table"><table>
+<thead>
+<tr>
+<th></th>
+<th>idea</th>
+<th>gives</th>
+<th>watch out</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td>Scan Context</td>
+<td>polar image of maximum heights, 20 rings × 60 sectors; a turn is a shift of columns</td>
+<td>pair, yaw</td>
+<td>sideways offset; needs 360° view; licence CC BY-NC-SA</td>
+</tr>
+<tr>
+<td>STD</td>
+<td>triangles of key points: side lengths do not change under motion; hash and vote</td>
+<td>full pose</td>
+<td>few planes; similar floors</td>
+</tr>
+<tr>
+<td>OverlapNet</td>
+<td>a network predicts the overlap of two range images</td>
+<td>overlap, yaw</td>
+<td>trained per sensor</td>
+</tr>
+<tr>
+<td>MapClosures</td>
+<td>100 m local maps as bird's-eye density images, ORB features</td>
+<td>full pose</td>
+<td>needs ground plane, outdoor scale</td>
+</tr>
+<tr>
+<td>bags of words (camera)</td>
+<td>chapter 18</td>
+<td>pair</td>
+<td>light, view direction</td>
+</tr>
+</tbody>
+</table></div>
+<p>Scan Context's distance compares columns <span class="math">$c_j$</span> after the best shift <span class="math">$n$</span>:</p>
+<p><span class="math">$$D=\min_n\Big(1-\frac1{N}\sum_j\frac{c^q_j\cdot c^c_{j+n}}{\|c^q_j\|\|c^c_{j+n}\|}\Big).$$</span></p>
+<p><em>Paper against code:</em> the authors' C++ first guesses the shift from sector means and then tries only 7 of 60 shifts.</p>
+<p>Scores from different papers cannot be compared: a &quot;true loop&quot; is 20 m distance in one, 30 % overlap in another.</p>
+<h2 id="2-which-pose-registration">2. Which pose: registration</h2>
+<p>Detection is not registration. On KITTI pairs 10 m apart, the pose given by MapClosures succeeds in 69–87 %, STD's in 20–33 %, a dedicated robust method in 99.6–100 % (KISS-Matcher, Table I). Build a submap around each side (single sweeps are sparse), start from the detector's guess, use wide gates, then narrow ones. Without a guess: features plus outlier-robust registration (chapter 22).</p>
+<h2 id="3-is-it-true-verification">3. Is it true? Verification</h2>
+<p>False loops are worse than none: in MapClosures' Table 6 a bridge sequence has 178.8 m of error without loops, <strong>331 m</strong> with unfiltered loops, 23.9 m with good ones. Use several weak tests, not one strong one:</p>
+<ul>
+<li>overlap and residual after registration;</li>
+<li>degeneracy: refuse a match that can slide;</li>
+<li>plausibility: could the odometry have drifted that far since? (chain test);</li>
+<li>agreement: two independent loops nearby must tell the same story;</li>
+<li>in the graph: robust kernel or GNC, with odometry declared trustworthy.</li>
+</ul>
+<h2 id="4-how-sure-weights">4. How sure? Weights</h2>
+<p>Chapter 9. At least: loosen the degenerate direction.</p>
+<h2 id="is-a-loop-worth-adding">Is a loop worth adding?</h2>
+<p>A loop helps only if the odometry's drift between the two visits is <strong>larger than the registration's own error</strong>. Obvious, and widely ignored. On our 200–320 m walks both are a few centimetres: adding 48 to 250 correct loops changed the result by less than 2 mm, sometimes for the worse. (To measure a loop's error you need a reference with good <em>orientation</em>; see chapter 25 for how we fooled ourselves.)</p>
+<h2 id="beyond-pose-graphs-optimise-the-maps-consistency">Beyond pose graphs: optimise the map's consistency</h2>
+<p>A pose graph freezes each registration into one relative pose. Three ways to keep the raw geometry:</p>
+<p><strong>Matching-cost factors (GLIM).</strong> The factor between two submaps <em>is</em> the registration cost,</p>
+<p><span class="math">$$e(T_i,T_j)=\sum_k d_k^\top(\tilde C_k+T_{ij}C_kT_{ij}^\top)^{-1}d_k,$$</span></p>
+<p>with pairs looked up again at every linearisation. Every pair of submaps with enough overlap (20 % in the shipped settings, &quot;e.g. 5 %&quot; in the paper) gets one: loops close implicitly, there is no moment of &quot;detection&quot;. IMU factors at the submaps' ends hold gravity. Cost: a GPU and tens of thousands of factors. It has no protection against wrong pairs except the overlap test.</p>
+<p><strong>Bundle adjustment on planes (BALM, BALM2, HBA).</strong> Points of one plane seen from many scans should be flat together. For fixed poses the best plane has a closed form, and the remaining cost is the smallest eigenvalue of the joint covariance:</p>
+<p><span class="math">$$\min_{n,q}\frac1N\sum_i\big(n^\top(p_i-q)\big)^2=\lambda_{min}(A),\qquad A=\frac1N\sum_i(p_i-\bar p)(p_i-\bar p)^\top,\qquad \frac{\partial\lambda_k}{\partial p_i}=\frac2N(p_i-\bar p)^\top u_ku_k^\top .$$</span></p>
+<p>So the planes vanish from the problem and only poses remain. BALM2 collects the points of one scan on one plane into a <span class="math">$4\times4$</span> matrix <span class="math">$\sum\binom p1\binom p1^\top$</span>; cost and derivatives no longer depend on the number of points. HBA solves windows in a pyramid.</p>
+<p><strong>Maps that bend (PIN-SLAM, surfels).</strong> Attach map elements to poses; after optimisation move them along.</p>
+<h2 id="case-should-we-build-a-better-back-end">Case: should we build a better back end?</h2>
+<p>Full GLIM beats our system on Newer College's <em>math-hard</em> (0.048 against 0.056 m). The obvious plan: copy its global mapping. Before writing it, we ran two cheap tests:</p>
+<ol>
+<li><strong>Swap one part.</strong> Feed <em>our</em> odometry to <em>GLIM's</em> global mapping: 0.056–0.058 m. No gain.</li>
+<li><strong>Perfect part.</strong> Give our own graph error-free loops: 0.055 m. No gain.</li>
+</ol>
+<p>The advantage lies in GLIM's odometry, in one stretch of 100 s. One day of tests saved weeks of work on the wrong part. Chapter 26 makes this a rule.</p>
+<h2 id="exercises">Exercises</h2>
+<ol>
+<li>Show that <span class="math">$\lambda_{min}(A)$</span> is unchanged when all points move rigidly. What does it mean for the gauge?</li>
+<li>Odometry drifts 0.5 % of distance; registration is good to 4 cm. After how many metres is a loop worth it?</li>
+<li>In <code>ch10_slam2d.py</code>, remove the degeneracy test and look for a loop that slides along a corridor.</li>
+</ol>
+<h2 id="mirror">Mirror</h2>
+<div class="table"><table>
+
+<tbody>
+<tr>
+<td>project code</td>
+<td>camera: <code>vslam/cpp/include/vs/place.hpp</code>, <code>graph.hpp</code> (chapter 31, step 7). Lidar: <code>CombinedDetector</code>, <code>ICPVerifier</code>, <code>chain_ok</code>, <code>consistent</code> in <code>l3d/backend.hpp</code></td>
+</tr>
+<tr>
+<td>experiments</td>
+<td><code>docs/cases/backend3d.md</code>; <code>lio/tools/l3d_backend_audit.py</code>; <code>lio/tools/l3d_backend_eval.py</code></td>
+</tr>
+<tr>
+<td>state</td>
+<td>case closed for Newer College; reopen it for longer runs, where drift exceeds registration error</td>
+</tr>
+</tbody>
+</table></div>
+<nav class="turn" aria-label="Previous and next"><a class="prev" href="13-lidar-inertial.html"><small>Previous</small>13. Lidar-inertial odometry</a><a class="next" href="15-camera-geometry.html"><small>Next</small>15. Camera geometry</a></nav>
+<footer><a href="https://github.com/waxz/slam-dev/blob/main/docs/cookbook/14-loops-and-global-maps.md">This page on GitHub</a> · text and code: MIT</footer>
+</main></body></html>

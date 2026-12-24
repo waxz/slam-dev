@@ -1,0 +1,214 @@
+<!doctype html>
+<html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+<title>10. A complete 2-D SLAM on a real robot · The SLAM cookbook</title>
+<!-- made by code/build_html.py from 10-2d-slam.md: edit that -->
+<link rel="stylesheet" href="book.css">
+<link rel="stylesheet" href="https://cdn.jsdelivr.net/npm/katex@0.16.11/dist/katex.min.css">
+<script defer src="https://cdn.jsdelivr.net/npm/katex@0.16.11/dist/katex.min.js"></script>
+<script defer src="book.js"></script>
+</head><body>
+<details class="menu"><summary>The SLAM cookbook</summary></details>
+<nav class="book" aria-label="Chapters"><p><a href="../index.html">slam-dev</a></p>
+<a href="index.html">Contents</a>
+<b>I · Foundations</b>
+<a href="01-what-is-slam.html"><i>1</i>What SLAM is</a>
+<a href="02-frames-and-poses.html"><i>2</i>Frames and poses</a>
+<a href="03-probability-and-filters.html"><i>3</i>Uncertainty and filters</a>
+<a href="04-least-squares.html"><i>4</i>Least squares</a>
+<a href="05-lie-groups.html"><i>5</i>SO(3) and SE(3)</a>
+<a href="06-ekf-slam.html"><i>6</i>EKF-SLAM and consistency</a>
+<b>II · A working system</b>
+<a href="07-scan-matching.html"><i>7</i>Scan matching</a>
+<a href="08-sensors.html"><i>8</i>Sensors and clocks</a>
+<a href="09-pose-graphs.html"><i>9</i>Pose graphs and factor graphs</a>
+<a href="10-2d-slam.html" class=here><i>10</i>A complete 2-D SLAM</a>
+<b>III · Lidar in 3-D</b>
+<a href="11-lidar-odometry.html"><i>11</i>Lidar odometry</a>
+<a href="12-imu.html"><i>12</i>IMU: error states, preintegration</a>
+<a href="13-lidar-inertial.html"><i>13</i>Lidar-inertial odometry</a>
+<a href="14-loops-and-global-maps.html"><i>14</i>Loop closure, global mapping</a>
+<b>IV · Cameras</b>
+<a href="15-camera-geometry.html"><i>15</i>Camera geometry</a>
+<a href="16-visual-odometry-and-ba.html"><i>16</i>Visual odometry, bundle adjustment</a>
+<a href="17-direct-methods.html"><i>17</i>Direct methods</a>
+<a href="18-feature-slam.html"><i>18</i>Feature-based SLAM</a>
+<a href="19-visual-inertial.html"><i>19</i>Visual-inertial odometry</a>
+<a href="20-learned-slam.html"><i>20</i>Learned SLAM</a>
+<a href="21-neural-and-gaussian-maps.html"><i>21</i>Neural and Gaussian maps</a>
+<b>V · Research</b>
+<a href="22-robust-and-certifiable.html"><i>22</i>Robust and certifiable estimation</a>
+<a href="23-observability-and-degeneracy.html"><i>23</i>Observability and degeneracy</a>
+<a href="24-evaluation.html"><i>24</i>Evaluation</a>
+<a href="25-case-studies.html"><i>25</i>Case studies</a>
+<a href="26-research.html"><i>26</i>Doing research</a>
+<a href="27-diagnosing-a-gap.html"><i>27</i>Diagnosing a gap to the baseline</a>
+<a href="28-anatomy-of-the-frameworks.html"><i>28</i>Anatomy of the frameworks</a>
+<a href="29-benchmarks-and-datasets.html"><i>29</i>Benchmarks, datasets, challenges</a>
+<a href="30-troubleshooting.html"><i>30</i>Troubleshooting: the complete guide</a>
+<a href="31-visual-slam-in-practice.html"><i>31</i>Visual SLAM in practice</a>
+<a href="32-camera-calibration.html"><i>32</i>Camera calibration</a>
+<b>More</b>
+<a href="MIRROR.html">Keeping book and project in step</a>
+<a href="READING.html">Reading list, and how it was read</a>
+</nav>
+<main>
+<h1 id="10-a-complete-2-d-slam-on-a-real-robot">10. A complete 2-D SLAM on a real robot</h1>
+<details class="toc"><summary>On this page</summary><ul><li><a href="#walk-through-the-program">Walk through the program</a></li><li><a href="#what-the-big-systems-add">What the big systems add</a></li><li><a href="#when-it-fails-a-checklist-by-symptom">When it fails: a checklist by symptom</a></li><li><a href="#exercises">Exercises</a></li><li><a href="#mirror">Mirror</a></li></ul></details>
+<p><em>Level: intermediate. Needs: chapters 2, 4, 7, 9. Code: <a href="https://github.com/waxz/slam-dev/blob/main/docs/cookbook/code/ch10_slam2d.py"><code>code/ch10_slam2d.py</code></a>, about 200 lines.</em></p>
+<pre><code class="language-bash">python code/ch10_slam2d.py /mnt/disk-1/datasets/freiburg/intel --fig figures/ch10_intel.png
+</code></pre>
+<p>The data: the Intel Research Lab in Seattle, a robot with wheels and a 180-beam laser, 13 631 scans in 45 minutes.</p>
+<div class="table"><table>
+<thead>
+<tr>
+<th></th>
+<th>position</th>
+<th>heading</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td>wheel odometry</td>
+<td>737 cm</td>
+<td>39.2°</td>
+</tr>
+<tr>
+<td>scan matching</td>
+<td>19.7 cm</td>
+<td>1.04°</td>
+</tr>
+<tr>
+<td>with loop closure</td>
+<td><strong>1.8 cm</strong></td>
+<td>0.61°</td>
+</tr>
+</tbody>
+</table></div>
+<p>(Mean error over 2 984 verified relative poses, Kümmerle et al. 2009.) It takes 27 s, 100 times faster than real time, in Python. For comparison on the same relations: slam-dev's C++ system 1.5 cm, Cartographer 2.3 cm in its paper.</p>
+<h2 id="walk-through-the-program">Walk through the program</h2>
+<p><strong>1. From ranges to points and normals</strong> (<code>scan_points</code>). End points <span class="math">$r(\cos\alpha,\sin\alpha)$</span>. A normal from the two neighbours, only if both are near: a gap means two different objects. Normals point <em>towards the sensor</em>. This small thing matters: a thin wall seen from both rooms has two sides, 10 cm apart, and a match that confuses them shifts the map by the wall's thickness.</p>
+<p><strong>2. Keyframes.</strong> Work only every 0.3 m or 0.2 rad: 2 460 of 13 631 scans. Consecutive scans are redundant.</p>
+<p><strong>3. Match against a local map</strong> (<code>match</code>). The last 30 keyframes make the map, not just the previous scan: errors would otherwise add at every step. Gauss–Newton on point-to-line distances with</p>
+<ul>
+<li>the wheels as the first guess <em>and</em> as a weak prior (0.3 m, 0.2 rad), which holds the direction a corridor leaves open;</li>
+<li>shrinking gates 0.5, 0.3, 0.15 m;</li>
+<li>a Cauchy weight for people and moved chairs;</li>
+<li>normals that must agree within about 45°.</li>
+</ul>
+<p>If fewer than 40 % of the points fit, use the wheels and make the edge weak. <em>Never pretend a failed match succeeded.</em></p>
+<p><strong>4. Loop closure.</strong> Every third keyframe, look for an old keyframe within 4 m and at least 15 m of travel ago. Build a local map around it and match with wide gates. Accept only if</p>
+<ul>
+<li>60 % of the points fit, and</li>
+<li>the match is <strong>not degenerate</strong>: the smaller eigenvalue of the translation information is at least 5 % of the larger one. In a corridor two scans fit equally well anywhere along it.</li>
+</ul>
+<p><strong>5. Pose graph</strong> (<code>pose_graph</code>). Chain edges with <span class="math">$\sigma$</span> = 2 cm, 0.3°; loops with 5 cm, 0.6° and a Cauchy kernel. 343 loops. Optimise when a loop arrives and 20 keyframes have passed.</p>
+<p><strong>6. The map</strong> (<code>grid</code>). Each cell holds the <strong>log-odds</strong> of being occupied, <span class="math">$l=\log\frac p{1-p}$</span>. A beam lowers <span class="math">$l$</span> in the cells it passes (−0.4) and raises it where it ends (+0.85): Bayes' rule becomes addition. Clamp <span class="math">$l$</span> so that the map can change its mind.</p>
+<h2 id="what-the-big-systems-add">What the big systems add</h2>
+<div class="table"><table>
+<thead>
+<tr>
+<th></th>
+<th>this program</th>
+<th>GMapping</th>
+<th>Cartographer</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td>estimator</td>
+<td>pose graph</td>
+<td>particle filter over paths, one grid map each</td>
+<td>submaps + sparse pose adjustment</td>
+</tr>
+<tr>
+<td>matching</td>
+<td>point to line on points</td>
+<td>score on grid</td>
+<td>Ceres on a smoothed probability grid; optional correlative search</td>
+</tr>
+<tr>
+<td>loop search</td>
+<td>nearest old keyframe</td>
+<td>implicit: particles that fit the old map survive</td>
+<td>branch and bound over ±7 m, ±30° in every submap within 15 m</td>
+</tr>
+<tr>
+<td>loop filter</td>
+<td>fit and degeneracy</td>
+<td>–</td>
+<td>score ≥ 0.55 and Huber</td>
+</tr>
+<tr>
+<td>real time</td>
+<td>yes</td>
+<td>yes</td>
+<td>yes, optimisation in a second thread</td>
+</tr>
+</tbody>
+</table></div>
+<p><strong>Cartographer in three formulas.</strong> Local matching: <span class="math">$\min_\xi\sum_k(1-M_{smooth}(T_\xi h_k))^2$</span>. Loop search: <span class="math">$\max_\xi\sum_kM_{nearest}(T_\xi h_k)$</span> by branch and bound (chapter 7). Global: a pose graph of scans <em>and</em> submaps. Eq. 5 of the paper is printed with reversed signs; the code uses &quot;end minus start&quot;.</p>
+<p><strong>A tuning story.</strong> Its scan matcher also has prior terms that pull towards the prediction, and the occupied-space term is divided by <span class="math">$\sqrt K$</span>, so <em>more points do not outvote the prior</em>. With wheels as the prediction, the default weights applied about 1 % of the needed heading correction on these logs. Raising one weight from 1 to 20 fixed it. If a well-known system fails, look for a prior that is too strong before you look for a bug.</p>
+<h2 id="when-it-fails-a-checklist-by-symptom">When it fails: a checklist by symptom</h2>
+<div class="table"><table>
+<thead>
+<tr>
+<th>you see</th>
+<th>likely cause</th>
+<th>look at</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td>double walls, slightly turned</td>
+<td>heading drift between two visits, loop missing</td>
+<td>loop candidates near the place, the reason they were rejected</td>
+</tr>
+<tr>
+<td>double walls, 10–20 cm apart, parallel</td>
+<td>both sides of a wall matched</td>
+<td>normals' orientation</td>
+</tr>
+<tr>
+<td>map shorter than the building</td>
+<td>corridor: the matcher slides back to &quot;no motion&quot;</td>
+<td>degeneracy ratio, prior weight</td>
+</tr>
+<tr>
+<td>map folds suddenly</td>
+<td>one false loop</td>
+<td>the loop with the largest residual</td>
+</tr>
+<tr>
+<td>blur everywhere</td>
+<td>wrong time stamps or extrinsics</td>
+<td>chapter 8's audit</td>
+</tr>
+</tbody>
+</table></div>
+<h2 id="exercises">Exercises</h2>
+<ol>
+<li>Turn off loop closure (<code>loops=False</code>), then only the degeneracy test. Which one hurts more on this log?</li>
+<li>Replace the local map by the previous keyframe only (<code>window=1</code>). Predict the error first.</li>
+<li>Run the other logs (aces, fr079, mit-killian). Which parameter breaks first, and why?</li>
+</ol>
+<h2 id="mirror">Mirror</h2>
+<div class="table"><table>
+
+<tbody>
+<tr>
+<td>project code</td>
+<td><code>cpp_frontend/</code> (the same steps in C++, with submaps and a GPU loop search)</td>
+</tr>
+<tr>
+<td>experiments</td>
+<td><code>docs/benchmark.md</code>: 1.5–4.3 cm on five logs; Cartographer runs in <code>waxz/cartographer-dev</code></td>
+</tr>
+<tr>
+<td>feedback into this chapter</td>
+<td>the two-sided wall, the degeneracy test and the prior-weight story all come from failures of ours</td>
+</tr>
+</tbody>
+</table></div>
+<nav class="turn" aria-label="Previous and next"><a class="prev" href="09-pose-graphs.html"><small>Previous</small>9. Pose graphs and factor graphs</a><a class="next" href="11-lidar-odometry.html"><small>Next</small>11. 3-D lidar odometry</a></nav>
+<footer><a href="https://github.com/waxz/slam-dev/blob/main/docs/cookbook/10-2d-slam.md">This page on GitHub</a> · text and code: MIT</footer>
+</main></body></html>

@@ -1,0 +1,139 @@
+<!doctype html>
+<html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+<title>3. Uncertainty and filters · The SLAM cookbook</title>
+<!-- made by code/build_html.py from 03-probability-and-filters.md: edit that -->
+<link rel="stylesheet" href="book.css">
+<link rel="stylesheet" href="https://cdn.jsdelivr.net/npm/katex@0.16.11/dist/katex.min.css">
+<script defer src="https://cdn.jsdelivr.net/npm/katex@0.16.11/dist/katex.min.js"></script>
+<script defer src="book.js"></script>
+</head><body>
+<details class="menu"><summary>The SLAM cookbook</summary></details>
+<nav class="book" aria-label="Chapters"><p><a href="../index.html">slam-dev</a></p>
+<a href="index.html">Contents</a>
+<b>I · Foundations</b>
+<a href="01-what-is-slam.html"><i>1</i>What SLAM is</a>
+<a href="02-frames-and-poses.html"><i>2</i>Frames and poses</a>
+<a href="03-probability-and-filters.html" class=here><i>3</i>Uncertainty and filters</a>
+<a href="04-least-squares.html"><i>4</i>Least squares</a>
+<a href="05-lie-groups.html"><i>5</i>SO(3) and SE(3)</a>
+<a href="06-ekf-slam.html"><i>6</i>EKF-SLAM and consistency</a>
+<b>II · A working system</b>
+<a href="07-scan-matching.html"><i>7</i>Scan matching</a>
+<a href="08-sensors.html"><i>8</i>Sensors and clocks</a>
+<a href="09-pose-graphs.html"><i>9</i>Pose graphs and factor graphs</a>
+<a href="10-2d-slam.html"><i>10</i>A complete 2-D SLAM</a>
+<b>III · Lidar in 3-D</b>
+<a href="11-lidar-odometry.html"><i>11</i>Lidar odometry</a>
+<a href="12-imu.html"><i>12</i>IMU: error states, preintegration</a>
+<a href="13-lidar-inertial.html"><i>13</i>Lidar-inertial odometry</a>
+<a href="14-loops-and-global-maps.html"><i>14</i>Loop closure, global mapping</a>
+<b>IV · Cameras</b>
+<a href="15-camera-geometry.html"><i>15</i>Camera geometry</a>
+<a href="16-visual-odometry-and-ba.html"><i>16</i>Visual odometry, bundle adjustment</a>
+<a href="17-direct-methods.html"><i>17</i>Direct methods</a>
+<a href="18-feature-slam.html"><i>18</i>Feature-based SLAM</a>
+<a href="19-visual-inertial.html"><i>19</i>Visual-inertial odometry</a>
+<a href="20-learned-slam.html"><i>20</i>Learned SLAM</a>
+<a href="21-neural-and-gaussian-maps.html"><i>21</i>Neural and Gaussian maps</a>
+<b>V · Research</b>
+<a href="22-robust-and-certifiable.html"><i>22</i>Robust and certifiable estimation</a>
+<a href="23-observability-and-degeneracy.html"><i>23</i>Observability and degeneracy</a>
+<a href="24-evaluation.html"><i>24</i>Evaluation</a>
+<a href="25-case-studies.html"><i>25</i>Case studies</a>
+<a href="26-research.html"><i>26</i>Doing research</a>
+<a href="27-diagnosing-a-gap.html"><i>27</i>Diagnosing a gap to the baseline</a>
+<a href="28-anatomy-of-the-frameworks.html"><i>28</i>Anatomy of the frameworks</a>
+<a href="29-benchmarks-and-datasets.html"><i>29</i>Benchmarks, datasets, challenges</a>
+<a href="30-troubleshooting.html"><i>30</i>Troubleshooting: the complete guide</a>
+<a href="31-visual-slam-in-practice.html"><i>31</i>Visual SLAM in practice</a>
+<a href="32-camera-calibration.html"><i>32</i>Camera calibration</a>
+<b>More</b>
+<a href="MIRROR.html">Keeping book and project in step</a>
+<a href="READING.html">Reading list, and how it was read</a>
+</nav>
+<main>
+<h1 id="3-uncertainty-and-filters">3. Uncertainty and filters</h1>
+<details class="toc"><summary>On this page</summary><ul><li><a href="#belief">Belief</a></li><li><a href="#gaussians">Gaussians</a></li><li><a href="#the-kalman-filter">The Kalman filter</a></li><li><a href="#is-the-filter-honest-nees-and-nis">Is the filter honest? NEES and NIS</a></li><li><a href="#nonlinear-models-the-extended-kalman-filter">Nonlinear models: the extended Kalman filter</a></li><li><a href="#particle-filters">Particle filters</a></li><li><a href="#exercises">Exercises</a></li><li><a href="#mirror">Mirror</a></li></ul></details>
+<p><em>Level: beginner to intermediate. Needs: chapter 2, basic probability. Code: <a href="https://github.com/waxz/slam-dev/blob/main/docs/cookbook/code/ch03_filters.py"><code>code/ch03_filters.py</code></a>.</em></p>
+<h2 id="belief">Belief</h2>
+<p>A robot does not know where it is; it holds a <strong>belief</strong>: a probability for each possible place. Two things change it:</p>
+<ul>
+<li><strong>Moving</strong> spreads the belief out (motion is uncertain).</li>
+<li><strong>Seeing</strong> sharpens it (places that do not explain the measurement lose probability).</li>
+</ul>
+<p>Try it with ten cells in a ring and doors at cells 0, 1 and 4. The robot starts lost and sees a door, moves 1, sees a door, moves 3, sees a door. Only
+one start explains all three. The program gives <strong>0.87</strong> for cell 4.</p>
+<p>That is the whole <strong>Bayes filter</strong>. With state <span class="math">$x$</span>, control <span class="math">$u$</span> and measurement <span class="math">$z$</span>:</p>
+<p><span class="math">$$\text{predict:}\quad \overline{bel}(x_t)=\int p(x_t\mid x_{t-1},u_t)\,bel(x_{t-1})\,dx_{t-1}\qquad\text{correct:}\quad bel(x_t)=\eta\;p(z_t\mid x_t)\,\overline{bel}(x_t)$$</span></p>
+<p><span class="math">$\eta$</span> makes it sum to one. Everything assumes the <strong>Markov property</strong>: given <span class="math">$x_t$</span>, the past adds nothing. Real sensors break this (chapter 24).</p>
+<p>The filters of robotics differ only in how they store <span class="math">$bel$</span>: a histogram (as above), a Gaussian, or samples.</p>
+<h2 id="gaussians">Gaussians</h2>
+<p><span class="math">$$\mathcal N(x;\mu,\Sigma)=\frac{1}{\sqrt{(2\pi)^n|\Sigma|}}\exp\!\big(-\tfrac12(x-\mu)^\top\Sigma^{-1}(x-\mu)\big)$$</span></p>
+<ul>
+<li><span class="math">$\Sigma$</span> (covariance) says how far off you may be, in which direction. <span class="math">$\Lambda=\Sigma^{-1}$</span> (<strong>information</strong>) says how much you know. Information adds up.</li>
+<li>Linear map: <span class="math">$y=Ax+b \Rightarrow \mu_y=A\mu+b,\ \Sigma_y=A\Sigma A^\top$</span>. This one line gives most of filtering.</li>
+<li>The exponent <span class="math">$d^2=(x-\mu)^\top\Sigma^{-1}(x-\mu)$</span> is the squared <strong>Mahalanobis distance</strong>: distance in units of uncertainty. For a true Gaussian it follows
+<span class="math">$\chi^2_n$</span>: with 2 dimensions, 95 % of samples have <span class="math">$d^2&lt;5.99$</span>; with 3, <span class="math">$&lt;7.81$</span>; with 1, <span class="math">$&lt;3.84$</span>. You will meet these numbers as thresholds everywhere.</li>
+</ul>
+<p><strong>Fusing two measurements of one number</strong>, <span class="math">$z_1\pm\sigma_1$</span> and <span class="math">$z_2\pm\sigma_2$</span>. Multiply the Gaussians:</p>
+<p><span class="math">$$\frac1{\sigma^2}=\frac1{\sigma_1^2}+\frac1{\sigma_2^2},\qquad \mu=\sigma^2\Big(\frac{z_1}{\sigma_1^2}+\frac{z_2}{\sigma_2^2}\Big)=z_1+\underbrace{\frac{\sigma_1^2}{\sigma_1^2+\sigma_2^2}}_{K}(z_2-z_1).$$</span></p>
+<p>The gain <span class="math">$K$</span> moves the estimate towards the new value, more when the old one was uncertain. This <em>is</em> the Kalman filter.</p>
+<h2 id="the-kalman-filter">The Kalman filter</h2>
+<p>Model: <span class="math">$x_t=Fx_{t-1}+Bu_t+w,\ w\sim\mathcal N(0,Q)$</span> and <span class="math">$z_t=Hx_t+v,\ v\sim\mathcal N(0,R)$</span>.</p>
+<p><span class="math">$$\begin{aligned}
+\text{predict: }&amp;\hat x^-=F\hat x+Bu, &amp; P^-&amp;=FPF^\top+Q\\
+\text{correct: }&amp;S=HP^-H^\top+R,\quad K=P^-H^\top S^{-1}, &amp; \hat x&amp;=\hat x^-+K(z-H\hat x^-),\quad P=(I-KH)P^-
+\end{aligned}$$</span></p>
+<p><span class="math">$z-H\hat x^-$</span> is the <strong>innovation</strong>: how much the measurement surprises you. <span class="math">$S$</span> is how much surprise is normal.</p>
+<p><em>Where it comes from.</em> The posterior is the product of the prediction and the likelihood, so minimise
+<span class="math">$\|x-\hat x^-\|^2_{P^-}+\|z-Hx\|^2_R$</span> with <span class="math">$\|e\|^2_\Sigma=e^\top\Sigma^{-1}e$</span>. Setting the derivative to zero gives <span class="math">$P^{-1}=(P^-)^{-1}+H^\top R^{-1}H$</span> and
+<span class="math">$\hat x=\hat x^-+PH^\top R^{-1}(z-H\hat x^-)$</span>. The matrix inversion lemma turns <span class="math">$PH^\top R^{-1}$</span> into <span class="math">$P^-H^\top S^{-1}$</span>. Two forms of the same gain: one inverts a
+matrix of the measurement's size, the other one of the state's size. FAST-LIO became fast by using the second (chapter 13).</p>
+<p>In the demo a constant-velocity filter turns 30 cm position noise into <strong>12.6 cm</strong>, and also estimates the velocity, which nobody measured.</p>
+<h2 id="is-the-filter-honest-nees-and-nis">Is the filter honest? NEES and NIS</h2>
+<p>A filter reports its own uncertainty. Check it:</p>
+<ul>
+<li><strong>NEES</strong> <span class="math">$=(x-\hat x)^\top P^{-1}(x-\hat x)$</span>, needs the truth. Its average must be the state's dimension <span class="math">$n$</span>.</li>
+<li><strong>NIS</strong> <span class="math">$=\nu^\top S^{-1}\nu$</span> with the innovation <span class="math">$\nu$</span>, needs no truth. Its average must be the measurement's dimension.</li>
+</ul>
+<p>Too large: the filter is <strong>overconfident</strong>, the dangerous direction. The demo's average over 50 runs is 1.89 for <span class="math">$n=2$</span>. Good.</p>
+<h2 id="nonlinear-models-the-extended-kalman-filter">Nonlinear models: the extended Kalman filter</h2>
+<p>Motion with a heading is nonlinear. The EKF linearises: propagate the mean through <span class="math">$f$</span> and <span class="math">$h$</span>, the covariance through their Jacobians
+<span class="math">$F=\partial f/\partial x$</span> and <span class="math">$H=\partial h/\partial x$</span> at the current estimate. If the estimate is bad, the Jacobians are bad. Remedies: iterate the correction
+(iterated EKF, the core of FAST-LIO), use samples (unscented filter), keep only the <em>error</em> in the filter (chapter 12), or keep the whole
+path and solve again (chapter 4).</p>
+<h2 id="particle-filters">Particle filters</h2>
+<p>Store the belief as <span class="math">$N$</span> samples. Predict: move each with random noise. Correct: weight each by <span class="math">$p(z\mid x)$</span>. Resample when the effective number
+<span class="math">$1/\sum w_i^2$</span> falls below about half. It can hold several hypotheses at once, so it can start lost: in the demo 2000 particles find the robot from three
+range measurements, 12 cm off at once and 7 cm after 40 steps.</p>
+<p>The cost: samples needed grow exponentially with the dimension. 2-D pose: fine. 6-D pose: hard. Pose plus map: only with a trick, <strong>Rao–Blackwellisation</strong>: given the path,
+the landmarks are independent, so each particle samples a path and carries its own map (FastSLAM, GMapping).</p>
+<p>Two practical traps: with a very precise sensor nearly all particles get zero weight (inflate the sensor noise, as the demo does: 0.2 m instead of the
+true 0.1 m), and resampling too often kills diversity.</p>
+<h2 id="exercises">Exercises</h2>
+<ol>
+<li>Two thermometers: 20.0 ± 1.0 and 22.0 ± 0.5. Fuse them. (21.6 ± 0.45)</li>
+<li>In <code>kalman()</code>, tell the filter a measurement noise of 0.1 m instead of 0.3 m. What happens to the rmse, and to the NEES? Which one warns you?</li>
+<li>Prove <span class="math">$(I-KH)P^-(I-KH)^\top+KRK^\top=(I-KH)P^-$</span> for the optimal <span class="math">$K$</span>. Why do implementations prefer the left side (Joseph form)?</li>
+</ol>
+<h2 id="mirror">Mirror</h2>
+<div class="table"><table>
+
+<tbody>
+<tr>
+<td>project code</td>
+<td>gyro bias learning in <code>frontend.hpp</code> (a fixed-gain observer); the 2-D odometry module</td>
+</tr>
+<tr>
+<td>experiment</td>
+<td><code>code/ch03_filters.py</code></td>
+</tr>
+<tr>
+<td>open</td>
+<td>our 3-D front end has no covariance: it cannot say how sure it is. LioDiag's sigmas come from one match only</td>
+</tr>
+</tbody>
+</table></div>
+<nav class="turn" aria-label="Previous and next"><a class="prev" href="02-frames-and-poses.html"><small>Previous</small>2. Frames and poses</a><a class="next" href="04-least-squares.html"><small>Next</small>4. Least squares: the engine of modern SLAM</a></nav>
+<footer><a href="https://github.com/waxz/slam-dev/blob/main/docs/cookbook/03-probability-and-filters.md">This page on GitHub</a> · text and code: MIT</footer>
+</main></body></html>

@@ -1,0 +1,150 @@
+<!doctype html>
+<html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+<title>22. Robust and certifiable estimation · The SLAM cookbook</title>
+<!-- made by code/build_html.py from 22-robust-and-certifiable.md: edit that -->
+<link rel="stylesheet" href="book.css">
+<link rel="stylesheet" href="https://cdn.jsdelivr.net/npm/katex@0.16.11/dist/katex.min.css">
+<script defer src="https://cdn.jsdelivr.net/npm/katex@0.16.11/dist/katex.min.js"></script>
+<script defer src="book.js"></script>
+</head><body>
+<details class="menu"><summary>The SLAM cookbook</summary></details>
+<nav class="book" aria-label="Chapters"><p><a href="../index.html">slam-dev</a></p>
+<a href="index.html">Contents</a>
+<b>I · Foundations</b>
+<a href="01-what-is-slam.html"><i>1</i>What SLAM is</a>
+<a href="02-frames-and-poses.html"><i>2</i>Frames and poses</a>
+<a href="03-probability-and-filters.html"><i>3</i>Uncertainty and filters</a>
+<a href="04-least-squares.html"><i>4</i>Least squares</a>
+<a href="05-lie-groups.html"><i>5</i>SO(3) and SE(3)</a>
+<a href="06-ekf-slam.html"><i>6</i>EKF-SLAM and consistency</a>
+<b>II · A working system</b>
+<a href="07-scan-matching.html"><i>7</i>Scan matching</a>
+<a href="08-sensors.html"><i>8</i>Sensors and clocks</a>
+<a href="09-pose-graphs.html"><i>9</i>Pose graphs and factor graphs</a>
+<a href="10-2d-slam.html"><i>10</i>A complete 2-D SLAM</a>
+<b>III · Lidar in 3-D</b>
+<a href="11-lidar-odometry.html"><i>11</i>Lidar odometry</a>
+<a href="12-imu.html"><i>12</i>IMU: error states, preintegration</a>
+<a href="13-lidar-inertial.html"><i>13</i>Lidar-inertial odometry</a>
+<a href="14-loops-and-global-maps.html"><i>14</i>Loop closure, global mapping</a>
+<b>IV · Cameras</b>
+<a href="15-camera-geometry.html"><i>15</i>Camera geometry</a>
+<a href="16-visual-odometry-and-ba.html"><i>16</i>Visual odometry, bundle adjustment</a>
+<a href="17-direct-methods.html"><i>17</i>Direct methods</a>
+<a href="18-feature-slam.html"><i>18</i>Feature-based SLAM</a>
+<a href="19-visual-inertial.html"><i>19</i>Visual-inertial odometry</a>
+<a href="20-learned-slam.html"><i>20</i>Learned SLAM</a>
+<a href="21-neural-and-gaussian-maps.html"><i>21</i>Neural and Gaussian maps</a>
+<b>V · Research</b>
+<a href="22-robust-and-certifiable.html" class=here><i>22</i>Robust and certifiable estimation</a>
+<a href="23-observability-and-degeneracy.html"><i>23</i>Observability and degeneracy</a>
+<a href="24-evaluation.html"><i>24</i>Evaluation</a>
+<a href="25-case-studies.html"><i>25</i>Case studies</a>
+<a href="26-research.html"><i>26</i>Doing research</a>
+<a href="27-diagnosing-a-gap.html"><i>27</i>Diagnosing a gap to the baseline</a>
+<a href="28-anatomy-of-the-frameworks.html"><i>28</i>Anatomy of the frameworks</a>
+<a href="29-benchmarks-and-datasets.html"><i>29</i>Benchmarks, datasets, challenges</a>
+<a href="30-troubleshooting.html"><i>30</i>Troubleshooting: the complete guide</a>
+<a href="31-visual-slam-in-practice.html"><i>31</i>Visual SLAM in practice</a>
+<a href="32-camera-calibration.html"><i>32</i>Camera calibration</a>
+<b>More</b>
+<a href="MIRROR.html">Keeping book and project in step</a>
+<a href="READING.html">Reading list, and how it was read</a>
+</nav>
+<main>
+<h1 id="22-robust-and-certifiable-estimation">22. Robust and certifiable estimation</h1>
+<details class="toc"><summary>On this page</summary><ul><li><a href="#the-problem">The problem</a></li><li><a href="#graduated-non-convexity">Graduated non-convexity</a></li><li><a href="#consistency-instead-of-residuals">Consistency instead of residuals</a></li><li><a href="#certifiable-estimation">Certifiable estimation</a></li><li><a href="#a-recipe-that-works">A recipe that works</a></li><li><a href="#exercises">Exercises</a></li><li><a href="#mirror">Mirror</a></li></ul></details>
+<p><em>Level: PhD. Needs: chapters 4, 7, 9. Code: <a href="https://github.com/waxz/slam-dev/blob/main/docs/cookbook/code/ch22_robust.py"><code>code/ch22_robust.py</code></a>.</em></p>
+<p>Sources: Yang et al., GNC (1909.08605); Yang et al., TEASER (2001.07715); Rosen et al., SE-Sync (1612.07386).</p>
+<h2 id="the-problem">The problem</h2>
+<p>One false loop closure ruined the graph in chapter 9. Robust kernels help only from a good start. Can we have both: strong rejection and no need for a good start?</p>
+<h2 id="graduated-non-convexity">Graduated non-convexity</h2>
+<p>Truncated least squares is what we want: <span class="math">$\min_x\sum\min(r_i^2,\bar c^2)$</span>. An outlier costs a constant and pulls at nothing. It is full of local minima. GNC solves a chain of easier problems, from nearly convex (<span class="math">$\mu$</span> small) to the true one (<span class="math">$\mu\to\infty$</span>). Each step is weighted least squares with (Eq. 14)</p>
+<p><span class="math">$$w_i=\begin{cases}1&amp;r_i^2\le\frac{\mu}{\mu+1}\bar c^2\\[2pt]\frac{\bar c}{|r_i|}\sqrt{\mu(\mu+1)}-\mu&amp;\text{between}\\[2pt]0&amp;r_i^2\ge\frac{\mu+1}{\mu}\bar c^2\end{cases},\qquad \mu_0=\frac{\bar c^2}{2r_{max}^2-\bar c^2},\quad\mu\leftarrow1.4\,\mu .$$</span></p>
+<p>Demo: register 200 points with wrong correspondences, no initial guess, 50 trials. Median rotation error, and share under 2°:</p>
+<div class="table"><table>
+<thead>
+<tr>
+<th>wrong</th>
+<th>least squares</th>
+<th>Huber</th>
+<th>GNC</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td>30 %</td>
+<td>11°</td>
+<td>0.14°, 100 %</td>
+<td><strong>0.08°, 100 %</strong></td>
+</tr>
+<tr>
+<td>50 %</td>
+<td>22°</td>
+<td>0.25°, 100 %</td>
+<td><strong>0.11°, 100 %</strong></td>
+</tr>
+<tr>
+<td>70 %</td>
+<td>41°</td>
+<td>1.95°, 50 %</td>
+<td><strong>0.16°, 100 %</strong></td>
+</tr>
+<tr>
+<td>80 %</td>
+<td>70°</td>
+<td>21°, 12 %</td>
+<td><strong>0.19°, 100 %</strong></td>
+</tr>
+<tr>
+<td>90 %</td>
+<td>103°</td>
+<td>87°, 0 %</td>
+<td>0.32°, 70 %</td>
+</tr>
+</tbody>
+</table></div>
+<p>Forty lines of code. Its limits: no guarantee, and <em>random</em> outliers are the easy kind. Two identical corridors produce outliers that agree with each other.</p>
+<p><em>A bug worth sharing:</em> our first version stopped when <span class="math">$\sum w_i&lt;3$</span>. At the start all weights are tiny (about <span class="math">$10^{-4}$</span>), so it stopped at once and returned least squares. The table looked plausible for Huber and wrong for GNC. Always include a case where you know the method must work.</p>
+<p><em>Paper against code:</em> GTSAM's GNC computes <span class="math">$\mu_0$</span> from your <em>initial guess</em> and restarts every inner solve there; the paper uses the first solution and warm starts. &quot;No initial guess needed&quot; holds only if the inner solver is global (as in the demo, where Umeyama is).</p>
+<h2 id="consistency-instead-of-residuals">Consistency instead of residuals</h2>
+<p>Distances between points survive any rigid motion. If matches <span class="math">$i$</span> and <span class="math">$j$</span> are both right, <span class="math">$\|b_i-b_j\|\approx\|a_i-a_j\|$</span>. Draw an edge between compatible matches: the right ones form a <strong>clique</strong>. TEASER finds the largest one, then solves scale, rotation and translation in turn; up to 99 % outliers. KISS-Matcher replaces the clique by a cheaper k-core. For loop closures the same idea is called <strong>PCM</strong>: loops that agree with each other around a cycle.</p>
+<h2 id="certifiable-estimation">Certifiable estimation</h2>
+<p>A local solver never says &quot;I am in the wrong valley&quot;. For some problems one can <em>prove</em> global optimality after the fact.</p>
+<p><strong>SE-Sync.</strong> Pose-graph optimisation with isotropic noise, translations eliminated:</p>
+<p><span class="math">$$p^*=\min_{R\in SO(d)^n}\mathrm{tr}(\tilde Q\,R^\top R).$$</span></p>
+<p>The variable enters only through <span class="math">$Z=R^\top R\succeq0$</span> with identity diagonal blocks. Drop the rank condition: a semidefinite program, convex, whose optimum bounds <span class="math">$p^*$</span> from below. For moderate noise the relaxation is <strong>tight</strong>. To certify a candidate <span class="math">$R^*$</span>, compute the multipliers <span class="math">$\Lambda^*$</span> (block-diagonal part of <span class="math">$\tilde QR^{*\top}R^*$</span>) and test</p>
+<p><span class="math">$$\tilde Q-\Lambda^*\succeq0 .$$</span></p>
+<p>If true, no better map exists. One sparse eigenvalue computation.</p>
+<p>Honest reading: on all six of the paper's benchmarks, Gauss–Newton with a good start (<strong>chordal initialisation</strong>: solve for the rotations as free matrices, then project) found the same optimum. The gain is the <em>proof</em>. And the certificate concerns the <em>cost</em>: with a false loop closure the global optimum is a wrong map, certified. TEASER++'s <code>solve</code> never calls its certifier; <code>valid</code> only means that the clique had more than one element.</p>
+<h2 id="a-recipe-that-works">A recipe that works</h2>
+<ol>
+<li>Detector tuned for recall. 2. Robust registration. 3. Geometric checks: overlap, degeneracy. 4. Consistency between loops and with odometry. 5. GNC in the graph, <strong>odometry declared as inliers</strong>. 6. After the solve, look at the loop with the largest residual.</li>
+</ol>
+<h2 id="exercises">Exercises</h2>
+<ol>
+<li>Derive the GNC weight from Black–Rangarajan duality: minimise <span class="math">$wr^2+\Phi(w)$</span> over <span class="math">$w$</span>.</li>
+<li>Make the outliers consistent: 40 % of the points moved by one <em>other</em> rigid motion. Which method survives, and why should none be blamed?</li>
+<li>For 2-D rotations, write the relaxation as <span class="math">$\min\mathrm{tr}(QZ)$</span> with <span class="math">$Z_{ii}=1$</span> (max-cut!).</li>
+</ol>
+<h2 id="mirror">Mirror</h2>
+<div class="table"><table>
+
+<tbody>
+<tr>
+<td>project code</td>
+<td>gates, <code>chain_ok</code> and pairwise confirmation in <code>l3d/backend.hpp</code>; Cauchy/Huber exist, off by default</td>
+</tr>
+<tr>
+<td>gap</td>
+<td>no GNC, no clique test. On our data no false loop was accepted, so there is no measured need yet</td>
+</tr>
+<tr>
+<td>experiment to add</td>
+<td>inject false loops into <code>l3d_backend_audit.py</code> and count survivors</td>
+</tr>
+</tbody>
+</table></div>
+<nav class="turn" aria-label="Previous and next"><a class="prev" href="21-neural-and-gaussian-maps.html"><small>Previous</small>21. Maps you can render: NeRF and Gaussian splatting</a><a class="next" href="23-observability-and-degeneracy.html"><small>Next</small>23. What the data cannot tell you</a></nav>
+<footer><a href="https://github.com/waxz/slam-dev/blob/main/docs/cookbook/22-robust-and-certifiable.md">This page on GitHub</a> · text and code: MIT</footer>
+</main></body></html>

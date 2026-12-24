@@ -1,0 +1,175 @@
+<!doctype html>
+<html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+<title>21. Maps you can render: NeRF and Gaussian splatting · The SLAM cookbook</title>
+<!-- made by code/build_html.py from 21-neural-and-gaussian-maps.md: edit that -->
+<link rel="stylesheet" href="book.css">
+<link rel="stylesheet" href="https://cdn.jsdelivr.net/npm/katex@0.16.11/dist/katex.min.css">
+<script defer src="https://cdn.jsdelivr.net/npm/katex@0.16.11/dist/katex.min.js"></script>
+<script defer src="book.js"></script>
+</head><body>
+<details class="menu"><summary>The SLAM cookbook</summary></details>
+<nav class="book" aria-label="Chapters"><p><a href="../index.html">slam-dev</a></p>
+<a href="index.html">Contents</a>
+<b>I · Foundations</b>
+<a href="01-what-is-slam.html"><i>1</i>What SLAM is</a>
+<a href="02-frames-and-poses.html"><i>2</i>Frames and poses</a>
+<a href="03-probability-and-filters.html"><i>3</i>Uncertainty and filters</a>
+<a href="04-least-squares.html"><i>4</i>Least squares</a>
+<a href="05-lie-groups.html"><i>5</i>SO(3) and SE(3)</a>
+<a href="06-ekf-slam.html"><i>6</i>EKF-SLAM and consistency</a>
+<b>II · A working system</b>
+<a href="07-scan-matching.html"><i>7</i>Scan matching</a>
+<a href="08-sensors.html"><i>8</i>Sensors and clocks</a>
+<a href="09-pose-graphs.html"><i>9</i>Pose graphs and factor graphs</a>
+<a href="10-2d-slam.html"><i>10</i>A complete 2-D SLAM</a>
+<b>III · Lidar in 3-D</b>
+<a href="11-lidar-odometry.html"><i>11</i>Lidar odometry</a>
+<a href="12-imu.html"><i>12</i>IMU: error states, preintegration</a>
+<a href="13-lidar-inertial.html"><i>13</i>Lidar-inertial odometry</a>
+<a href="14-loops-and-global-maps.html"><i>14</i>Loop closure, global mapping</a>
+<b>IV · Cameras</b>
+<a href="15-camera-geometry.html"><i>15</i>Camera geometry</a>
+<a href="16-visual-odometry-and-ba.html"><i>16</i>Visual odometry, bundle adjustment</a>
+<a href="17-direct-methods.html"><i>17</i>Direct methods</a>
+<a href="18-feature-slam.html"><i>18</i>Feature-based SLAM</a>
+<a href="19-visual-inertial.html"><i>19</i>Visual-inertial odometry</a>
+<a href="20-learned-slam.html"><i>20</i>Learned SLAM</a>
+<a href="21-neural-and-gaussian-maps.html" class=here><i>21</i>Neural and Gaussian maps</a>
+<b>V · Research</b>
+<a href="22-robust-and-certifiable.html"><i>22</i>Robust and certifiable estimation</a>
+<a href="23-observability-and-degeneracy.html"><i>23</i>Observability and degeneracy</a>
+<a href="24-evaluation.html"><i>24</i>Evaluation</a>
+<a href="25-case-studies.html"><i>25</i>Case studies</a>
+<a href="26-research.html"><i>26</i>Doing research</a>
+<a href="27-diagnosing-a-gap.html"><i>27</i>Diagnosing a gap to the baseline</a>
+<a href="28-anatomy-of-the-frameworks.html"><i>28</i>Anatomy of the frameworks</a>
+<a href="29-benchmarks-and-datasets.html"><i>29</i>Benchmarks, datasets, challenges</a>
+<a href="30-troubleshooting.html"><i>30</i>Troubleshooting: the complete guide</a>
+<a href="31-visual-slam-in-practice.html"><i>31</i>Visual SLAM in practice</a>
+<a href="32-camera-calibration.html"><i>32</i>Camera calibration</a>
+<b>More</b>
+<a href="MIRROR.html">Keeping book and project in step</a>
+<a href="READING.html">Reading list, and how it was read</a>
+</nav>
+<main>
+<h1 id="21-maps-you-can-render-nerf-and-gaussian-splatting">21. Maps you can render: NeRF and Gaussian splatting</h1>
+<details class="toc"><summary>On this page</summary><ul><li><a href="#one-formula">One formula</a></li><li><a href="#gaussians">Gaussians</a></li><li><a href="#the-systems">The systems</a></li><li><a href="#sober-numbers">Sober numbers</a></li><li><a href="#when-to-use-what">When to use what</a></li><li><a href="#exercises">Exercises</a></li><li><a href="#mirror">Mirror</a></li></ul></details>
+<p><em>Level: PhD. Needs: chapters 4, 17. Code: <a href="https://github.com/waxz/slam-dev/blob/main/docs/cookbook/code/ch21_splat.py"><code>code/ch21_splat.py</code></a>.</em></p>
+<p>Sources: NeRF 2003.08934, iMAP 2103.12352, NICE-SLAM 2112.12130, 3DGS 2308.04079, SplaTAM 2312.02126, MonoGS 2312.06741, PIN-SLAM 2401.09101.</p>
+<h2 id="one-formula">One formula</h2>
+<p>Along a pixel's ray lie semi-transparent things with colour <span class="math">$c_i$</span> and opacity <span class="math">$\alpha_i$</span>, sorted front to back. What reaches the eye:</p>
+<p><span class="math">$$C=\sum_i c_i\,\alpha_i\prod_{j&lt;i}(1-\alpha_j).$$</span></p>
+<p>The product is the light not yet blocked. <strong>NeRF:</strong> a network gives density <span class="math">$\sigma$</span> and colour at any point; sample the ray, <span class="math">$\alpha_i=1-e^{-\sigma_i\delta_i}$</span>. <strong>Gaussian splatting:</strong> the things are 3-D Gaussians, projected and sorted. Same sum; one marches rays, the other draws blobs, hundreds of times faster.</p>
+<p>Rendering is differentiable, so everything can be learned from photographs by gradient descent: the map (with known poses) <em>and</em> the pose (with a known map). SLAM alternates the two.</p>
+<h2 id="gaussians">Gaussians</h2>
+<p>Centre <span class="math">$\mu$</span>, covariance <span class="math">$\Sigma=RSS^\top R^\top$</span> (always valid), opacity, colour. On the image: <span class="math">$\mu'=\pi(T\mu)$</span> and</p>
+<p><span class="math">$$\Sigma'=J\,W\,\Sigma\,W^\top J^\top\quad\text{(3DGS Eq. 5)},$$</span></p>
+<p>with <span class="math">$W$</span> the camera's rotation and <span class="math">$J$</span> the Jacobian of the projection. It is the covariance rule of chapter 3.</p>
+<p><strong>The demo</strong> does it in 2-D with gradients by hand. The derivative with respect to one opacity shows the idea: <span class="math">$\partial C/\partial\alpha_i=T_i c_i-\frac{1}{1-\alpha_i}\sum_{k&gt;i}w_kc_k$</span>: it adds its own colour and hides what is behind. 120 blobs fit a 64×64 image from 8.8 to <strong>29.5 dB</strong>. Then the map is frozen and the camera shifted by (2.5, −1.5) px; descending on the image difference finds (2.50, −1.50). That is Gaussian-splatting tracking in 20 lines.</p>
+<h2 id="the-systems">The systems</h2>
+<div class="table"><table>
+<thead>
+<tr>
+<th></th>
+<th>map</th>
+<th>track by</th>
+<th>needs</th>
+<th>speed (as published)</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td>iMAP</td>
+<td>one small network</td>
+<td>rendering loss</td>
+<td>depth</td>
+<td>10 Hz tracking, room scale</td>
+</tr>
+<tr>
+<td>NICE-SLAM</td>
+<td>grids of features + small decoders</td>
+<td>same</td>
+<td>depth, known bounds</td>
+<td>1.2 s + 2.0 s per frame (measured by SplaTAM)</td>
+</tr>
+<tr>
+<td>SplaTAM</td>
+<td>round Gaussians</td>
+<td>loss only where the map is known</td>
+<td>depth</td>
+<td>0.4 frames/s</td>
+</tr>
+<tr>
+<td>MonoGS</td>
+<td>full Gaussians</td>
+<td>analytic pose Jacobian</td>
+<td>depth optional</td>
+<td>2.5–3 frames/s</td>
+</tr>
+<tr>
+<td>PIN-SLAM</td>
+<td>neural points with a distance field</td>
+<td>point-to-surface, second order</td>
+<td>lidar</td>
+<td>7–11 Hz, <strong>closes loops</strong></td>
+</tr>
+</tbody>
+</table></div>
+<p>Lessons in them:</p>
+<ul>
+<li><strong>iMAP forgets</strong> old rooms while learning new ones. Local parameters (grids, Gaussians) solve it.</li>
+<li><strong>SplaTAM's silhouette:</strong> render how opaque each pixel is. Track only where it exceeds 0.99; add Gaussians where it is under 0.5. Without the mask its error rises from 0.27 to 116 cm. <em>Knowing where the map is unknown is the key idea of every map in this book</em>, from log-odds on.</li>
+<li><strong>MonoGS</strong> punishes needle-shaped Gaussians: directions never seen are free, and grow.</li>
+<li><strong>Bending the map after a loop closure</strong> is easy for points tied to frames (PIN-SLAM), hard for a network. Most of these systems have no loop closure.</li>
+</ul>
+<h2 id="sober-numbers">Sober numbers</h2>
+<p>On real RGB-D data (TUM) SplaTAM reports 5.5 cm where ORB-SLAM2 has 2.0. MonoGS, best with depth: 1.5 cm on three sequences. On Replica, a synthetic set with perfect depth, millimetres. On EuRoC's harder flights MonoGS is off by metres. Their strength is the <em>map</em>: photorealistic, dense, usable for simulation, inspection and planning.</p>
+<p><em>Read the code:</em> SplaTAM's function printed as &quot;ATE RMSE&quot; returns a <strong>mean</strong>, computed on the translation column of world-to-camera matrices, which is not the camera's position (<code>eval_helpers.py:60–77</code>, <code>:432</code>). MonoGS scores keyframes only, and its final image quality comes after 26 000 extra offline iterations. Compare with care.</p>
+<p>Licences: the original splatting code is non-commercial, and most systems inherit it.</p>
+<h2 id="when-to-use-what">When to use what</h2>
+<div class="table"><table>
+<thead>
+<tr>
+<th>the map is for</th>
+<th>use</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td>localisation</td>
+<td>points, planes, features: small, fast, updatable</td>
+</tr>
+<tr>
+<td>collision, planning</td>
+<td>occupancy, distance fields</td>
+</tr>
+<tr>
+<td>people, simulation, appearance</td>
+<td>Gaussians</td>
+</tr>
+</tbody>
+</table></div>
+<p>A good design today: estimate poses with a classical lidar or visual-inertial system, then fit Gaussians offline.</p>
+<h2 id="exercises">Exercises</h2>
+<ol>
+<li>Derive <span class="math">$\partial C/\partial\alpha_i$</span> and compare with <code>backward</code>.</li>
+<li>Start the shift 15 px off. Where does tracking fail, and which cure from chapter 17 applies?</li>
+<li>Two Gaussians change places in depth order. What happens to the gradient?</li>
+</ol>
+<h2 id="mirror">Mirror</h2>
+<div class="table"><table>
+
+<tbody>
+<tr>
+<td>project code</td>
+<td>none</td>
+</tr>
+<tr>
+<td>candidate experiment</td>
+<td>Gaussians on the Newer College images with slam3d's poses: image sharpness is an independent check of our trajectory</td>
+</tr>
+</tbody>
+</table></div>
+<nav class="turn" aria-label="Previous and next"><a class="prev" href="20-learned-slam.html"><small>Previous</small>20. Learned visual SLAM</a><a class="next" href="22-robust-and-certifiable.html"><small>Next</small>22. Robust and certifiable estimation</a></nav>
+<footer><a href="https://github.com/waxz/slam-dev/blob/main/docs/cookbook/21-neural-and-gaussian-maps.md">This page on GitHub</a> · text and code: MIT</footer>
+</main></body></html>

@@ -10,8 +10,8 @@ Lidar SLAM in C++ without ROS, and its evaluation:
 
 **Start here:** [install](#install) · [web UI](#web-ui) · [2-D SLAM](#2-d-slam-from-the-command-line) · [3-D SLAM](#3-d-slam-from-the-command-line)
 
-> **The guide to this project is [the SLAM cookbook](cookbook/README.md)**: theory from beginner to PhD, running code and our case studies. The code here is its experiment;
-> results go back into its chapters ([how](cookbook/MIRROR.md)).
+> **The guide to this project is [the SLAM cookbook](https://waxz.github.io/slam-dev/cookbook/)** ([source](docs/cookbook/README.md)): theory from beginner to PhD, running code and our case studies. The code here is its experiment;
+> results go back into its chapters ([how](docs/cookbook/MIRROR.md)).
 
 ## Install
 

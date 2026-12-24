@@ -1,0 +1,153 @@
+<!doctype html>
+<html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+<title>19. Visual-inertial odometry · The SLAM cookbook</title>
+<!-- made by code/build_html.py from 19-visual-inertial.md: edit that -->
+<link rel="stylesheet" href="book.css">
+<link rel="stylesheet" href="https://cdn.jsdelivr.net/npm/katex@0.16.11/dist/katex.min.css">
+<script defer src="https://cdn.jsdelivr.net/npm/katex@0.16.11/dist/katex.min.js"></script>
+<script defer src="book.js"></script>
+</head><body>
+<details class="menu"><summary>The SLAM cookbook</summary></details>
+<nav class="book" aria-label="Chapters"><p><a href="../index.html">slam-dev</a></p>
+<a href="index.html">Contents</a>
+<b>I · Foundations</b>
+<a href="01-what-is-slam.html"><i>1</i>What SLAM is</a>
+<a href="02-frames-and-poses.html"><i>2</i>Frames and poses</a>
+<a href="03-probability-and-filters.html"><i>3</i>Uncertainty and filters</a>
+<a href="04-least-squares.html"><i>4</i>Least squares</a>
+<a href="05-lie-groups.html"><i>5</i>SO(3) and SE(3)</a>
+<a href="06-ekf-slam.html"><i>6</i>EKF-SLAM and consistency</a>
+<b>II · A working system</b>
+<a href="07-scan-matching.html"><i>7</i>Scan matching</a>
+<a href="08-sensors.html"><i>8</i>Sensors and clocks</a>
+<a href="09-pose-graphs.html"><i>9</i>Pose graphs and factor graphs</a>
+<a href="10-2d-slam.html"><i>10</i>A complete 2-D SLAM</a>
+<b>III · Lidar in 3-D</b>
+<a href="11-lidar-odometry.html"><i>11</i>Lidar odometry</a>
+<a href="12-imu.html"><i>12</i>IMU: error states, preintegration</a>
+<a href="13-lidar-inertial.html"><i>13</i>Lidar-inertial odometry</a>
+<a href="14-loops-and-global-maps.html"><i>14</i>Loop closure, global mapping</a>
+<b>IV · Cameras</b>
+<a href="15-camera-geometry.html"><i>15</i>Camera geometry</a>
+<a href="16-visual-odometry-and-ba.html"><i>16</i>Visual odometry, bundle adjustment</a>
+<a href="17-direct-methods.html"><i>17</i>Direct methods</a>
+<a href="18-feature-slam.html"><i>18</i>Feature-based SLAM</a>
+<a href="19-visual-inertial.html" class=here><i>19</i>Visual-inertial odometry</a>
+<a href="20-learned-slam.html"><i>20</i>Learned SLAM</a>
+<a href="21-neural-and-gaussian-maps.html"><i>21</i>Neural and Gaussian maps</a>
+<b>V · Research</b>
+<a href="22-robust-and-certifiable.html"><i>22</i>Robust and certifiable estimation</a>
+<a href="23-observability-and-degeneracy.html"><i>23</i>Observability and degeneracy</a>
+<a href="24-evaluation.html"><i>24</i>Evaluation</a>
+<a href="25-case-studies.html"><i>25</i>Case studies</a>
+<a href="26-research.html"><i>26</i>Doing research</a>
+<a href="27-diagnosing-a-gap.html"><i>27</i>Diagnosing a gap to the baseline</a>
+<a href="28-anatomy-of-the-frameworks.html"><i>28</i>Anatomy of the frameworks</a>
+<a href="29-benchmarks-and-datasets.html"><i>29</i>Benchmarks, datasets, challenges</a>
+<a href="30-troubleshooting.html"><i>30</i>Troubleshooting: the complete guide</a>
+<a href="31-visual-slam-in-practice.html"><i>31</i>Visual SLAM in practice</a>
+<a href="32-camera-calibration.html"><i>32</i>Camera calibration</a>
+<b>More</b>
+<a href="MIRROR.html">Keeping book and project in step</a>
+<a href="READING.html">Reading list, and how it was read</a>
+</nav>
+<main>
+<h1 id="19-visual-inertial-odometry">19. Visual-inertial odometry</h1>
+<details class="toc"><summary>On this page</summary><ul><li><a href="#why-the-pair-fits">Why the pair fits</a></li><li><a href="#msckf-a-filter-without-landmarks">MSCKF: a filter without landmarks</a></li><li><a href="#sliding-window-optimisation-vins-mono">Sliding-window optimisation: VINS-Mono</a></li><li><a href="#basalt-passing-on-what-the-window-knew">Basalt: passing on what the window knew</a></li><li><a href="#tight-or-loose">Tight or loose?</a></li><li><a href="#paper-against-code-vins-mono">Paper against code: VINS-Mono</a></li><li><a href="#reading-benchmark-tables">Reading benchmark tables</a></li><li><a href="#seen-in-our-own-runs">Seen in our own runs</a></li><li><a href="#exercises">Exercises</a></li><li><a href="#mirror">Mirror</a></li></ul></details>
+<p><em>Level: advanced to PhD. Needs: chapters 6, 12, 16.</em></p>
+<p>Sources: VINS-Mono (1708.03852), VINS-Fusion (1901.03638), Basalt (1904.06504), Kimera (1910.02490), OpenVINS documentation and code. The MSCKF paper of 2007 could not be downloaded; its mathematics here follows OpenVINS.</p>
+<h2 id="why-the-pair-fits">Why the pair fits</h2>
+<p>A camera gives direction without scale and dies in blur; an IMU gives scale and survives blur, for a second. Together: metric, robust, cheap, small. Phones and drones run on it.</p>
+<p><strong>Observability.</strong> With gravity, roll and pitch are visible; the accelerometer makes scale visible, <em>if you accelerate</em>. Four directions stay unknown: position and yaw.</p>
+<div class="table"><table>
+<thead>
+<tr>
+<th>setup</th>
+<th>unobservable</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td>one camera</td>
+<td>7: pose and scale</td>
+</tr>
+<tr>
+<td>stereo, depth camera, lidar</td>
+<td>6: pose</td>
+</tr>
+<tr>
+<td>camera or lidar + IMU</td>
+<td>4: position, yaw</td>
+</tr>
+<tr>
+<td>camera + IMU at constant velocity</td>
+<td>also scale</td>
+</tr>
+</tbody>
+</table></div>
+<h2 id="msckf-a-filter-without-landmarks">MSCKF: a filter without landmarks</h2>
+<p>State: the IMU plus the last ~11 camera poses (&quot;clones&quot;). When a feature's track ends:</p>
+<ol>
+<li>Triangulate it from all its views.</li>
+<li>Linearise: <span class="math">$\tilde z=H_x\tilde x+H_f\tilde p_f+n$</span>. The point's error <span class="math">$\tilde p_f$</span> is unknown and correlated with the state. Remove it: let <span class="math">$N$</span> span the left null space of <span class="math">$H_f$</span> (<span class="math">$N^\top H_f=0$</span>):</li>
+</ol>
+<p><span class="math">$$N^\top\tilde z=N^\top H_x\tilde x+N^\top n .$$</span></p>
+<p><span class="math">$2n$</span> equations become <span class="math">$2n-3$</span> that contain only the poses.
+3. Compress the stack by QR, then one EKF update.</p>
+<p>Cost is linear in the number of features. The null-space trick <em>is</em> the Schur complement of chapter 16, done once instead of at every iteration.</p>
+<p>OpenVINS adds FEJ, a few lasting landmarks, and online calibration of extrinsics, intrinsics and the time offset. Its FEJ covers poses and features, not the calibration.</p>
+<h2 id="sliding-window-optimisation-vins-mono">Sliding-window optimisation: VINS-Mono</h2>
+<p>Ten keyframes with velocities and biases, inverse depths of features, and three kinds of terms:</p>
+<p><span class="math">$$\min_{\mathcal X}\ \|r_p-H_p\mathcal X\|^2+\sum_k\|r_{IMU}\|^2+\sum\rho(\|r_{cam}\|^2).$$</span></p>
+<p>The first is the <strong>marginalisation prior</strong>: what left states knew, kept by a Schur complement. Marginalising fills the matrix and freezes linearisation points; VINS-Mono has no FEJ and accepts the small inconsistency.</p>
+<p><strong>Starting from motion.</strong> Solve vision alone up to scale, then align: first the gyro bias from rotations; then a <em>linear</em> system for velocities, gravity and scale from preintegrated terms; then refine gravity with its known length (two unknowns). ORB-SLAM3 argues that this ignores the noise of each term, and solves an inertial-only MAP problem instead: <span class="math">$\min\|b\|^2_{\Sigma_b}+\sum\|r_{IMU}\|^2$</span> over scale, gravity direction, biases and velocities, with the vision trajectory frozen. 5 % scale error after 2 s, 1 % after 15 s.</p>
+<p><strong>4-DoF pose graph.</strong> Roll and pitch do not drift, so loops correct only <span class="math">$(x,y,z,\psi)$</span>. Letting all six move would let a loop error tilt gravity.</p>
+<h2 id="basalt-passing-on-what-the-window-knew">Basalt: passing on what the window knew</h2>
+<p>Global mapping needs the information of the high-rate odometry, but not its velocities and biases. When a keyframe leaves, its marginal is a dense Gaussian. Approximate it by simple factors (relative pose, roll–pitch) that lose the least information:</p>
+<p><span class="math">$$\min_{H_r}D_{KL}\ \Rightarrow\ H_i=\big(\{J_r\Sigma_oJ_r^\top\}_i\big)^{-1}.$$</span></p>
+<p>Read: push the covariance through the factor's Jacobian, take the block, invert. The <em>weights</em> matter: with identity weights MH04 is 0.34 m, with recovered ones 0.10. The factors for position and yaw are computed and thrown away: they are the unobservable directions. The cleanest treatment of gauge in this literature.</p>
+<h2 id="tight-or-loose">Tight or loose?</h2>
+<p><strong>Loose:</strong> each sensor gives a pose, fuse the poses. <strong>Tight:</strong> raw residuals of all sensors in one problem. Tight wins when one sensor is weak: five features cannot give a pose, but they still constrain the IMU.</p>
+<h2 id="paper-against-code-vins-mono">Paper against code: VINS-Mono</h2>
+<ul>
+<li>Loss on features: Huber in the paper, Cauchy in the code (<code>estimator.cpp:674–675</code>). The paper's printed Huber formula has its two cases exchanged.</li>
+<li>The check &quot;is there enough motion to initialise?&quot; prints a warning and continues: its <code>return false</code> is commented out (<code>:245–246</code>).</li>
+<li>Unit-sphere residuals, a headline of the paper, are switched off.</li>
+<li>Re-integration when the bias changes a lot is compiled out; only the first-order correction remains.</li>
+</ul>
+<p>Basalt's Eq. 20 is printed without the <span class="math">$v_i\Delta t$</span> term. Kimera's EuRoC configuration starts from <em>ground truth</em> (<code>autoInitialize: 0</code>).</p>
+<h2 id="reading-benchmark-tables">Reading benchmark tables</h2>
+<p>VINS-Mono on EuRoC MH01 is 0.084 m in one paper, 0.15 in another, 0.18 in a third. Different settings, alignment, versions. Compare only numbers from one table, and prefer your own runs.</p>
+<h2 id="seen-in-our-own-runs">Seen in our own runs</h2>
+<p>ORB-SLAM3 with IMU on the Newer College rig (chapter 31): the <em>live</em> pose jumps at 2 s and again at about 16 s, in nearly every run outdoors. These are the stages of its initialisation: gravity, biases and velocities are solved, and the whole map is turned and shifted. Seen from the later map, the first 15 s are off by 1 to 20 m, after a minute 0.1–0.6 m on the quads, as good as the final path. Nothing is <em>wrong</em> with that, but a robot that drives in the first 15 s must be told that its frame will move.</p>
+<h2 id="exercises">Exercises</h2>
+<ol>
+<li>Show that <span class="math">$N^\top H_f=0$</span> together with <span class="math">$N^\top N=I$</span> leaves white noise white.</li>
+<li>With constant velocity, write <span class="math">$\Delta v$</span> and <span class="math">$\Delta p$</span> of chapter 12 and show that any scale fits.</li>
+<li>Which rows of the pose graph's Jacobian vanish when roll and pitch are fixed?</li>
+</ol>
+<h2 id="mirror">Mirror</h2>
+<div class="table"><table>
+
+<tbody>
+<tr>
+<td>project code</td>
+<td><code>vslam/cpp/include/vs/imu.hpp</code> (state, preintegration, derivatives), used by <code>odometry.hpp</code> (per image) and <code>map.hpp</code> (bundle adjustment). <code>slam3d</code> still lacks it (chapter 27) and can take the same file</td>
+</tr>
+<tr>
+<td>experiments</td>
+<td><code>vslam/cpp/tests/test_imu.cc</code> (NEES), chapter 31 step 6</td>
+</tr>
+<tr>
+<td>baseline and data</td>
+<td>chapter 31: five recordings, calibration checked, ORB-SLAM3 as baseline</td>
+</tr>
+<tr>
+<td>warning from chapter 25</td>
+<td>first check that reference's orientation</td>
+</tr>
+</tbody>
+</table></div>
+<nav class="turn" aria-label="Previous and next"><a class="prev" href="18-feature-slam.html"><small>Previous</small>18. Feature-based SLAM: from PTAM to ORB-SLAM3</a><a class="next" href="20-learned-slam.html"><small>Next</small>20. Learned visual SLAM</a></nav>
+<footer><a href="https://github.com/waxz/slam-dev/blob/main/docs/cookbook/19-visual-inertial.md">This page on GitHub</a> · text and code: MIT</footer>
+</main></body></html>

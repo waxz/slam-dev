@@ -1,0 +1,262 @@
+<!doctype html>
+<html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+<title>25. Case studies: twenty failures and what found them · The SLAM cookbook</title>
+<!-- made by code/build_html.py from 25-case-studies.md: edit that -->
+<link rel="stylesheet" href="book.css">
+<link rel="stylesheet" href="https://cdn.jsdelivr.net/npm/katex@0.16.11/dist/katex.min.css">
+<script defer src="https://cdn.jsdelivr.net/npm/katex@0.16.11/dist/katex.min.js"></script>
+<script defer src="book.js"></script>
+</head><body>
+<details class="menu"><summary>The SLAM cookbook</summary></details>
+<nav class="book" aria-label="Chapters"><p><a href="../index.html">slam-dev</a></p>
+<a href="index.html">Contents</a>
+<b>I · Foundations</b>
+<a href="01-what-is-slam.html"><i>1</i>What SLAM is</a>
+<a href="02-frames-and-poses.html"><i>2</i>Frames and poses</a>
+<a href="03-probability-and-filters.html"><i>3</i>Uncertainty and filters</a>
+<a href="04-least-squares.html"><i>4</i>Least squares</a>
+<a href="05-lie-groups.html"><i>5</i>SO(3) and SE(3)</a>
+<a href="06-ekf-slam.html"><i>6</i>EKF-SLAM and consistency</a>
+<b>II · A working system</b>
+<a href="07-scan-matching.html"><i>7</i>Scan matching</a>
+<a href="08-sensors.html"><i>8</i>Sensors and clocks</a>
+<a href="09-pose-graphs.html"><i>9</i>Pose graphs and factor graphs</a>
+<a href="10-2d-slam.html"><i>10</i>A complete 2-D SLAM</a>
+<b>III · Lidar in 3-D</b>
+<a href="11-lidar-odometry.html"><i>11</i>Lidar odometry</a>
+<a href="12-imu.html"><i>12</i>IMU: error states, preintegration</a>
+<a href="13-lidar-inertial.html"><i>13</i>Lidar-inertial odometry</a>
+<a href="14-loops-and-global-maps.html"><i>14</i>Loop closure, global mapping</a>
+<b>IV · Cameras</b>
+<a href="15-camera-geometry.html"><i>15</i>Camera geometry</a>
+<a href="16-visual-odometry-and-ba.html"><i>16</i>Visual odometry, bundle adjustment</a>
+<a href="17-direct-methods.html"><i>17</i>Direct methods</a>
+<a href="18-feature-slam.html"><i>18</i>Feature-based SLAM</a>
+<a href="19-visual-inertial.html"><i>19</i>Visual-inertial odometry</a>
+<a href="20-learned-slam.html"><i>20</i>Learned SLAM</a>
+<a href="21-neural-and-gaussian-maps.html"><i>21</i>Neural and Gaussian maps</a>
+<b>V · Research</b>
+<a href="22-robust-and-certifiable.html"><i>22</i>Robust and certifiable estimation</a>
+<a href="23-observability-and-degeneracy.html"><i>23</i>Observability and degeneracy</a>
+<a href="24-evaluation.html"><i>24</i>Evaluation</a>
+<a href="25-case-studies.html" class=here><i>25</i>Case studies</a>
+<a href="26-research.html"><i>26</i>Doing research</a>
+<a href="27-diagnosing-a-gap.html"><i>27</i>Diagnosing a gap to the baseline</a>
+<a href="28-anatomy-of-the-frameworks.html"><i>28</i>Anatomy of the frameworks</a>
+<a href="29-benchmarks-and-datasets.html"><i>29</i>Benchmarks, datasets, challenges</a>
+<a href="30-troubleshooting.html"><i>30</i>Troubleshooting: the complete guide</a>
+<a href="31-visual-slam-in-practice.html"><i>31</i>Visual SLAM in practice</a>
+<a href="32-camera-calibration.html"><i>32</i>Camera calibration</a>
+<b>More</b>
+<a href="MIRROR.html">Keeping book and project in step</a>
+<a href="READING.html">Reading list, and how it was read</a>
+</nav>
+<main>
+<h1 id="25-case-studies-twenty-failures-and-what-found-them">25. Case studies: twenty failures and what found them</h1>
+<p><em>Level: all. Every case is from this project, with its numbers and its report.</em></p>
+<p>Read each as a detective story: symptom, what we believed, the test, the truth.</p>
+<h3 id="1-the-robot-that-turned-86-between-two-scans">1. The robot that turned 86° between two scans</h3>
+<ul>
+<li><strong>Symptom:</strong> a famous 2-D system failed on a classic log. We reported that the robot turns up to 86° between scans, too fast to match.</li>
+<li><strong>Objection</strong> by the project's owner: &quot;it is not possible for a robot to turn that fast&quot;.</li>
+<li><strong>Truth:</strong> the wheel odometry froze, then jumped to catch up. Real maximum: 15–26°. In another log, time stamps were written in bursts.</li>
+<li><strong>Lesson:</strong> physical plausibility comes before statistics. (<code>cartographer-dev/README.md</code>)</li>
+</ul>
+<h3 id="2-the-famous-system-that-ignored-the-laser">2. The famous system that ignored the laser</h3>
+<ul>
+<li><strong>Symptom:</strong> Cartographer drew bent maps.</li>
+<li><strong>Truth:</strong> the scan matcher's prior was so strong that it applied about 1 % of the needed heading correction. One weight, 1 → 20.</li>
+<li><strong>Result:</strong> intel 2.3 cm, equal to the paper.</li>
+<li><strong>Lesson:</strong> a residual's weight is relative to the priors beside it.</li>
+</ul>
+<h3 id="3-the-staircase-that-floated">3. The staircase that floated</h3>
+<ul>
+<li><strong>Symptom:</strong> GLIM, published at 0.106 m on &quot;stairs&quot;, gave 1.7–2.5 m.</li>
+<li><strong>Wrong turns (one day):</strong> configuration, extrinsics, clocks, data path. All fine.</li>
+<li><strong>Test:</strong> split the error by component (all vertical) and describe the scene without any estimator (vertical share of normals 0.06 instead of 0.33). Seconds.</li>
+<li><strong>Truth:</strong> 25 cm voxels average 17 cm steps into a ramp. With 10 cm: 0.05–0.17 m.</li>
+<li><strong>Lesson:</strong> <em>when</em> and <em>which component</em> first, settings later. (<code>docs/glim_lessons.md</code>)</li>
+</ul>
+<h3 id="4-the-blind-zone">4. The blind zone</h3>
+<ul>
+<li><strong>Symptom:</strong> FAST-LIO2 diverged by kilometres on the same stairs.</li>
+<li><strong>Truth:</strong> it ignores points nearer than 4 m; in the stairwell the median range is 1.1 m. 842 of 1 190 scans had too few matches.</li>
+<li><strong>Lesson:</strong> a default is an assumption about somebody else's robot.</li>
+</ul>
+<h3 id="5-damping-about-the-wrong-origin">5. Damping about the wrong origin</h3>
+<ul>
+<li><strong>Symptom:</strong> our matcher failed at random on fast motion; settings &quot;helped&quot; in single runs.</li>
+<li><strong>Test:</strong> repeat each setting with tiny input changes: error from 0.98 to 26 m for one setting.</li>
+<li><strong>Truth:</strong> steps were clamped in world coordinates (chapter 4). 2.79 → 0.056 m, all runs.</li>
+<li><strong>Lesson:</strong> scatter points to a defect. Tuning hides it.</li>
+</ul>
+<h3 id="6-half-a-sweep-late">6. Half a sweep late</h3>
+<ul>
+<li><strong>Symptom:</strong> the gyro made the prediction hardly better than constant velocity.</li>
+<li><strong>Truth:</strong> poses belong to the middle of the sweep; the gyro was integrated from start to start. Prediction error 1.67° → 0.20° rms per sweep.</li>
+<li><strong>Lesson:</strong> write next to every pose <em>which instant</em> it belongs to.</li>
+</ul>
+<h3 id="7-the-clock-that-was-right">7. The clock that was right</h3>
+<ul>
+<li><strong>Symptom:</strong> gyro and ground truth disagreed by 50 ms on stairs. We corrected the IMU. FAST-LIO2 then diverged by 285 m.</li>
+<li><strong>Truth:</strong> the ground truth was early. Lidar and IMU agreed within 8 ms.</li>
+<li><strong>Lesson:</strong> compare sensors with each other first.</li>
+</ul>
+<h3 id="8-the-back-end-that-was-not-to-blame">8. The back end that was not to blame</h3>
+<ul>
+<li><strong>Symptom:</strong> GLIM 0.048 m, ours 0.056 m on math-hard. Plan: build GLIM's global mapping.</li>
+<li><strong>Tests:</strong> <em>swap</em>: our odometry into GLIM's mapping: 0.056–0.058. <em>Perfect part</em>: error-free loops in our graph: 0.055.</li>
+<li><strong>Truth:</strong> the difference is a vertical error of our odometry (+6.4, −6.1 cm) between 120 and 220 s.</li>
+<li><strong>Lesson:</strong> measure what a perfect version of the part would gain, before building it. (<code>docs/cases/backend3d.md</code>)</li>
+</ul>
+<h3 id="9-the-reference-that-lied-about-angles">9. The reference that lied about angles</h3>
+<ul>
+<li><strong>Symptom:</strong> in test 8, <em>true</em> loop constraints made the map three times worse (0.054 → 0.157 m). Impossible.</li>
+<li><strong>Truth:</strong> the reference's orientation jumps by 0.4–0.7° within 0.1 s and its body frame is tilted by 0.5–0.8°. Relative poses over tens of metres were off by decimetres; positions were fine. An earlier statement of ours, &quot;loops are 3–8 cm off&quot;, had measured the reference.</li>
+<li><strong>Lesson:</strong> an impossible result is a gift. Stop and explain it.</li>
+</ul>
+<h3 id="10-the-number-nobody-published">10. The number nobody published</h3>
+<ul>
+<li><strong>Symptom:</strong> our README compared our speed with &quot;FAST-LIO: 1.2 ms per scan&quot;.</li>
+<li><strong>Truth:</strong> 1.16 ms is the time of the Kalman gain for 1 802 points. The scan takes 6.7–25 ms. Found while reading the paper for this book.</li>
+<li><strong>Lesson:</strong> cite the table, not the memory.</li>
+</ul>
+<h3 id="11-the-books-own-bug">11. The book's own bug</h3>
+<ul>
+<li><strong>Symptom:</strong> chapter 13's program scored 5.5 cm on math-hard and 5 m on the stairs.</li>
+<li><strong>What we believed:</strong> the known stairs problem, resolution. An adaptive filter helped only a little (2–5 m).</li>
+<li><strong>Clue:</strong> its own diagnostics: in an <em>open courtyard</em> the weakest direction held 1 % of the information.</li>
+<li><strong>Truth:</strong> the flatness threshold accepted the floor and rejected every wall. 0.01 → 0.1: <strong>7.7 cm</strong>, with the adaptive filter 6.8. (math-hard paid for it: 5.5 → 9.0 cm. The real cure is a weight, not a threshold.)</li>
+<li><strong>Lesson:</strong> a familiar symptom can have a new cause. Print a health number and believe it. (Chapter 13)</li>
+</ul>
+<h3 id="12-the-seven-millimetres">12. The seven millimetres</h3>
+<ul>
+<li><strong>Symptom:</strong> ours 5.4 cm, GLIM 4.8 cm on math-hard.</li>
+<li><strong>Wrong turns:</strong> a better back end (case 8); then our own drift tool, which used the reference's tilted orientation and showed 8 cm of drift for <em>exact</em> positions; then parameters: 22 variants, the total hardly moved while the errors changed places.</li>
+<li><strong>Tests:</strong> repair and spoil single episodes; ask who else has them; split height into tilt and matching; borrow the baseline's tilt.</li>
+<li><strong>Truth:</strong> a tilt error of 0.2–0.3° during two stretches of new terrain. With GLIM's tilt: 4.64 cm.</li>
+<li><strong>Failed cure:</strong> a simple accelerometer filter, worse in all twelve settings on this recording. Its noise is at the limit of what helps.</li>
+<li><strong>Lesson:</strong> for a gap, first remove the errors of the measuring; then judge inside the episodes, not on the total. (<a href="27-diagnosing-a-gap.html">Chapter 27</a>, <code>docs/cases/gap_math_hard.md</code>)</li>
+</ul>
+<h3 id="13-the-ghost-in-the-map">13. The ghost in the map</h3>
+<ul>
+<li><strong>Symptom:</strong> none. No benchmark recording ever loses a sweep. Found by reading 23 systems for what they do when it happens, then by covering the sensor in simulation.</li>
+<li><strong>What we believed:</strong> a one-line fix: do not insert a lost sweep.</li>
+<li><strong>Tests:</strong> eight kinds of fault, several start times, distance from the healthy run.</li>
+<li><strong>Truth:</strong> three defects. The ghost sweeps; the correction after a loss taken for a velocity (32 m); missing sweeps predicted as one. A wider search, our next idea, reached 445 m.</li>
+<li><strong>Lesson:</strong> a clean benchmark says nothing about faults. Inject them, also into your fix. (<code>docs/cases/lost_sweeps.md</code>)</li>
+</ul>
+<h3 id="14-the-calibration-that-promised-013-pixels">14. The calibration that promised 0.13 pixels</h3>
+<ul>
+<li><strong>Symptom:</strong> our first stereo odometry made a keyframe of every image and lost half the frames.</li>
+<li><strong>What we believed:</strong> a bug in our 160 new lines.</li>
+<li><strong>Test:</strong> count after each stage. 263 corners matched between left and right, none survived triangulation. Distance from the epipolar line: 2.1 px, on all four recordings that share the calibration file; 0.2 px on the one with another file.</li>
+<li><strong>Truth:</strong> the published rotation between the cameras is 0.30° off. Corrected: 0.1 px, and 0.96 instead of 9.84 m on quad-hard.</li>
+<li><strong>Second trap:</strong> the repair from matches alone left the depths 12 % wrong. One of the three angles hardly shows in the images; the lidar gave it.</li>
+<li><strong>Lesson:</strong> a calibration report describes the calibration recording. Test the file on <em>your</em> data. And ask of every repair which directions its data can see. (<a href="31-visual-slam-in-practice.html">Chapter 31</a>)</li>
+</ul>
+<h3 id="15-the-library-that-was-a-billion-metres-off">15. The library that was a billion metres off</h3>
+<ul>
+<li><strong>Symptom:</strong> a cleaned-up copy of our stereo odometry lost 16 % of the frames on the stairs, the draft 4.5 %.</li>
+<li><strong>What we believed:</strong> random scatter of RANSAC. <em>Refuted:</em> three runs of each were equal to the last digit.</li>
+<li><strong>Test:</strong> both versions in step, comparing every quantity. Same points, same 78 inliers; one answer of OpenCV's was <span class="math">$10^9$</span> m away.</li>
+<li><strong>Truth:</strong> its last refinement diverges now and then. Our plausibility check hid it: it reported &quot;frame lost&quot;.</li>
+<li><strong>After the cure</strong> (own refinement, started from the prediction) the pose exploded in another way: a rotation matrix that was never made a rotation again.</li>
+<li><strong>Lesson:</strong> a check that fires must say <em>what</em> it saw. &quot;Lost&quot; is not a diagnosis. And before saying &quot;scatter&quot;, run the same thing twice. (<a href="31-visual-slam-in-practice.html">Chapter 31</a>)</li>
+</ul>
+<h3 id="16-the-map-that-grew">16. The map that grew</h3>
+<ul>
+<li><strong>Symptom:</strong> stereo and IMU, and still distances grew from 1.00 to 1.08 of the truth in 180 s, on the <em>easiest</em> recording.</li>
+<li><strong>What we believed:</strong> points of earlier rounds pull; stereo matches are dropped once they disagree; the cameras bend. All refuted, one run each.</li>
+<li><strong>Test:</strong> compare every new stereo match with the map's own distance: up to 0.3 px apart, more and more. The map overruled the sensor.</li>
+<li><strong>Truth:</strong> in the local bundle adjustment the older keyframes were <em>fixed</em>, that is, called exact. Each window handed its scale to the next. Held softly, and with points of more old keyframes reused, the creep is gone.</li>
+<li><strong>Lesson:</strong> &quot;fixed&quot; is a statement about uncertainty. Say it only of what you know exactly. (<a href="31-visual-slam-in-practice.html">Chapter 31</a>, step 5)</li>
+</ul>
+<h3 id="17-the-right-run-with-the-wrong-reason">17. The right run with the wrong reason</h3>
+<ul>
+<li><strong>Symptom:</strong> none: after patches were made to lie on slanted surfaces, the creep of case 16 had vanished. A good cause was at hand, and was written down.</li>
+<li><strong>Test:</strong> the control: the same run with the old, flat patches. No creep either. Another change had come in with it, more reuse of the old map.</li>
+<li><strong>Truth:</strong> the slant halves an error in simulation and shows no clear gain on the recordings. The reuse did the work.</li>
+<li><strong>Lesson:</strong> a gain needs a control before it gets an explanation, above all when the explanation is pretty. (<a href="31-visual-slam-in-practice.html">Chapter 31</a>, step 6)</li>
+</ul>
+<h3 id="18-the-five-per-cent-that-were-one-accident">18. The five per cent that were one accident</h3>
+<ul>
+<li><strong>Symptom:</strong> distances 5 % short on one recording, whatever the calibration.</li>
+<li><strong>What we believed:</strong> a bias of the front end.</li>
+<li><strong>Test:</strong> the same number in pieces of 16 s: 0.97 to 1.01 everywhere, 0.71 in one piece.</li>
+<li><strong>Truth:</strong> one failure, where the camera looks across a lawn and every good corner is 40 m away.</li>
+<li><strong>Lesson:</strong> a mean over a run turns an accident into a bias. Pieces first. (<a href="31-visual-slam-in-practice.html">Chapter 31</a>, step 5)</li>
+</ul>
+<h3 id="19-the-corridor-that-shrank-on-every-lap">19. The corridor that shrank on every lap</h3>
+<ul>
+<li><strong>Symptom:</strong> a simulated ring of corridors, 177 cm of error. More loops, and only <em>correct</em> ones: 175 cm.</li>
+<li><strong>Test:</strong> perfect loops, taken from the truth: 1.7 cm once the forward distance was right as well.</li>
+<li><strong>Truth:</strong> between two bare walls the scan matcher reads too little forward motion, the same on every lap: 4.2 % too short. All loops between laps agree with the shrunken map.</li>
+<li><strong>Second trap:</strong> a robust kernel took correct loops for outliers, since they began 30 to 60 sigmas off. It has to be tightened step by step (chapter 22).</li>
+<li><strong>Lesson:</strong> loops remove drift that differs between visits, not an error that repeats. (<code>docs/gpu_loop_search.md</code>)</li>
+</ul>
+<h3 id="20-the-run-that-would-not-repeat">20. The run that would not repeat</h3>
+<ul>
+<li><strong>Symptom:</strong> the same program on the same recording, 2.7 cm apart.</li>
+<li><strong>What we believed:</strong> scratch maps with a history (<code>unordered_map::clear()</code> keeps its buckets, and so the order of sums). True in principle, <em>not</em> the cause here.</li>
+<li><strong>Truth:</strong> the compiler fused <code>a*b + c</code> in one of two copies of the same formula. The last bit differed; SLAM amplified it.</li>
+<li><strong>Cure:</strong> <code>-ffp-contract=off</code>, one copy of each formula, and background work merged at a fixed moment of the <em>recording</em>. Since then two runs are equal to the last bit, and a difference means something.</li>
+<li><strong>Lesson:</strong> repeatability is a tool for finding errors, not a luxury. (<code>docs/odometry_sync_and_threads.md</code>)</li>
+</ul>
+<h2 id="the-pattern">The pattern</h2>
+<div class="table"><table>
+<thead>
+<tr>
+<th>what found it</th>
+<th>cases</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td>physical plausibility, or a health number out of range</td>
+<td>1, 9, 11</td>
+</tr>
+<tr>
+<td>compare the estimator's belief with each new measurement</td>
+<td>16</td>
+</tr>
+<tr>
+<td>a control run: undo the change that gets the praise</td>
+<td>17</td>
+</tr>
+<tr>
+<td>localise in time and component</td>
+<td>3, 8, 12, 18</td>
+</tr>
+<tr>
+<td>repeat with small changes, or exactly</td>
+<td>5, 15, 20</td>
+</tr>
+<tr>
+<td>run two versions in step</td>
+<td>15</td>
+</tr>
+<tr>
+<td>break the input on purpose</td>
+<td>13</td>
+</tr>
+<tr>
+<td>swap one part, or make it perfect</td>
+<td>8, 12, 19</td>
+</tr>
+<tr>
+<td>compare sensors with each other</td>
+<td>7, 14</td>
+</tr>
+<tr>
+<td>read the source, not the summary</td>
+<td>2, 4, 6, 10</td>
+</tr>
+</tbody>
+</table></div>
+<p>None was found by trying settings.</p>
+<h2 id="mirror">Mirror</h2>
+<p>Each case's report is linked above. New failures of the project get a new entry here: symptom, wrong turns, test, truth, lesson.</p>
+<nav class="turn" aria-label="Previous and next"><a class="prev" href="24-evaluation.html"><small>Previous</small>24. Evaluation: how not to fool yourself</a><a class="next" href="26-research.html"><small>Next</small>26. Doing research in SLAM</a></nav>
+<footer><a href="https://github.com/waxz/slam-dev/blob/main/docs/cookbook/25-case-studies.md">This page on GitHub</a> · text and code: MIT</footer>
+</main></body></html>

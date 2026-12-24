@@ -1,0 +1,171 @@
+<!doctype html>
+<html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+<title>9. Pose graphs and factor graphs · The SLAM cookbook</title>
+<!-- made by code/build_html.py from 09-pose-graphs.md: edit that -->
+<link rel="stylesheet" href="book.css">
+<link rel="stylesheet" href="https://cdn.jsdelivr.net/npm/katex@0.16.11/dist/katex.min.css">
+<script defer src="https://cdn.jsdelivr.net/npm/katex@0.16.11/dist/katex.min.js"></script>
+<script defer src="book.js"></script>
+</head><body>
+<details class="menu"><summary>The SLAM cookbook</summary></details>
+<nav class="book" aria-label="Chapters"><p><a href="../index.html">slam-dev</a></p>
+<a href="index.html">Contents</a>
+<b>I · Foundations</b>
+<a href="01-what-is-slam.html"><i>1</i>What SLAM is</a>
+<a href="02-frames-and-poses.html"><i>2</i>Frames and poses</a>
+<a href="03-probability-and-filters.html"><i>3</i>Uncertainty and filters</a>
+<a href="04-least-squares.html"><i>4</i>Least squares</a>
+<a href="05-lie-groups.html"><i>5</i>SO(3) and SE(3)</a>
+<a href="06-ekf-slam.html"><i>6</i>EKF-SLAM and consistency</a>
+<b>II · A working system</b>
+<a href="07-scan-matching.html"><i>7</i>Scan matching</a>
+<a href="08-sensors.html"><i>8</i>Sensors and clocks</a>
+<a href="09-pose-graphs.html" class=here><i>9</i>Pose graphs and factor graphs</a>
+<a href="10-2d-slam.html"><i>10</i>A complete 2-D SLAM</a>
+<b>III · Lidar in 3-D</b>
+<a href="11-lidar-odometry.html"><i>11</i>Lidar odometry</a>
+<a href="12-imu.html"><i>12</i>IMU: error states, preintegration</a>
+<a href="13-lidar-inertial.html"><i>13</i>Lidar-inertial odometry</a>
+<a href="14-loops-and-global-maps.html"><i>14</i>Loop closure, global mapping</a>
+<b>IV · Cameras</b>
+<a href="15-camera-geometry.html"><i>15</i>Camera geometry</a>
+<a href="16-visual-odometry-and-ba.html"><i>16</i>Visual odometry, bundle adjustment</a>
+<a href="17-direct-methods.html"><i>17</i>Direct methods</a>
+<a href="18-feature-slam.html"><i>18</i>Feature-based SLAM</a>
+<a href="19-visual-inertial.html"><i>19</i>Visual-inertial odometry</a>
+<a href="20-learned-slam.html"><i>20</i>Learned SLAM</a>
+<a href="21-neural-and-gaussian-maps.html"><i>21</i>Neural and Gaussian maps</a>
+<b>V · Research</b>
+<a href="22-robust-and-certifiable.html"><i>22</i>Robust and certifiable estimation</a>
+<a href="23-observability-and-degeneracy.html"><i>23</i>Observability and degeneracy</a>
+<a href="24-evaluation.html"><i>24</i>Evaluation</a>
+<a href="25-case-studies.html"><i>25</i>Case studies</a>
+<a href="26-research.html"><i>26</i>Doing research</a>
+<a href="27-diagnosing-a-gap.html"><i>27</i>Diagnosing a gap to the baseline</a>
+<a href="28-anatomy-of-the-frameworks.html"><i>28</i>Anatomy of the frameworks</a>
+<a href="29-benchmarks-and-datasets.html"><i>29</i>Benchmarks, datasets, challenges</a>
+<a href="30-troubleshooting.html"><i>30</i>Troubleshooting: the complete guide</a>
+<a href="31-visual-slam-in-practice.html"><i>31</i>Visual SLAM in practice</a>
+<a href="32-camera-calibration.html"><i>32</i>Camera calibration</a>
+<b>More</b>
+<a href="MIRROR.html">Keeping book and project in step</a>
+<a href="READING.html">Reading list, and how it was read</a>
+</nav>
+<main>
+<h1 id="9-pose-graphs-and-factor-graphs">9. Pose graphs and factor graphs</h1>
+<details class="toc"><summary>On this page</summary><ul><li><a href="#the-picture">The picture</a></li><li><a href="#factor-graphs-the-general-form">Factor graphs: the general form</a></li><li><a href="#solving-it-elimination">Solving it: elimination</a></li><li><a href="#incremental-solving-isam2-in-four-sentences">Incremental solving: iSAM2 in four sentences</a></li><li><a href="#where-edges-and-weights-come-from">Where edges and weights come from</a></li><li><a href="#gauge">Gauge</a></li><li><a href="#exchanging-graphs-between-programs">Exchanging graphs between programs</a></li><li><a href="#exercises">Exercises</a></li><li><a href="#mirror">Mirror</a></li></ul></details>
+<p><em>Level: intermediate to advanced. Needs: chapters 4 and 5. Code: <a href="https://github.com/waxz/slam-dev/blob/main/docs/cookbook/code/ch09_posegraph.py"><code>code/ch09_posegraph.py</code></a>.</em></p>
+<p>Read next: Dellaert and Kaess, <em>Factor Graphs for Robot Perception</em> (2017); Kaess et al., <em>iSAM2</em> (2012).</p>
+<h2 id="the-picture">The picture</h2>
+<p>Keep the robot's past poses <span class="math">$T_1,\dots,T_n$</span> as unknowns (nodes). Each statement &quot;from pose <span class="math">$i$</span>, pose <span class="math">$j$</span> is at <span class="math">$Z_{ij}$</span>&quot; is a spring between them (edge), stiff if the statement is certain. Odometry gives a chain. A loop closure ties the ends together. Let the springs relax.</p>
+<p><span class="math">$$\min_{T_1\dots T_n}\ \sum_{(i,j)}\big\|\mathrm{Log}(Z_{ij}^{-1}T_i^{-1}T_j)\big\|^2_{\Sigma_{ij}}$$</span></p>
+<p>The map is not in the problem: once the poses are known, put each scan where its pose says.</p>
+<p>A simulated building, two laps, odometry with a small heading bias:</p>
+<div class="table"><table>
+<thead>
+<tr>
+<th></th>
+<th>position error</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td>odometry</td>
+<td>1.62 m</td>
+</tr>
+<tr>
+<td>+ 10 loop closures</td>
+<td><strong>0.425 m</strong></td>
+</tr>
+<tr>
+<td>+ one <em>false</em> loop, plain least squares</td>
+<td>7.686 m</td>
+</tr>
+<tr>
+<td>the same, with a robust kernel, starting from the good solution</td>
+<td>0.439 m</td>
+</tr>
+</tbody>
+</table></div>
+<p>One wrong statement ruins everything (chapter 22).</p>
+<h2 id="factor-graphs-the-general-form">Factor graphs: the general form</h2>
+<p>A <strong>factor graph</strong> has variables (poses, velocities, landmarks, biases) and factors (any residual on any subset). The posterior is the product of all factors; its negative logarithm is chapter 4's sum. Everything fits: IMU between two states, GPS on one pose, a scan match between two submaps, a prior.</p>
+<h2 id="solving-it-elimination">Solving it: elimination</h2>
+<p>Order the variables. Eliminate the first: collect the factors that touch it, express it as a function of its neighbours, and leave a new factor on those neighbours. Repeat. That <em>is</em> sparse Cholesky (or QR), seen on the graph. New factors between neighbours are the <strong>fill-in</strong>, and the order decides how many. Finding the best order is NP-hard; heuristics (COLAMD, nested dissection) are good: in the book of Dellaert and Kaess a reordering cuts the non-zeros of <span class="math">$R$</span> from about 2.8 million to 0.25 million.</p>
+<p><strong>Marginalising</strong> a variable is eliminating it and forgetting its conditional: the Schur complement again.</p>
+<h2 id="incremental-solving-isam2-in-four-sentences">Incremental solving: iSAM2 in four sentences</h2>
+<p>The result of elimination can be arranged as a tree of cliques, the <strong>Bayes tree</strong>. A new measurement changes only the cliques on the paths from its variables to the root. Take that top part off, turn it back into factors, add the new ones, eliminate again, and hang the untouched subtrees back. Relinearise a variable only when its correction exceeds a threshold (0.1 by default), and update every so many steps (10 by default).</p>
+<p>Traps: the default threshold compares radians and metres with the same number (0.1 rad = 5.7°, 0.1 m). One <code>update()</code> is one Gauss–Newton step, not convergence: after a loop closure call it several times. Loop closures still touch most of the tree: on City20000 the mean step takes 16 ms, the longest 1125 ms (iSAM2, Table 1).</p>
+<h2 id="where-edges-and-weights-come-from">Where edges and weights come from</h2>
+<ul>
+<li><strong>Odometry edge:</strong> <span class="math">$Z=T_{i}^{-1}T_{i+1}$</span> from the front end. Noise grows with distance and turn.</li>
+<li><strong>Loop edge:</strong> from registration (chapter 14).</li>
+<li><strong>Weights decide the result</strong> as soon as edges disagree. The Gauss–Newton Hessian of a scan match is too optimistic, since it ignores that pairs could change; fixed sigmas ignore degenerate directions. A recent study (Gupta et al. 2026, Table I) on a bridge sequence: 16.8 m with sampled information, 35.7 m with the ICP Hessian, <strong>107 m</strong> with identity weights. In a town: 1.89, 1.96, 1.94 m. Weights matter exactly where geometry is poor.</li>
+</ul>
+<h2 id="gauge">Gauge</h2>
+<p>Move the whole graph rigidly: no residual changes. So <span class="math">$H$</span> is singular in 6 directions. Fix one pose (this book), add a prior, or damp. With gravity (IMU), only 4 are free.</p>
+<h2 id="exchanging-graphs-between-programs">Exchanging graphs between programs</h2>
+<div class="table"><table>
+<thead>
+<tr>
+<th></th>
+<th>residual order</th>
+<th>perturbation</th>
+<th>rotation error</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td>g2o <code>EdgeSE3</code></td>
+<td>translation, rotation</td>
+<td>right</td>
+<td><strong>vector part of the quaternion</strong> = half the angle</td>
+</tr>
+<tr>
+<td>GTSAM <code>BetweenFactor&lt;Pose3&gt;</code></td>
+<td>rotation, translation</td>
+<td>right</td>
+<td>rotation vector</td>
+</tr>
+<tr>
+<td>Ceres example</td>
+<td>translation, rotation</td>
+<td>left on the quaternion</td>
+<td>2 × quaternion part</td>
+</tr>
+<tr>
+<td>slam-dev <code>edge_residual</code></td>
+<td>rotation, translation</td>
+<td>left</td>
+<td>rotation vector</td>
+</tr>
+</tbody>
+</table></div>
+<p>Consequences, derived and worth testing on your data: a <code>.g2o</code> file read by g2o gives rotations <strong>4 times less weight</strong> than the same file read by GTSAM. Cartographer's &quot;weights&quot; multiply the residual, so information is the weight <em>squared</em>: a loop weight of 1.1e4 means <span class="math">$\sigma=0.09$</span> mm. And GTSAM's between factor omits the derivative of the logarithm by default, so a numeric Jacobian test at a large residual &quot;fails&quot;.</p>
+<h2 id="exercises">Exercises</h2>
+<ol>
+<li>Derive <span class="math">$\partial r/\partial\xi_i=-J_r^{-1}\mathrm{Ad}_{T_j^{-1}T_i}$</span>, and run the numeric check in the code.</li>
+<li>The loops in the demo join lap 2 to lap 1. Why does 0.4 m of error remain? (Nothing measures the shape of lap 1.)</li>
+<li>Give the loops 10 times larger sigmas. Then 10 times smaller. Which one hides a problem?</li>
+</ol>
+<h2 id="mirror">Mirror</h2>
+<div class="table"><table>
+
+<tbody>
+<tr>
+<td>project code</td>
+<td><code>SparseLM</code>, <code>PoseGraphBackend</code> in <code>l3d/backend.hpp</code>; the 2-D back end in <code>cpp_frontend</code></td>
+</tr>
+<tr>
+<td>experiments</td>
+<td><code>docs/decoupled_backend.md</code>, <code>docs/cases/backend3d.md</code></td>
+</tr>
+<tr>
+<td>what it taught us</td>
+<td>our loop sigmas are isotropic and ignore the matched points; on Newer College this did not matter, on a bridge it would</td>
+</tr>
+</tbody>
+</table></div>
+<nav class="turn" aria-label="Previous and next"><a class="prev" href="08-sensors.html"><small>Previous</small>8. Sensors, clocks and the shape of errors</a><a class="next" href="10-2d-slam.html"><small>Next</small>10. A complete 2-D SLAM on a real robot</a></nav>
+<footer><a href="https://github.com/waxz/slam-dev/blob/main/docs/cookbook/09-pose-graphs.md">This page on GitHub</a> · text and code: MIT</footer>
+</main></body></html>

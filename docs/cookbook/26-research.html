@@ -1,0 +1,213 @@
+<!doctype html>
+<html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+<title>26. Doing research in SLAM · The SLAM cookbook</title>
+<!-- made by code/build_html.py from 26-research.md: edit that -->
+<link rel="stylesheet" href="book.css">
+<link rel="stylesheet" href="https://cdn.jsdelivr.net/npm/katex@0.16.11/dist/katex.min.css">
+<script defer src="https://cdn.jsdelivr.net/npm/katex@0.16.11/dist/katex.min.js"></script>
+<script defer src="book.js"></script>
+</head><body>
+<details class="menu"><summary>The SLAM cookbook</summary></details>
+<nav class="book" aria-label="Chapters"><p><a href="../index.html">slam-dev</a></p>
+<a href="index.html">Contents</a>
+<b>I · Foundations</b>
+<a href="01-what-is-slam.html"><i>1</i>What SLAM is</a>
+<a href="02-frames-and-poses.html"><i>2</i>Frames and poses</a>
+<a href="03-probability-and-filters.html"><i>3</i>Uncertainty and filters</a>
+<a href="04-least-squares.html"><i>4</i>Least squares</a>
+<a href="05-lie-groups.html"><i>5</i>SO(3) and SE(3)</a>
+<a href="06-ekf-slam.html"><i>6</i>EKF-SLAM and consistency</a>
+<b>II · A working system</b>
+<a href="07-scan-matching.html"><i>7</i>Scan matching</a>
+<a href="08-sensors.html"><i>8</i>Sensors and clocks</a>
+<a href="09-pose-graphs.html"><i>9</i>Pose graphs and factor graphs</a>
+<a href="10-2d-slam.html"><i>10</i>A complete 2-D SLAM</a>
+<b>III · Lidar in 3-D</b>
+<a href="11-lidar-odometry.html"><i>11</i>Lidar odometry</a>
+<a href="12-imu.html"><i>12</i>IMU: error states, preintegration</a>
+<a href="13-lidar-inertial.html"><i>13</i>Lidar-inertial odometry</a>
+<a href="14-loops-and-global-maps.html"><i>14</i>Loop closure, global mapping</a>
+<b>IV · Cameras</b>
+<a href="15-camera-geometry.html"><i>15</i>Camera geometry</a>
+<a href="16-visual-odometry-and-ba.html"><i>16</i>Visual odometry, bundle adjustment</a>
+<a href="17-direct-methods.html"><i>17</i>Direct methods</a>
+<a href="18-feature-slam.html"><i>18</i>Feature-based SLAM</a>
+<a href="19-visual-inertial.html"><i>19</i>Visual-inertial odometry</a>
+<a href="20-learned-slam.html"><i>20</i>Learned SLAM</a>
+<a href="21-neural-and-gaussian-maps.html"><i>21</i>Neural and Gaussian maps</a>
+<b>V · Research</b>
+<a href="22-robust-and-certifiable.html"><i>22</i>Robust and certifiable estimation</a>
+<a href="23-observability-and-degeneracy.html"><i>23</i>Observability and degeneracy</a>
+<a href="24-evaluation.html"><i>24</i>Evaluation</a>
+<a href="25-case-studies.html"><i>25</i>Case studies</a>
+<a href="26-research.html" class=here><i>26</i>Doing research</a>
+<a href="27-diagnosing-a-gap.html"><i>27</i>Diagnosing a gap to the baseline</a>
+<a href="28-anatomy-of-the-frameworks.html"><i>28</i>Anatomy of the frameworks</a>
+<a href="29-benchmarks-and-datasets.html"><i>29</i>Benchmarks, datasets, challenges</a>
+<a href="30-troubleshooting.html"><i>30</i>Troubleshooting: the complete guide</a>
+<a href="31-visual-slam-in-practice.html"><i>31</i>Visual SLAM in practice</a>
+<a href="32-camera-calibration.html"><i>32</i>Camera calibration</a>
+<b>More</b>
+<a href="MIRROR.html">Keeping book and project in step</a>
+<a href="READING.html">Reading list, and how it was read</a>
+</nav>
+<main>
+<h1 id="26-doing-research-in-slam">26. Doing research in SLAM</h1>
+<details class="toc"><summary>On this page</summary><ul><li><a href="#the-workflow">The workflow</a></li><li><a href="#reading-a-paper">Reading a paper</a></li><li><a href="#why-has-nobody-done-it">Why has nobody done it?</a></li><li><a href="#open-problems-as-named-by-the-authors">Open problems, as named by the authors</a></li><li><a href="#this-projects-own-questions">This project's own questions</a></li><li><a href="#writing">Writing</a></li><li><a href="#mirror">Mirror</a></li></ul></details>
+<p><em>Level: PhD.</em></p>
+<h2 id="the-workflow">The workflow</h2>
+<p>In full in <a href="https://github.com/waxz/slam-dev/blob/main/docs/research_workflow.md"><code>docs/research_workflow.md</code></a>:</p>
+<p><strong>frame → audit → observe → attribute → survey → plan → prove → measure → conclude</strong></p>
+<p>Three rules carry most of the weight:</p>
+<ol>
+<li><strong>Headroom first.</strong> What would a perfect version gain? (Case 8.)</li>
+<li><strong>Criteria before results.</strong> Write down what counts as success, and freeze it.</li>
+<li><strong>Prove it small.</strong> A synthetic case with a known answer; then stored data with an injected error; then the shortest real stretch that contains the failure; only then the benchmark.</li>
+</ol>
+<h2 id="reading-a-paper">Reading a paper</h2>
+<ol>
+<li>The tables, before the text. Which baselines, run by whom, tuned how?</li>
+<li>What assumption makes it work, and where does it break?</li>
+<li>The code, against the equations. Nearly every repository read for this book differs from its paper in something that matters:</li>
+</ol>
+<div class="table"><table>
+<thead>
+<tr>
+<th>system</th>
+<th>the paper says</th>
+<th>the code does</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td>LIO-SAM</td>
+<td>one tightly coupled graph</td>
+<td>two graphs; lidar poses enter the IMU graph as a prior</td>
+</tr>
+<tr>
+<td>A-LOAM</td>
+<td>removes motion distortion</td>
+<td><code>DISTORTION 0</code></td>
+</tr>
+<tr>
+<td>KISS-ICP</td>
+<td>kernel <span class="math">$\sigma/3$</span></td>
+<td>three times wider</td>
+</tr>
+<tr>
+<td>VINS-Mono</td>
+<td>Huber; checks excitation</td>
+<td>Cauchy; the check only prints</td>
+</tr>
+<tr>
+<td>ORB-SLAM3</td>
+<td>scale refinement until 75 s</td>
+<td>the last three windows cannot run</td>
+</tr>
+<tr>
+<td>DSO</td>
+<td>–</td>
+<td>marginal information × 0.25</td>
+</tr>
+<tr>
+<td>DROID-SLAM</td>
+<td>global BA in a second thread</td>
+<td>after the last frame, by default</td>
+</tr>
+<tr>
+<td>NICE-SLAM</td>
+<td>tracks with the coarse level</td>
+<td>never uses it in tracking</td>
+</tr>
+<tr>
+<td>SplaTAM</td>
+<td>ATE RMSE</td>
+<td>a mean, of another quantity</td>
+</tr>
+<tr>
+<td>GTSAM's GNC</td>
+<td>warm start</td>
+<td>restarts from the initial guess</td>
+</tr>
+</tbody>
+</table></div>
+<p>These come from reading; we ran none of them to measure the effect. Differences are often improvements the authors found later. The point: <em>the code is the method</em>.</p>
+<h2 id="why-has-nobody-done-it">Why has nobody done it?</h2>
+<p>Ask it about every idea you like. Usual answers: tried and failed (search theses and issue trackers); too slow then, fine now; a hidden assumption; nobody had the problem; you used the wrong words. &quot;I found nothing&quot; is the weakest.</p>
+<h2 id="open-problems-as-named-by-the-authors">Open problems, as named by the authors</h2>
+<div class="table"><table>
+<thead>
+<tr>
+<th>problem</th>
+<th>who says so</th>
+<th>how to start</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td>degeneracy longer than the smoother's window</td>
+<td>GLIM</td>
+<td>learned motion priors, other sensors; simulate a corridor first</td>
+</tr>
+<tr>
+<td>honest covariance of a scan match, in real time</td>
+<td>GLIM, Gupta et al. 2026</td>
+<td>sample the cost; compare with NEES</td>
+</tr>
+<tr>
+<td>guarantees <em>with</em> outliers</td>
+<td>SE-Sync, GNC</td>
+<td>small graphs, certified</td>
+</tr>
+<tr>
+<td>loop closure in Gaussian and neural maps</td>
+<td>NICE-SLAM, MonoGS</td>
+<td>submaps, or points tied to frames</td>
+</tr>
+<tr>
+<td>refining geometry, not only poses, in learned SLAM</td>
+<td>MASt3R-SLAM</td>
+<td></td>
+</tr>
+<tr>
+<td>long-term maps: what to keep, what to forget</td>
+<td>Cadena et al. 2016</td>
+<td>repeat visits over months</td>
+</tr>
+<tr>
+<td>knowing that you fail</td>
+<td>Cadena et al. 2016</td>
+<td>chapter 23's measures as a trained or tested alarm</td>
+</tr>
+<tr>
+<td>evaluation with causal poses</td>
+<td>this book's reading of the learned systems</td>
+<td>log the pose <em>at the time</em>; easy, useful, rarely done</td>
+</tr>
+</tbody>
+</table></div>
+<h2 id="this-projects-own-questions">This project's own questions</h2>
+<ol>
+<li>Answered in part (chapter 27): our vertical drift at 138–212 s of math-hard is a tilt error of 0.2–0.3°. Still open: why GLIM holds its tilt. Matching against many keyframes, delayed fixing, or the accelerometer?</li>
+<li>Would an iterated filter (chapter 13) help, and is it consistent (chapter 6)?</li>
+<li>Visual SLAM on the same recordings, with lidar as reference.</li>
+</ol>
+<h2 id="writing">Writing</h2>
+<p>State the failure your method fixes, show it, show the ablation that proves which part fixes it, show where it does not help. Publish the configuration you ran.</p>
+<h2 id="mirror">Mirror</h2>
+<div class="table"><table>
+
+<tbody>
+<tr>
+<td>project</td>
+<td><code>docs/research_workflow.md</code>, <code>docs/cases/</code></td>
+</tr>
+<tr>
+<td>feedback</td>
+<td>each closed case updates chapter 25 and the table of questions above</td>
+</tr>
+</tbody>
+</table></div>
+<nav class="turn" aria-label="Previous and next"><a class="prev" href="25-case-studies.html"><small>Previous</small>25. Case studies: twenty failures and what found them</a><a class="next" href="27-diagnosing-a-gap.html"><small>Next</small>27. Diagnosing a gap to the baseline</a></nav>
+<footer><a href="https://github.com/waxz/slam-dev/blob/main/docs/cookbook/26-research.md">This page on GitHub</a> · text and code: MIT</footer>
+</main></body></html>

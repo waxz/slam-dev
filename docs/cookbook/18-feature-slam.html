@@ -1,0 +1,164 @@
+<!doctype html>
+<html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+<title>18. Feature-based SLAM: from PTAM to ORB-SLAM3 · The SLAM cookbook</title>
+<!-- made by code/build_html.py from 18-feature-slam.md: edit that -->
+<link rel="stylesheet" href="book.css">
+<link rel="stylesheet" href="https://cdn.jsdelivr.net/npm/katex@0.16.11/dist/katex.min.css">
+<script defer src="https://cdn.jsdelivr.net/npm/katex@0.16.11/dist/katex.min.js"></script>
+<script defer src="book.js"></script>
+</head><body>
+<details class="menu"><summary>The SLAM cookbook</summary></details>
+<nav class="book" aria-label="Chapters"><p><a href="../index.html">slam-dev</a></p>
+<a href="index.html">Contents</a>
+<b>I · Foundations</b>
+<a href="01-what-is-slam.html"><i>1</i>What SLAM is</a>
+<a href="02-frames-and-poses.html"><i>2</i>Frames and poses</a>
+<a href="03-probability-and-filters.html"><i>3</i>Uncertainty and filters</a>
+<a href="04-least-squares.html"><i>4</i>Least squares</a>
+<a href="05-lie-groups.html"><i>5</i>SO(3) and SE(3)</a>
+<a href="06-ekf-slam.html"><i>6</i>EKF-SLAM and consistency</a>
+<b>II · A working system</b>
+<a href="07-scan-matching.html"><i>7</i>Scan matching</a>
+<a href="08-sensors.html"><i>8</i>Sensors and clocks</a>
+<a href="09-pose-graphs.html"><i>9</i>Pose graphs and factor graphs</a>
+<a href="10-2d-slam.html"><i>10</i>A complete 2-D SLAM</a>
+<b>III · Lidar in 3-D</b>
+<a href="11-lidar-odometry.html"><i>11</i>Lidar odometry</a>
+<a href="12-imu.html"><i>12</i>IMU: error states, preintegration</a>
+<a href="13-lidar-inertial.html"><i>13</i>Lidar-inertial odometry</a>
+<a href="14-loops-and-global-maps.html"><i>14</i>Loop closure, global mapping</a>
+<b>IV · Cameras</b>
+<a href="15-camera-geometry.html"><i>15</i>Camera geometry</a>
+<a href="16-visual-odometry-and-ba.html"><i>16</i>Visual odometry, bundle adjustment</a>
+<a href="17-direct-methods.html"><i>17</i>Direct methods</a>
+<a href="18-feature-slam.html" class=here><i>18</i>Feature-based SLAM</a>
+<a href="19-visual-inertial.html"><i>19</i>Visual-inertial odometry</a>
+<a href="20-learned-slam.html"><i>20</i>Learned SLAM</a>
+<a href="21-neural-and-gaussian-maps.html"><i>21</i>Neural and Gaussian maps</a>
+<b>V · Research</b>
+<a href="22-robust-and-certifiable.html"><i>22</i>Robust and certifiable estimation</a>
+<a href="23-observability-and-degeneracy.html"><i>23</i>Observability and degeneracy</a>
+<a href="24-evaluation.html"><i>24</i>Evaluation</a>
+<a href="25-case-studies.html"><i>25</i>Case studies</a>
+<a href="26-research.html"><i>26</i>Doing research</a>
+<a href="27-diagnosing-a-gap.html"><i>27</i>Diagnosing a gap to the baseline</a>
+<a href="28-anatomy-of-the-frameworks.html"><i>28</i>Anatomy of the frameworks</a>
+<a href="29-benchmarks-and-datasets.html"><i>29</i>Benchmarks, datasets, challenges</a>
+<a href="30-troubleshooting.html"><i>30</i>Troubleshooting: the complete guide</a>
+<a href="31-visual-slam-in-practice.html"><i>31</i>Visual SLAM in practice</a>
+<a href="32-camera-calibration.html"><i>32</i>Camera calibration</a>
+<b>More</b>
+<a href="MIRROR.html">Keeping book and project in step</a>
+<a href="READING.html">Reading list, and how it was read</a>
+</nav>
+<main>
+<h1 id="18-feature-based-slam-from-ptam-to-orb-slam3">18. Feature-based SLAM: from PTAM to ORB-SLAM3</h1>
+<details class="toc"><summary>On this page</summary><ul><li><a href="#ptam-two-threads">PTAM: two threads</a></li><li><a href="#orb-slam-one-feature-for-everything">ORB-SLAM: one feature for everything</a></li><li><a href="#finding-places-bags-of-binary-words">Finding places: bags of binary words</a></li><li><a href="#orb-slam3-adds">ORB-SLAM3 adds</a></li><li><a href="#paper-against-code">Paper against code</a></li><li><a href="#we-ran-it">We ran it</a></li><li><a href="#where-it-fails">Where it fails</a></li><li><a href="#exercises">Exercises</a></li><li><a href="#mirror">Mirror</a></li></ul></details>
+<p><em>Level: advanced. Needs: chapters 9, 15, 16.</em></p>
+<p>Sources: Klein and Murray 2007 (PTAM); Mur-Artal et al. 2015, 2017; Campos et al. 2021 (arXiv 1502.00956, 1610.06475, 2007.11898); code <code>ORB_SLAM3</code> at <code>4452a3c</code>.</p>
+<h2 id="ptam-two-threads">PTAM: two threads</h2>
+<p>Tracking must finish in 33 ms, mapping may take longer. So separate them. <strong>Tracking</strong> estimates each frame against a map that it takes for granted; <strong>mapping</strong> works on selected keyframes with bundle adjustment. In its test, 6 mm of error against 135 mm for an EKF with 114 points. All later systems have this shape. Limits: small rooms, a user who starts it by hand, no loop closure.</p>
+<h2 id="orb-slam-one-feature-for-everything">ORB-SLAM: one feature for everything</h2>
+<p>ORB = FAST corners with an orientation + a rotated 256-bit BRIEF descriptor, compared by counting different bits. The same features serve tracking, mapping, relocalisation and loops.</p>
+<p><strong>The covisibility graph</strong> makes cost independent of the map's size. Keyframes are joined if they share at least 15 points. Track and optimise only the neighbourhood. The <strong>essential graph</strong> (spanning tree + edges with ≥ 100 shared points + loops) is the small graph used at loop closure.</p>
+<p><strong>Create generously, cull severely.</strong> New points must be found in at least 25 % of the frames that should see them, and by 3 keyframes. A keyframe goes when 90 % of its points are seen by 3 others.</p>
+<p><strong>Four kinds of data association</strong> (the best idea to take home from the ORB-SLAM3 paper):</p>
+<div class="table"><table>
+<thead>
+<tr>
+<th></th>
+<th>matches against</th>
+<th>effect</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td>short term</td>
+<td>the last frames</td>
+<td>odometry; drifts</td>
+</tr>
+<tr>
+<td><strong>mid term</strong></td>
+<td>the nearby map</td>
+<td><em>no drift</em> while you stay in the area</td>
+</tr>
+<tr>
+<td>long term</td>
+<td>an old place (loop, relocalisation)</td>
+<td>removes drift</td>
+</tr>
+<tr>
+<td>multi map</td>
+<td>another session's map</td>
+<td>merges maps</td>
+</tr>
+</tbody>
+</table></div>
+<p>Pure odometry (DSO, VINS-Mono) has only the first. Much of ORB-SLAM's accuracy in rooms comes from the second.</p>
+<h2 id="finding-places-bags-of-binary-words">Finding places: bags of binary words</h2>
+<p>Cluster millions of descriptors into a tree (<span class="math">$10^6$</span> words, 6 levels of 10). An image becomes a sparse histogram of words, weighted by rarity, <span class="math">$\ln(N/N_i)$</span>. Similarity: <span class="math">$s(v,w)=1-\frac12\|v-w\|_1$</span>, computed only over shared words through an inverted index. The first candidate is right only 50–80 % of the time; geometry must confirm. ORB-SLAM 1 demanded three consecutive detections: 100 % precision, 30–40 % recall. ORB-SLAM3 checks three <em>covisible</em> keyframes at once instead: faster, higher recall.</p>
+<h2 id="orb-slam3-adds">ORB-SLAM3 adds</h2>
+<ul>
+<li><strong>IMU</strong> (chapter 19), with an initialisation that is itself a MAP problem.</li>
+<li><strong>Atlas:</strong> lost? Start a new map, merge when a place is recognised.</li>
+<li>Abstract camera models (fisheye).</li>
+</ul>
+<p>EuRoC, average position error (its Table II): mono 0.041 m (without the hardest sequence), stereo 0.084 (with it: 0.52 there), mono-inertial 0.043, stereo-inertial <strong>0.035</strong>. DSO 0.60, VINS-Mono 0.11, all as run or cited by the authors.</p>
+<h2 id="paper-against-code">Paper against code</h2>
+<p>Reading 20 000 lines so that you need not:</p>
+<ol>
+<li>
+<p>Scale refinement is described for up to 75 s. In the code the windows at 55, 65 and 75 s lie inside a block <code>if (mTinit &lt; 50)</code>: they can never run (<code>LocalMapping.cc:200–237</code>).</p>
+</li>
+<li>
+<p>Loop detection is off in inertial mode until the third initialisation stage, and in maps under 12 keyframes.</p>
+</li>
+<li>
+<p>One of the two loop paths refines a similarity transform and then builds its result from the <em>unrefined</em> one (<code>LoopClosing.cc:556–570</code>).</p>
+</li>
+<li>
+<p>The edge that ties the inertial window to the frozen past is weakened by 100 and gets a Huber kernel, &quot;to avoid accumulating error due to fixing variables&quot;.</p>
+</li>
+<li>
+<p><strong>In fisheye stereo mode, points with less than 1.15° between the two rays are dropped</strong> (<code>KannalaBrandt8.cpp</code>, <code>cosParallaxRays &gt; 0.9998</code>). For a pair 11 cm apart: everything beyond 5.5 m. On our first image 24 of the possible points were left; with rectified images 533. This limit is not a setting.</p>
+</li>
+<li>
+<p>Its rectified mode crashes when it prints the settings (<code>Settings.cc</code>: the second camera is not set).</p>
+</li>
+</ol>
+<p>None of this makes it a bad system; it is the reference. It shows why <em>reproducing from the paper</em> gives different numbers.</p>
+<h2 id="we-ran-it">We ran it</h2>
+<p>Three runs on each of five handheld recordings, in chapter 31. In short: outdoors 0.2–1 m over 250 m; on a dark staircase and under hard shaking the stereo version loses the track and its result covers under 30 % of the path; the IMU version keeps 90 % and more, but two of three runs on the stairs crashed.</p>
+<h2 id="where-it-fails">Where it fails</h2>
+<p>Blank walls, blur, darkness (TartanAir's hard sequences: 13–25 % success), pure rotation while exploring, highways. When it fails, it stops: a failure you can see. Lidar and inertial systems drift silently.</p>
+<h2 id="exercises">Exercises</h2>
+<ol>
+<li>Why does a loop closure in monocular SLAM need 7 numbers per keyframe?</li>
+<li>Design the culling rule for a robot that patrols the same corridor for a year. What must grow, what must not?</li>
+<li>Read <code>Tracking::NeedNewKeyFrame</code>. Write its rule as one sentence.</li>
+</ol>
+<h2 id="mirror">Mirror</h2>
+<div class="table"><table>
+
+<tbody>
+<tr>
+<td>our baseline</td>
+<td><a href="https://github.com/waxz/orbslam3-dev">orbslam3-dev</a>: headless, no ROS; chapter 31</td>
+</tr>
+<tr>
+<td>project code</td>
+<td><code>vslam/cpp</code>: places by hashed descriptors, loops proven by patches, global adjustment (chapter 31, step 7). For the lidar, the 2-D and 3-D front ends match against a <em>local</em> map: that is mid-term association; our loops are the long-term one</td>
+</tr>
+<tr>
+<td>idea to test</td>
+<td>covisibility instead of distance for choosing submap neighbours</td>
+</tr>
+<tr>
+<td>licence</td>
+<td>GPLv3: read and learn, do not copy into slam-dev (MIT)</td>
+</tr>
+</tbody>
+</table></div>
+<nav class="turn" aria-label="Previous and next"><a class="prev" href="17-direct-methods.html"><small>Previous</small>17. Direct methods: use the pixels themselves</a><a class="next" href="19-visual-inertial.html"><small>Next</small>19. Visual-inertial odometry</a></nav>
+<footer><a href="https://github.com/waxz/slam-dev/blob/main/docs/cookbook/18-feature-slam.md">This page on GitHub</a> · text and code: MIT</footer>
+</main></body></html>

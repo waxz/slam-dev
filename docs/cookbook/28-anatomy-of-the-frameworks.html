@@ -1,0 +1,751 @@
+<!doctype html>
+<html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+<title>28. Anatomy of the frameworks · The SLAM cookbook</title>
+<!-- made by code/build_html.py from 28-anatomy-of-the-frameworks.md: edit that -->
+<link rel="stylesheet" href="book.css">
+<link rel="stylesheet" href="https://cdn.jsdelivr.net/npm/katex@0.16.11/dist/katex.min.css">
+<script defer src="https://cdn.jsdelivr.net/npm/katex@0.16.11/dist/katex.min.js"></script>
+<script defer src="book.js"></script>
+</head><body>
+<details class="menu"><summary>The SLAM cookbook</summary></details>
+<nav class="book" aria-label="Chapters"><p><a href="../index.html">slam-dev</a></p>
+<a href="index.html">Contents</a>
+<b>I · Foundations</b>
+<a href="01-what-is-slam.html"><i>1</i>What SLAM is</a>
+<a href="02-frames-and-poses.html"><i>2</i>Frames and poses</a>
+<a href="03-probability-and-filters.html"><i>3</i>Uncertainty and filters</a>
+<a href="04-least-squares.html"><i>4</i>Least squares</a>
+<a href="05-lie-groups.html"><i>5</i>SO(3) and SE(3)</a>
+<a href="06-ekf-slam.html"><i>6</i>EKF-SLAM and consistency</a>
+<b>II · A working system</b>
+<a href="07-scan-matching.html"><i>7</i>Scan matching</a>
+<a href="08-sensors.html"><i>8</i>Sensors and clocks</a>
+<a href="09-pose-graphs.html"><i>9</i>Pose graphs and factor graphs</a>
+<a href="10-2d-slam.html"><i>10</i>A complete 2-D SLAM</a>
+<b>III · Lidar in 3-D</b>
+<a href="11-lidar-odometry.html"><i>11</i>Lidar odometry</a>
+<a href="12-imu.html"><i>12</i>IMU: error states, preintegration</a>
+<a href="13-lidar-inertial.html"><i>13</i>Lidar-inertial odometry</a>
+<a href="14-loops-and-global-maps.html"><i>14</i>Loop closure, global mapping</a>
+<b>IV · Cameras</b>
+<a href="15-camera-geometry.html"><i>15</i>Camera geometry</a>
+<a href="16-visual-odometry-and-ba.html"><i>16</i>Visual odometry, bundle adjustment</a>
+<a href="17-direct-methods.html"><i>17</i>Direct methods</a>
+<a href="18-feature-slam.html"><i>18</i>Feature-based SLAM</a>
+<a href="19-visual-inertial.html"><i>19</i>Visual-inertial odometry</a>
+<a href="20-learned-slam.html"><i>20</i>Learned SLAM</a>
+<a href="21-neural-and-gaussian-maps.html"><i>21</i>Neural and Gaussian maps</a>
+<b>V · Research</b>
+<a href="22-robust-and-certifiable.html"><i>22</i>Robust and certifiable estimation</a>
+<a href="23-observability-and-degeneracy.html"><i>23</i>Observability and degeneracy</a>
+<a href="24-evaluation.html"><i>24</i>Evaluation</a>
+<a href="25-case-studies.html"><i>25</i>Case studies</a>
+<a href="26-research.html"><i>26</i>Doing research</a>
+<a href="27-diagnosing-a-gap.html"><i>27</i>Diagnosing a gap to the baseline</a>
+<a href="28-anatomy-of-the-frameworks.html" class=here><i>28</i>Anatomy of the frameworks</a>
+<a href="29-benchmarks-and-datasets.html"><i>29</i>Benchmarks, datasets, challenges</a>
+<a href="30-troubleshooting.html"><i>30</i>Troubleshooting: the complete guide</a>
+<a href="31-visual-slam-in-practice.html"><i>31</i>Visual SLAM in practice</a>
+<a href="32-camera-calibration.html"><i>32</i>Camera calibration</a>
+<b>More</b>
+<a href="MIRROR.html">Keeping book and project in step</a>
+<a href="READING.html">Reading list, and how it was read</a>
+</nav>
+<main>
+<h1 id="28-anatomy-of-the-frameworks">28. Anatomy of the frameworks</h1>
+<details class="toc"><summary>On this page</summary><ul><li><a href="#1-the-common-skeleton">1. The common skeleton</a></li><li><a href="#2-one-paragraph-portraits">2. One-paragraph portraits</a></li><li><a href="#3-when-the-computer-is-too-slow">3. When the computer is too slow</a></li><li><a href="#4-preprocessing-side-by-side">4. Preprocessing, side by side</a></li><li><a href="#5-edge-cases-the-table-nobody-publishes">5. Edge cases: the table nobody publishes</a></li><li><a href="#6-twelve-traps-by-name">6. Twelve traps, by name</a></li><li><a href="#7-twelve-things-to-copy-as-ideas-mind-the-licences">7. Twelve things to copy (as ideas; mind the licences)</a></li><li><a href="#8-a-checklist-for-your-own-system">8. A checklist for your own system</a></li><li><a href="#9-the-mirror-turned-on-ourselves">9. The mirror turned on ourselves</a></li><li><a href="#exercises">Exercises</a></li><li><a href="#mirror">Mirror</a></li></ul></details>
+<p><em>Level: advanced to PhD. Needs: chapters 8 to 21, or curiosity about how real systems are built.</em></p>
+<p>A paper describes the estimator. A program is mostly the rest: threads, queues, unit conversions, and what happens when a message is missing. This chapter opens 23 systems and compares exactly that.</p>
+<p><strong>How to read it.</strong> Everything was <em>read</em> at fixed commits (<a href="READING.html">READING.md</a>), nothing was run. Statements marked ° are deductions from the code (&quot;this would follow&quot;), not observed. Line numbers are in the reading notes; the most striking ones were opened twice. Respect for the authors:
+these are research programs that work, given to us with source. The faults below are the kind every program has, ours included.</p>
+<h2 id="1-the-common-skeleton">1. The common skeleton</h2>
+<pre><code> driver ─► INPUT DOOR ─► SYNC ─► PREPROCESS ─► PREDICT ─► ASSOCIATE + SOLVE ─► GATE ─► MAP ─► KEYFRAME ─► BACK END
+            order, NaN,   IMU     range, voxel,  IMU or     points/pixels       is it    insert   enough       loops, BA,
+            units, gaps   covers  deskew, grey,  constant   to map              true?    or not   new?         graph
+                          sweep?  features       velocity
+</code></pre>
+<p>The boxes in capital letters that papers skip, <em>door</em>, <em>sync</em> and <em>gate</em>, are where robots fail.</p>
+<h2 id="2-one-paragraph-portraits">2. One-paragraph portraits</h2>
+<p><strong>Lidar</strong></p>
+<div class="table"><table>
+<thead>
+<tr>
+<th>system</th>
+<th>structure</th>
+<th>estimator</th>
+<th>what is special in the code</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td>LOAM (A-LOAM)</td>
+<td>3 processes</td>
+<td>scan to scan, then scan to map</td>
+<td>the slow stage drops, the fast one never; a correction <span class="math">$T_{map\leftarrow odom}$</span> joins them. Deskew switched off</td>
+</tr>
+<tr>
+<td>LIO-SAM</td>
+<td>4 processes</td>
+<td>matching + separate IMU graph + pose graph</td>
+<td>two outputs: one that jumps with loops, one that never does</td>
+</tr>
+<tr>
+<td>KISS-ICP</td>
+<td>1 object, 1 call</td>
+<td>point-to-point ICP</td>
+<td>a whole odometry in 30 lines; time needs no unit</td>
+</tr>
+<tr>
+<td>KISS-SLAM</td>
+<td>1 Python thread</td>
+<td>+ 100 m local maps, small graph</td>
+<td>the odometry is not touched, only restarted per map</td>
+</tr>
+<tr>
+<td>CT-ICP</td>
+<td>library</td>
+<td>two poses per sweep</td>
+<td>on failure, dumps sweep, map and guess to disk before dying</td>
+</tr>
+<tr>
+<td>DLIO</td>
+<td>IMU and lidar callbacks + helper</td>
+<td>GICP + observer</td>
+<td>background map building gives way to the real-time path</td>
+</tr>
+<tr>
+<td>FAST-LIO2</td>
+<td>1 thread</td>
+<td>iterated filter</td>
+<td>the classic &quot;wait until the IMU covers the sweep&quot;</td>
+</tr>
+<tr>
+<td>VoxelMap</td>
+<td>the same skeleton</td>
+<td>+ plane uncertainty</td>
+<td>as shipped: no deskew, no IMU</td>
+</tr>
+<tr>
+<td>FAST-LIVO2</td>
+<td>the same + camera</td>
+<td>lidar, then image update</td>
+<td>sweeps are cut again at image times</td>
+</tr>
+<tr>
+<td>GLIM</td>
+<td>3 worker threads</td>
+<td>fixed-lag smoother, matching factors</td>
+<td>best input door; repairs its own solver failures</td>
+</tr>
+<tr>
+<td>Cartographer</td>
+<td>caller + pool of 4</td>
+<td>grid matching, branch and bound</td>
+<td>a collator that orders all sensors before anything else</td>
+</tr>
+<tr>
+<td>PIN-SLAM</td>
+<td>1 Python process + GPU</td>
+<td>point to neural distance field</td>
+<td>a doubtful sweep never enters the map</td>
+</tr>
+</tbody>
+</table></div>
+<p><strong>Camera</strong></p>
+<div class="table"><table>
+<thead>
+<tr>
+<th>system</th>
+<th>structure</th>
+<th>estimator</th>
+<th>what is special in the code</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td>ORB-SLAM3</td>
+<td>3 threads + bundle adjustment on demand</td>
+<td>keyframe BA</td>
+<td>the keyframe decision is the pressure valve for a slow mapper</td>
+</tr>
+<tr>
+<td>DSO</td>
+<td>2 threads, or 1</td>
+<td>photometric window</td>
+<td>a written catch-up policy; double buffer between threads</td>
+</tr>
+<tr>
+<td>VINS-Mono</td>
+<td>3 processes</td>
+<td>sliding window</td>
+<td>the solver gets 40 ms, so results depend on the computer's load</td>
+</tr>
+<tr>
+<td>OpenVINS</td>
+<td>1 thread by default</td>
+<td>MSCKF</td>
+<td>handles every border case of IMU selection in one function</td>
+</tr>
+<tr>
+<td>Kimera-VIO</td>
+<td>1 thread per module, or all in one</td>
+<td>iSAM2 smoother</td>
+<td>the same code runs sequentially with one switch: testable</td>
+</tr>
+<tr>
+<td>DROID-SLAM</td>
+<td>1 (async: 2)</td>
+<td>learned flow + BA</td>
+<td>global optimisation after the last frame</td>
+</tr>
+<tr>
+<td>DPVO</td>
+<td>1 + reader</td>
+<td>learned patches + BA</td>
+<td>every rejected frame still gets a pose</td>
+</tr>
+<tr>
+<td>MASt3R-SLAM</td>
+<td>2 processes</td>
+<td>pointmaps + Sim(3) graph</td>
+<td>starts from one image, no motion needed</td>
+</tr>
+<tr>
+<td>SplaTAM, MonoGS, NICE-SLAM</td>
+<td>1 to 3</td>
+<td>rendering loss</td>
+<td>offline habits: first pose from the ground truth in two of three</td>
+</tr>
+</tbody>
+</table></div>
+<h2 id="3-when-the-computer-is-too-slow">3. When the computer is too slow</h2>
+<p>Three policies, three ways to fail:</p>
+<div class="table"><table>
+<thead>
+<tr>
+<th>policy</th>
+<th>who</th>
+<th>latency</th>
+<th>danger</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td><strong>drop</strong></td>
+<td>LIO-SAM, KISS-ICP (middleware), DLIO</td>
+<td>bounded</td>
+<td>a motion model &quot;per sweep&quot; is wrong after a gap</td>
+</tr>
+<tr>
+<td><strong>grow</strong></td>
+<td>FAST-LIO2, VoxelMap, FAST-LIVO2, VINS-Mono, OpenVINS, GLIM</td>
+<td>without limit</td>
+<td>memory, stale poses</td>
+</tr>
+<tr>
+<td><strong>block</strong></td>
+<td>Kimera (5 packets), DPVO (8), ours in replay</td>
+<td>bounded</td>
+<td>only for recordings; a live sensor does not wait</td>
+</tr>
+</tbody>
+</table></div>
+<p>LIO-SAM limits itself to one sweep per 0.15 s: a 10 Hz lidar is mapped at 5 Hz even on a fast machine°.</p>
+<p>Good rules seen in the code: drop in the <em>slow</em> stage only (A-LOAM); when dropping an image keep its IMU data (Kimera, ORB-SLAM3's ROS node); when dropping sweeps carry their odometry into the next prediction (our 2-D front end); predict per <em>second</em>, not per sweep (VoxelMap).</p>
+<p><strong>Determinism</strong> needs one thread, or a fixed order of hand-over. Of 23 systems about six can give the same output twice. Without it you cannot tell a change from luck (chapter 24).</p>
+<h2 id="4-preprocessing-side-by-side">4. Preprocessing, side by side</h2>
+<p><strong>Lidar</strong> (values as shipped)</p>
+<div class="table"><table>
+<thead>
+<tr>
+<th></th>
+<th>range (m)</th>
+<th>filter: size, which point</th>
+<th>deskew by, to</th>
+<th>IMU</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td>LIO-SAM</td>
+<td>1–1000</td>
+<td>0.4 surface, 0.2 edge; centroid</td>
+<td>gyro rotation only, first point</td>
+<td>9-axis required</td>
+</tr>
+<tr>
+<td>KISS-ICP</td>
+<td>0–100</td>
+<td>0.5, then 1.5; first</td>
+<td>last motion, end</td>
+<td>–</td>
+</tr>
+<tr>
+<td>CT-ICP</td>
+<td>none</td>
+<td>0.5; random</td>
+<td>estimated</td>
+<td>–</td>
+</tr>
+<tr>
+<td>DLIO</td>
+<td>box of 1 m cut out</td>
+<td>0.25; centroid, <em>in the world frame</em></td>
+<td>IMU, median point</td>
+<td>with lever arm</td>
+</tr>
+<tr>
+<td>FAST-LIO2</td>
+<td>from 0.5–4</td>
+<td>every 3rd–4th, then 0.5; centroid</td>
+<td>IMU, end</td>
+<td>scaled so that rest is 9.81</td>
+</tr>
+<tr>
+<td>VoxelMap</td>
+<td>none effective</td>
+<td>0.5; centroid</td>
+<td>none as shipped</td>
+<td>off</td>
+</tr>
+<tr>
+<td>FAST-LIVO2</td>
+<td>from 0.6–1</td>
+<td>0.1; centroid</td>
+<td>IMU, image time</td>
+<td>scaled</td>
+</tr>
+<tr>
+<td>PIN-SLAM</td>
+<td>2.5–80</td>
+<td>0.05, then 0.6; nearest the centre</td>
+<td>last motion, middle</td>
+<td>–</td>
+</tr>
+<tr>
+<td>GLIM</td>
+<td>0.5–100</td>
+<td>1.0 grid, 10 000 random</td>
+<td>IMU, start; again after smoothing</td>
+<td>unit detected</td>
+</tr>
+<tr>
+<td>Cartographer 2-D</td>
+<td>0–30</td>
+<td>0.025, adaptive until 200 points</td>
+<td>extrapolator</td>
+<td>gravity filter</td>
+</tr>
+<tr>
+<td>slam3d (ours)</td>
+<td>0.8–50</td>
+<td>0.3 → 0.1 until 1 500 points; first</td>
+<td>gyro, middle</td>
+<td>gyro only</td>
+</tr>
+</tbody>
+</table></div>
+<p><em>Which point represents a voxel?</em> <strong>First:</strong> a real measurement, cheap, depends on the order. <strong>Random:</strong> unbiased, needs a seed. <strong>Centroid:</strong> averages noise, but invents points off the surface at edges, and averages every other field too (time, ring). <strong>Nearest the centre:</strong> regular, costs a sort.</p>
+<p><strong>Camera</strong></p>
+<div class="table"><table>
+<thead>
+<tr>
+<th></th>
+<th>contrast</th>
+<th>detector</th>
+<th>tracks</th>
+<th>undistort</th>
+<th>outliers</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td>ORB-SLAM3</td>
+<td>–</td>
+<td>FAST 20, retry 7; 1 200</td>
+<td>descriptors</td>
+<td>points</td>
+<td>χ² in 4 rounds</td>
+</tr>
+<tr>
+<td>DSO</td>
+<td>response, vignette</td>
+<td>gradient; 2 000</td>
+<td>direct</td>
+<td>image</td>
+<td>Huber, energy</td>
+</tr>
+<tr>
+<td>VINS-Mono</td>
+<td>CLAHE</td>
+<td>Shi-Tomasi; 150, 30 px apart</td>
+<td>KLT 21 px</td>
+<td>points</td>
+<td>fundamental matrix, 1 px</td>
+</tr>
+<tr>
+<td>OpenVINS</td>
+<td>equalisation</td>
+<td>FAST; 200 in 5×5 cells</td>
+<td>KLT 15 px</td>
+<td>points</td>
+<td>the same + χ² 95 %</td>
+</tr>
+<tr>
+<td>Kimera</td>
+<td>off</td>
+<td>Shi-Tomasi; 300</td>
+<td>KLT 24 px, started by the gyro</td>
+<td>points</td>
+<td>2-point RANSAC with the gyro</td>
+</tr>
+<tr>
+<td>DROID, DPVO</td>
+<td>network norm</td>
+<td>all, or 96 random patches</td>
+<td>learned</td>
+<td>image</td>
+<td>learned weights</td>
+</tr>
+</tbody>
+</table></div>
+<p>Do not mix contrast enhancement with a photometric residual. Feature systems undistort <em>points</em>; it is cheaper and loses no image.</p>
+<h2 id="5-edge-cases-the-table-nobody-publishes">5. Edge cases: the table nobody publishes</h2>
+<p>– means: we found no handler.</p>
+<div class="table"><table>
+<thead>
+<tr>
+<th>what happens</th>
+<th>LIO-SAM</th>
+<th>KISS-ICP</th>
+<th>DLIO</th>
+<th>FAST-LIO2</th>
+<th>GLIM</th>
+<th>PIN-SLAM</th>
+<th>slam3d</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td>starts while moving</td>
+<td>velocity fine, bias not</td>
+<td>wide first gate</td>
+<td>motion becomes bias and tilt°</td>
+<td>becomes bias, gravity, scale°</td>
+<td><strong>handled</strong>: lidar odometry first</td>
+<td>–</td>
+<td>gyro only</td>
+</tr>
+<tr>
+<td>IMU late</td>
+<td>drops the sweep</td>
+<td>no IMU</td>
+<td>waits, no timeout</td>
+<td>waits</td>
+<td>waits, warns</td>
+<td>no IMU</td>
+<td>waits, silent°</td>
+</tr>
+<tr>
+<td>hole in the IMU</td>
+<td>one long step</td>
+<td></td>
+<td>one long step</td>
+<td>one long step</td>
+<td>warns; constant velocity</td>
+<td></td>
+<td>last turn rate goes on°</td>
+</tr>
+<tr>
+<td>time runs backwards</td>
+<td>stalls°</td>
+<td>not noticed</td>
+<td>negative step°</td>
+<td>clears one of two queues</td>
+<td>refuses and says so</td>
+<td>not noticed</td>
+<td>live: –</td>
+</tr>
+<tr>
+<td>no time per point</td>
+<td>warns</td>
+<td>warns</td>
+<td>deskew off for good, silent</td>
+<td>rebuilt from the angle (Velodyne)</td>
+<td>rebuilt from the order</td>
+<td>guessed from the layout</td>
+<td>silent</td>
+</tr>
+<tr>
+<td>time field constant</td>
+<td>no effect</td>
+<td>0/0: all points vanish°</td>
+<td>one pose</td>
+<td></td>
+<td>used as is</td>
+<td><strong>treated as missing</strong></td>
+<td></td>
+</tr>
+<tr>
+<td>empty sweep</td>
+<td>undefined°</td>
+<td>undefined in ROS°</td>
+<td>skipped under 64 points</td>
+<td>skipped</td>
+<td>undefined°</td>
+<td>skipped under 10</td>
+<td>lost</td>
+</tr>
+<tr>
+<td>no matches</td>
+<td>under 50: no step</td>
+<td><strong>zero matches count as converged</strong>°</td>
+<td>–</td>
+<td>only zero handled</td>
+<td>IMU carries on</td>
+<td>invalid</td>
+<td>under 40: lost</td>
+</tr>
+<tr>
+<td>corridor</td>
+<td>weak directions dropped</td>
+<td>–</td>
+<td>–</td>
+<td>–</td>
+<td>smoother's window</td>
+<td>only with the viewer open°</td>
+<td>translation only</td>
+</tr>
+<tr>
+<td>impossible jump</td>
+<td>IMU graph: 30 m/s</td>
+<td>–</td>
+<td>–</td>
+<td>–</td>
+<td>–</td>
+<td>over 5 m: restart</td>
+<td>1 m or 20°: lost</td>
+</tr>
+<tr>
+<td>solver fails</td>
+<td>–</td>
+<td>–</td>
+<td>–</td>
+<td>–</td>
+<td><strong>caught, repaired, retried</strong></td>
+<td>–</td>
+<td>step refused</td>
+</tr>
+<tr>
+<td>doubtful sweep into the map?</td>
+<td>yes°</td>
+<td>yes°</td>
+<td>yes°</td>
+<td>yes°</td>
+<td></td>
+<td><strong>no</strong></td>
+<td><strong>yes</strong></td>
+</tr>
+</tbody>
+</table></div>
+<div class="table"><table>
+<thead>
+<tr>
+<th>what happens</th>
+<th>ORB-SLAM3</th>
+<th>DSO</th>
+<th>VINS-Mono</th>
+<th>OpenVINS</th>
+<th>Kimera</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td>standing at start</td>
+<td>waits</td>
+<td>waits</td>
+<td>waits</td>
+<td>starts at rest</td>
+<td>assumes rest, untested</td>
+</tr>
+<tr>
+<td>turning on the spot at start</td>
+<td>refuses</td>
+<td>waits</td>
+<td>gate lets it pass°</td>
+<td>waits</td>
+<td>untested</td>
+</tr>
+<tr>
+<td>hole in the IMU</td>
+<td>integrates over it</td>
+<td>no IMU</td>
+<td>integrates over it</td>
+<td>stretches the last sample</td>
+<td>integrates over it</td>
+</tr>
+<tr>
+<td>frame without IMU</td>
+<td>dangling pointer°</td>
+<td></td>
+<td>image waits</td>
+<td>clones the pose°</td>
+<td>dropped, IMU kept</td>
+</tr>
+<tr>
+<td>time runs backwards</td>
+<td><strong>new map</strong></td>
+<td>not noticed</td>
+<td>full reset</td>
+<td>dropped</td>
+<td>dropped</td>
+</tr>
+<tr>
+<td>lost</td>
+<td>vision: relocalise 3 s; with IMU: predict 5 s, then a new map</td>
+<td>stops</td>
+<td>restarts at the origin°</td>
+<td>no such state</td>
+<td>program ends</td>
+</tr>
+<tr>
+<td>standing still</td>
+<td>a keyframe every 0.5 s</td>
+<td>nothing</td>
+<td>IMU term grows, cut after 10 s</td>
+<td>detector, off by default</td>
+<td>zero-velocity terms</td>
+</tr>
+<tr>
+<td>NaN</td>
+<td>one check, in local BA</td>
+<td>step set to zero</td>
+<td>passes the tests°</td>
+<td>passes the tests°</td>
+<td>backup and retry</td>
+</tr>
+</tbody>
+</table></div>
+<p>Nobody checks whether the IMU is saturated. Only GLIM is built to start in motion.</p>
+<h2 id="6-twelve-traps-by-name">6. Twelve traps, by name</h2>
+<ol>
+<li><strong>Half a queue.</strong> Clouds and their times in two queues; on a time jump only one is cleared, and every later sweep gets an older time°. (FAST-LIO2, VoxelMap, FAST-LIVO2.) <em>One queue of records.</em></li>
+<li><strong>The stale output.</strong> An early <code>return</code> leaves the output from last time. FAST-LIO2 without IMU samples matches and inserts the <em>previous</em> sweep again°.</li>
+<li><strong>Not enough, try again, for ever.</strong> <code>return false</code> without removing the item: one nearly empty cloud stops FAST-LIVO2's lidar mode°.</li>
+<li><strong>Division by a range that is zero.</strong> Normalising time by max − min.</li>
+<li><strong>Orphans.</strong> NaN points removed, their time stamps not: each point gets another's time° (KISS-ICP's Python reader, copied into PIN-SLAM).</li>
+<li><strong>NaN walks through the gate.</strong> <code>if (x &gt; limit) reject</code> is false for NaN. Write <code>if (!(x &lt;= limit)) reject</code>.</li>
+<li><strong>Zero means success.</strong> No matches → zero step → &quot;converged&quot;.</li>
+<li><strong>A check that depends on the viewer.</strong> PIN-SLAM computes the eigenvalues for its degeneracy test only when the display is on°.</li>
+<li><strong>Recovery that cannot run.</strong> VINS-Mono sets a flag &quot;continue from the last pose&quot; and calls a function that clears it. DSO prints &quot;hope we may somehow recover&quot; and returns NaN°.</li>
+<li><strong>One switch, two effects.</strong> ORB-SLAM3 without loop closing also never fills the database that relocalisation needs°.</li>
+<li><strong>Waiting without a clock.</strong> A dead sensor silently stops the whole system.</li>
+<li><strong>Helpful deletion.</strong> LIO-SAM's map service runs <code>rm -r</code> on <code>$HOME</code> plus the name you typed. Read a program's <code>system()</code> calls before you use it.</li>
+</ol>
+<h2 id="7-twelve-things-to-copy-as-ideas-mind-the-licences">7. Twelve things to copy (as ideas; mind the licences)</h2>
+<ol>
+<li>Repair the time per point in <em>one</em> place, with rules and warnings (GLIM).</li>
+<li>Four named answers to &quot;is there IMU for this frame?&quot;: available, not yet, never, too few (Kimera).</li>
+<li>Keep doubtful sweeps out of the map, but force one in after a few skips (PIN-SLAM, CT-ICP).</li>
+<li>Two outputs: smooth odometry, and a corrected pose that may jump (LOAM, LIO-SAM).</li>
+<li>Use a new map when it is ready; never wait for it (DLIO).</li>
+<li>Initialise from lidar motion and IMU together (GLIM).</li>
+<li>A solver's result is a proposal: back up, check, commit (Kimera, ORB-SLAM3).</li>
+<li>Ask at run time whether the IMU is better than no IMU (GLIM).</li>
+<li>One reader for files, pipes and live topics (ours): what happened live can be repeated.</li>
+<li>The same modules sequential or parallel, by one switch (Kimera).</li>
+<li>A pose for every input frame, also the rejected ones (DPVO).</li>
+<li>On failure, write the evidence to disk (CT-ICP).</li>
+</ol>
+<h2 id="8-a-checklist-for-your-own-system">8. A checklist for your own system</h2>
+<ul>
+<li>[ ] Time: strictly increasing; a jump has a defined reaction; many refusals in a row mean a restarted clock.</li>
+<li>[ ] IMU: gap limit, unit test at rest, finite, saturation.</li>
+<li>[ ] Zero points, zero features, zero matches are normal inputs. Test each.</li>
+<li>[ ] Every wait has a timeout and a message. Every queue has a limit and a policy.</li>
+<li>[ ] States with names: starting, good, coasting (time limit), lost. Who may change them?</li>
+<li>[ ] A lost frame does not write to the map.</li>
+<li>[ ] Finite first, then range.</li>
+<li>[ ] Sequential mode gives the same output twice.</li>
+<li>[ ] Shutdown: stop input, drain, join, save. And append the trajectory while running.</li>
+<li>[ ] <strong>Fault injection:</strong> drop 10 % of the frames, repeat one, swap two, cut the IMU for 0.2 s and for 2 s, send an empty one, restart the clock. By reading, none of the 23 would pass all.</li>
+</ul>
+<h2 id="9-the-mirror-turned-on-ourselves">9. The mirror turned on ourselves</h2>
+<p>The same reading found gaps in <code>slam3d</code>, ranked by risk. Numbers 1 and 4 are <strong>fixed</strong>, with injected faults as the test (<code>docs/cases/lost_sweeps.md</code>); the others are to be tested before fixing.</p>
+<div class="table"><table>
+<thead>
+<tr>
+<th></th>
+<th>gap</th>
+<th>consequence</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td>1, fixed</td>
+<td>a lost sweep was inserted into the map, and can become a keyframe with normal weights</td>
+<td>later sweeps match to a wrong map; looks healthy</td>
+</tr>
+<tr>
+<td>2</td>
+<td>the IMU stops</td>
+<td>live: waits for ever, silent; recording: the last turn rate goes on°</td>
+</tr>
+<tr>
+<td>3</td>
+<td>bags: IMU rotation against the lidar not applied</td>
+<td>wrong rates if the axes differ (known, in the README)</td>
+</tr>
+<tr>
+<td>4, fixed</td>
+<td>a dropped sweep</td>
+<td>point times stretched by the gap, and a prediction for one sweep only</td>
+</tr>
+<tr>
+<td>5</td>
+<td>an exception (a cut recording)</td>
+<td>no trajectory at all</td>
+</tr>
+<tr>
+<td>6</td>
+<td>loop search in the tracking thread</td>
+<td>delay grows with the map</td>
+</tr>
+</tbody>
+</table></div>
+<p><strong>What the experiment taught.</strong></p>
+<ul>
+<li><em>Reading found the defect, not its size.</em> With the sensor covered for 1 s, two of five runs ended 1.9 and 14.6 m off; now all are within 2 mm.</li>
+<li><em>The obvious fix alone made another case worse</em> (2.5 → 32 m). The correction after a loss had become a velocity. <strong>A pose correction is not a motion.</strong></li>
+<li><em>Searching wider when lost sounds right and was a disaster</em> (445 m): it accepts false matches.</li>
+<li><em>Our own fix had trap 4 in it:</em> a division by the duration of an empty sweep.</li>
+<li><em>Then:</em> bad sweeps that match well enough. A check of the residual now refuses most of them (chapter 30). Being wrong and knowing it is easy to handle; being wrong and not knowing it is the hard case (chapter 23).</li>
+</ul>
+<p>Ahead of most: live equals offline by construction, dropped outputs are counted, a plausibility gate, two agreeing loops required.</p>
+<h2 id="exercises">Exercises</h2>
+<ol>
+<li>Run any two systems through <code>lio/tools/faults.py</code>. Which statements marked ° come true?</li>
+<li>Draw the threads and queues of one system from its source, without its paper.</li>
+<li>Pick one trap and find it in your own code. (Number 6 is the most common.)</li>
+</ol>
+<h2 id="mirror">Mirror</h2>
+<div class="table"><table>
+
+<tbody>
+<tr>
+<td>project code</td>
+<td><code>lidar3d_slam/cpp/include/l3d/io.hpp</code> (input door), <code>lidar3d_slam/cpp/include/l3d/pipeline.hpp</code> (gate, map), <code>lidar3d_slam/cpp/src/slam3d_fastmq.cc</code> (sync)</td>
+</tr>
+<tr>
+<td>experiments</td>
+<td><code>lio/tools/faults.py</code>, <code>docs/cases/lost_sweeps.md</code>, <code>docs/cases/match_quality.md</code></td>
+</tr>
+<tr>
+<td>what it changed</td>
+<td>section 9 is the project's robustness list</td>
+</tr>
+</tbody>
+</table></div>
+<nav class="turn" aria-label="Previous and next"><a class="prev" href="27-diagnosing-a-gap.html"><small>Previous</small>27. Diagnosing a gap to the baseline</a><a class="next" href="29-benchmarks-and-datasets.html"><small>Next</small>29. Benchmarks, datasets, challenges</a></nav>
+<footer><a href="https://github.com/waxz/slam-dev/blob/main/docs/cookbook/28-anatomy-of-the-frameworks.md">This page on GitHub</a> · text and code: MIT</footer>
+</main></body></html>

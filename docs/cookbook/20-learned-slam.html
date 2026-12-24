@@ -1,0 +1,204 @@
+<!doctype html>
+<html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+<title>20. Learned visual SLAM · The SLAM cookbook</title>
+<!-- made by code/build_html.py from 20-learned-slam.md: edit that -->
+<link rel="stylesheet" href="book.css">
+<link rel="stylesheet" href="https://cdn.jsdelivr.net/npm/katex@0.16.11/dist/katex.min.css">
+<script defer src="https://cdn.jsdelivr.net/npm/katex@0.16.11/dist/katex.min.js"></script>
+<script defer src="book.js"></script>
+</head><body>
+<details class="menu"><summary>The SLAM cookbook</summary></details>
+<nav class="book" aria-label="Chapters"><p><a href="../index.html">slam-dev</a></p>
+<a href="index.html">Contents</a>
+<b>I · Foundations</b>
+<a href="01-what-is-slam.html"><i>1</i>What SLAM is</a>
+<a href="02-frames-and-poses.html"><i>2</i>Frames and poses</a>
+<a href="03-probability-and-filters.html"><i>3</i>Uncertainty and filters</a>
+<a href="04-least-squares.html"><i>4</i>Least squares</a>
+<a href="05-lie-groups.html"><i>5</i>SO(3) and SE(3)</a>
+<a href="06-ekf-slam.html"><i>6</i>EKF-SLAM and consistency</a>
+<b>II · A working system</b>
+<a href="07-scan-matching.html"><i>7</i>Scan matching</a>
+<a href="08-sensors.html"><i>8</i>Sensors and clocks</a>
+<a href="09-pose-graphs.html"><i>9</i>Pose graphs and factor graphs</a>
+<a href="10-2d-slam.html"><i>10</i>A complete 2-D SLAM</a>
+<b>III · Lidar in 3-D</b>
+<a href="11-lidar-odometry.html"><i>11</i>Lidar odometry</a>
+<a href="12-imu.html"><i>12</i>IMU: error states, preintegration</a>
+<a href="13-lidar-inertial.html"><i>13</i>Lidar-inertial odometry</a>
+<a href="14-loops-and-global-maps.html"><i>14</i>Loop closure, global mapping</a>
+<b>IV · Cameras</b>
+<a href="15-camera-geometry.html"><i>15</i>Camera geometry</a>
+<a href="16-visual-odometry-and-ba.html"><i>16</i>Visual odometry, bundle adjustment</a>
+<a href="17-direct-methods.html"><i>17</i>Direct methods</a>
+<a href="18-feature-slam.html"><i>18</i>Feature-based SLAM</a>
+<a href="19-visual-inertial.html"><i>19</i>Visual-inertial odometry</a>
+<a href="20-learned-slam.html" class=here><i>20</i>Learned SLAM</a>
+<a href="21-neural-and-gaussian-maps.html"><i>21</i>Neural and Gaussian maps</a>
+<b>V · Research</b>
+<a href="22-robust-and-certifiable.html"><i>22</i>Robust and certifiable estimation</a>
+<a href="23-observability-and-degeneracy.html"><i>23</i>Observability and degeneracy</a>
+<a href="24-evaluation.html"><i>24</i>Evaluation</a>
+<a href="25-case-studies.html"><i>25</i>Case studies</a>
+<a href="26-research.html"><i>26</i>Doing research</a>
+<a href="27-diagnosing-a-gap.html"><i>27</i>Diagnosing a gap to the baseline</a>
+<a href="28-anatomy-of-the-frameworks.html"><i>28</i>Anatomy of the frameworks</a>
+<a href="29-benchmarks-and-datasets.html"><i>29</i>Benchmarks, datasets, challenges</a>
+<a href="30-troubleshooting.html"><i>30</i>Troubleshooting: the complete guide</a>
+<a href="31-visual-slam-in-practice.html"><i>31</i>Visual SLAM in practice</a>
+<a href="32-camera-calibration.html"><i>32</i>Camera calibration</a>
+<b>More</b>
+<a href="MIRROR.html">Keeping book and project in step</a>
+<a href="READING.html">Reading list, and how it was read</a>
+</nav>
+<main>
+<h1 id="20-learned-visual-slam">20. Learned visual SLAM</h1>
+<details class="toc"><summary>On this page</summary><ul><li><a href="#what-learned-can-mean">What &quot;learned&quot; can mean</a></li><li><a href="#step-1-better-matches">Step 1: better matches</a></li><li><a href="#step-2-learn-the-front-end-keep-the-estimator">Step 2: learn the front end, keep the estimator</a></li><li><a href="#step-3-learn-geometry-itself">Step 3: learn geometry itself</a></li><li><a href="#what-survived-of-classical-slam">What survived of classical SLAM</a></li><li><a href="#self-supervision">Self-supervision</a></li><li><a href="#how-to-choose-today">How to choose today</a></li><li><a href="#exercises">Exercises</a></li><li><a href="#mirror">Mirror</a></li></ul></details>
+<p><em>Level: PhD. Needs: chapters 16 to 18, and basic knowledge of neural networks.</em></p>
+<p>Sources: SuperPoint 1712.07629, SuperGlue 1911.11763, LightGlue 2306.13643, SfMLearner 1704.07813, RAFT 2003.12039, DROID-SLAM 2108.10869, DPVO 2208.04726, DUSt3R 2312.14132, MASt3R-SLAM 2412.12392, VGGT 2503.11651, NetVLAD 1511.07247, AnyLoc 2308.00688, and the code of the five systems we could read.</p>
+<h2 id="what-learned-can-mean">What &quot;learned&quot; can mean</h2>
+<ol>
+<li><strong>Trained before, frozen now:</strong> features, flow, depth. Has a prior; can fail on data unlike its training.</li>
+<li><strong>Fitted live to this scene:</strong> neural maps (chapter 21). No prior, no training set.</li>
+<li><strong>Only a part:</strong> a learned descriptor in a classical system.</li>
+</ol>
+<h2 id="step-1-better-matches">Step 1: better matches</h2>
+<ul>
+<li><strong>SuperPoint:</strong> one network finds and describes points. Trained on drawn shapes, then on its own detections averaged over random homographies.</li>
+<li><strong>SuperGlue:</strong> matching with context. Points of both images exchange messages (attention within and across images); a differentiable assignment (Sinkhorn) with a &quot;dustbin&quot; for points without a partner gives matches.</li>
+<li><strong>LightGlue:</strong> the same quality, faster: stops early on easy pairs. Apache-2.0; SuperPoint's weights are <em>not</em> open for commercial use.</li>
+</ul>
+<p>These are drop-in replacements for ORB in chapter 18, and the most practical way to use learning today.</p>
+<p><strong>Finding places:</strong> NetVLAD learns to pool features for street scenes; AnyLoc shows that features of a general model (DINOv2), pooled without training, work in caves, air and water too: average recall@1 of 65 % on unstructured scenes against 33 % for the best trained competitor.</p>
+<h2 id="step-2-learn-the-front-end-keep-the-estimator">Step 2: learn the front end, keep the estimator</h2>
+<p><strong>RAFT</strong> estimates optical flow by looking up, again and again, a table of all similarities between two images, and correcting its guess with a small recurrent network: a learned optimiser.</p>
+<p><strong>DROID-SLAM</strong> applies that to every pair in a graph of frames. For pair <span class="math">$(i,j)$</span> the network returns a correction to where each pixel should land, <span class="math">$p^*_{ij}$</span>, and a confidence <span class="math">$w_{ij}$</span>. Then a <strong>dense bundle adjustment</strong> layer updates all poses <span class="math">$G$</span> and all inverse depths <span class="math">$d$</span> (Eq. 4):</p>
+<p><span class="math">$$\min_{G,d}\sum_{(i,j)}\big\|p^*_{ij}-\Pi(G_{ij}\circ\Pi^{-1}(p_i,d_i))\big\|^2_{\mathrm{diag}\,w_{ij}}$$</span></p>
+<p>It is chapter 16: each residual has one depth, so the depth block is diagonal, and the Schur complement leaves a small system for the poses (Eq. 5). Gauss–Newton is differentiable, so the network is trained <em>through</em> the solver. It learns when to distrust itself: low <span class="math">$w$</span> on people, sky and reflections.</p>
+<p>EuRoC, one camera: 0.022 m, ORB-SLAM3 0.041. TUM: no failure where ORB-SLAM3 fails on 5 of 9.</p>
+<p><em>Read the code:</em> in its default mode <strong>no global optimisation runs while the camera moves</strong>; two passes run in <code>terminate()</code>, after the last frame (<code>droid.py:71–85</code>). Online it is 0.186 m. There is no place recognition: a loop is found only if the current geometry already predicts small flow. Needs up to 24 GB of GPU memory.</p>
+<p><strong>DPVO</strong> tracks 96 random 3×3 patches per frame instead of all pixels: 60 frames/s, 4.9 GB, MIT licence. Random patches beat chosen corners in its test.</p>
+<h2 id="step-3-learn-geometry-itself">Step 3: learn geometry itself</h2>
+<p><strong>DUSt3R</strong> takes two images, no calibration, and returns for each pixel a 3-D point, all in the frame of camera 1. Matches, focal length, pose: read off afterwards. <strong>MASt3R</strong> adds matching features. <strong>VGGT</strong> takes hundreds of images at once.</p>
+<p><strong>MASt3R-SLAM</strong> builds a real-time system on that: match by projecting onto the other pointmap's rays; estimate a Sim(3) pose from the <strong>angle between rays</strong>, not the distance of points, since predicted depth is unreliable and rays bound the error; fuse; retrieve loops; optimise the graph. 15 frames/s on an RTX 4090; TUM 0.030 m with calibration, 0.060 without any. Licence: non-commercial.</p>
+<p>Regression is not yet triangulation: DUSt3R's own paper reports 1.7 mm on a benchmark where methods with known cameras reach 0.3 mm. Adding classical bundle adjustment to VGGT lifts its strictest score from 39 to 66 %.</p>
+<h2 id="what-survived-of-classical-slam">What survived of classical SLAM</h2>
+<div class="table"><table>
+<thead>
+<tr>
+<th></th>
+<th>DROID</th>
+<th>DPV-SLAM</th>
+<th>MASt3R-SLAM</th>
+<th>NICE-SLAM</th>
+<th>MonoGS</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td>keyframes</td>
+<td>✓</td>
+<td>✓</td>
+<td>✓</td>
+<td>✓</td>
+<td>✓</td>
+</tr>
+<tr>
+<td>second-order solver on poses</td>
+<td>✓</td>
+<td>✓</td>
+<td>✓</td>
+<td>–</td>
+<td>–</td>
+</tr>
+<tr>
+<td>Schur complement</td>
+<td>✓</td>
+<td>✓</td>
+<td>–</td>
+<td>–</td>
+<td>–</td>
+</tr>
+<tr>
+<td>global optimisation</td>
+<td>✓</td>
+<td>✓</td>
+<td>✓</td>
+<td>–</td>
+<td>–</td>
+</tr>
+<tr>
+<td>place recognition</td>
+<td>–</td>
+<td>bags of words!</td>
+<td>✓</td>
+<td>–</td>
+<td>–</td>
+</tr>
+<tr>
+<td>gauge fixing</td>
+<td>✓</td>
+<td>✓</td>
+<td>✓</td>
+<td>✓</td>
+<td>✓</td>
+</tr>
+</tbody>
+</table></div>
+<p>Networks replaced <strong>data association and outlier rejection</strong> first, the parts where hand-written rules were weakest. Estimation on a manifold with keyframes stayed in every accurate system. Learn chapters 4 to 9 anyway.</p>
+<h2 id="self-supervision">Self-supervision</h2>
+<p><strong>SfMLearner:</strong> a depth network and a pose network, trained only by warping one video frame into the next with their outputs and comparing colours: chapter 17's residual, with network weights as unknowns. Its odometry scores are per 5-frame snippet, each with its own scale: a local motion score, not a trajectory.</p>
+<h2 id="how-to-choose-today">How to choose today</h2>
+<div class="table"><table>
+<thead>
+<tr>
+<th>you need</th>
+<th>take</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td>a product, metric scale, small computer</td>
+<td>classical visual-inertial (19), maybe with learned features</td>
+</tr>
+<tr>
+<td>robustness on ugly video, offline</td>
+<td>DROID-SLAM</td>
+</tr>
+<tr>
+<td>unknown cameras, quick reconstruction</td>
+<td>MASt3R-SLAM, VGGT (check the licence)</td>
+</tr>
+<tr>
+<td>guarantees, explanations</td>
+<td>classical</td>
+</tr>
+</tbody>
+</table></div>
+<h2 id="exercises">Exercises</h2>
+<ol>
+<li>In DROID's Eq. 4, <span class="math">$w$</span> is written as a covariance but multiplies the residual. Which is right? (It acts as information; the code multiplies.)</li>
+<li>Why does a ray error stay useful when depth is wrong by a factor of two?</li>
+<li>Design a test that shows whether a learned system knows when it fails.</li>
+</ol>
+<h2 id="mirror">Mirror</h2>
+<div class="table"><table>
+
+<tbody>
+<tr>
+<td>project code</td>
+<td>none</td>
+</tr>
+<tr>
+<td>hardware</td>
+<td>w1 has 8 GB of GPU memory: DPVO and LightGlue fit; DROID-SLAM's full mode (up to 24 GB) does not</td>
+</tr>
+<tr>
+<td>candidate experiment</td>
+<td>LightGlue matches in a classical back end on the Newer College cameras, scored against our lidar trajectory</td>
+</tr>
+</tbody>
+</table></div>
+<nav class="turn" aria-label="Previous and next"><a class="prev" href="19-visual-inertial.html"><small>Previous</small>19. Visual-inertial odometry</a><a class="next" href="21-neural-and-gaussian-maps.html"><small>Next</small>21. Maps you can render: NeRF and Gaussian splatting</a></nav>
+<footer><a href="https://github.com/waxz/slam-dev/blob/main/docs/cookbook/20-learned-slam.md">This page on GitHub</a> · text and code: MIT</footer>
+</main></body></html>

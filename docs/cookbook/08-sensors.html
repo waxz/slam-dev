@@ -1,0 +1,155 @@
+<!doctype html>
+<html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+<title>8. Sensors, clocks and the shape of errors · The SLAM cookbook</title>
+<!-- made by code/build_html.py from 08-sensors.md: edit that -->
+<link rel="stylesheet" href="book.css">
+<link rel="stylesheet" href="https://cdn.jsdelivr.net/npm/katex@0.16.11/dist/katex.min.css">
+<script defer src="https://cdn.jsdelivr.net/npm/katex@0.16.11/dist/katex.min.js"></script>
+<script defer src="book.js"></script>
+</head><body>
+<details class="menu"><summary>The SLAM cookbook</summary></details>
+<nav class="book" aria-label="Chapters"><p><a href="../index.html">slam-dev</a></p>
+<a href="index.html">Contents</a>
+<b>I · Foundations</b>
+<a href="01-what-is-slam.html"><i>1</i>What SLAM is</a>
+<a href="02-frames-and-poses.html"><i>2</i>Frames and poses</a>
+<a href="03-probability-and-filters.html"><i>3</i>Uncertainty and filters</a>
+<a href="04-least-squares.html"><i>4</i>Least squares</a>
+<a href="05-lie-groups.html"><i>5</i>SO(3) and SE(3)</a>
+<a href="06-ekf-slam.html"><i>6</i>EKF-SLAM and consistency</a>
+<b>II · A working system</b>
+<a href="07-scan-matching.html"><i>7</i>Scan matching</a>
+<a href="08-sensors.html" class=here><i>8</i>Sensors and clocks</a>
+<a href="09-pose-graphs.html"><i>9</i>Pose graphs and factor graphs</a>
+<a href="10-2d-slam.html"><i>10</i>A complete 2-D SLAM</a>
+<b>III · Lidar in 3-D</b>
+<a href="11-lidar-odometry.html"><i>11</i>Lidar odometry</a>
+<a href="12-imu.html"><i>12</i>IMU: error states, preintegration</a>
+<a href="13-lidar-inertial.html"><i>13</i>Lidar-inertial odometry</a>
+<a href="14-loops-and-global-maps.html"><i>14</i>Loop closure, global mapping</a>
+<b>IV · Cameras</b>
+<a href="15-camera-geometry.html"><i>15</i>Camera geometry</a>
+<a href="16-visual-odometry-and-ba.html"><i>16</i>Visual odometry, bundle adjustment</a>
+<a href="17-direct-methods.html"><i>17</i>Direct methods</a>
+<a href="18-feature-slam.html"><i>18</i>Feature-based SLAM</a>
+<a href="19-visual-inertial.html"><i>19</i>Visual-inertial odometry</a>
+<a href="20-learned-slam.html"><i>20</i>Learned SLAM</a>
+<a href="21-neural-and-gaussian-maps.html"><i>21</i>Neural and Gaussian maps</a>
+<b>V · Research</b>
+<a href="22-robust-and-certifiable.html"><i>22</i>Robust and certifiable estimation</a>
+<a href="23-observability-and-degeneracy.html"><i>23</i>Observability and degeneracy</a>
+<a href="24-evaluation.html"><i>24</i>Evaluation</a>
+<a href="25-case-studies.html"><i>25</i>Case studies</a>
+<a href="26-research.html"><i>26</i>Doing research</a>
+<a href="27-diagnosing-a-gap.html"><i>27</i>Diagnosing a gap to the baseline</a>
+<a href="28-anatomy-of-the-frameworks.html"><i>28</i>Anatomy of the frameworks</a>
+<a href="29-benchmarks-and-datasets.html"><i>29</i>Benchmarks, datasets, challenges</a>
+<a href="30-troubleshooting.html"><i>30</i>Troubleshooting: the complete guide</a>
+<a href="31-visual-slam-in-practice.html"><i>31</i>Visual SLAM in practice</a>
+<a href="32-camera-calibration.html"><i>32</i>Camera calibration</a>
+<b>More</b>
+<a href="MIRROR.html">Keeping book and project in step</a>
+<a href="READING.html">Reading list, and how it was read</a>
+</nav>
+<main>
+<h1 id="8-sensors-clocks-and-the-shape-of-errors">8. Sensors, clocks and the shape of errors</h1>
+<details class="toc"><summary>On this page</summary><ul><li><a href="#lidar">Lidar</a></li><li><a href="#camera">Camera</a></li><li><a href="#imu">IMU</a></li><li><a href="#wheels">Wheels</a></li><li><a href="#clocks-the-forgotten-calibration">Clocks: the forgotten calibration</a></li><li><a href="#a-five-minute-audit-for-any-new-recording">A five-minute audit for any new recording</a></li><li><a href="#mirror">Mirror</a></li></ul></details>
+<p><em>Level: beginner to intermediate. Needs: chapters 2 and 3.</em></p>
+<p>An estimator is a statement about sensors. Most &quot;algorithm&quot; failures are sensors that do not do what the program believes.</p>
+<h2 id="lidar">Lidar</h2>
+<p>Measures range by the travel time of light, 1–3 cm noise, up to 50–200 m.</p>
+<ul>
+<li><strong>2-D:</strong> one plane, e.g. 180 beams.</li>
+<li><strong>Spinning 3-D:</strong> 16 to 128 rings, 10–20 turns per second, about 100 000 points per turn. Dense along a ring, sparse between rings.</li>
+<li><strong>Solid state (e.g. Livox):</strong> a narrow view and a non-repeating pattern: there are no rings, so &quot;previous ring&quot; logic breaks.</li>
+</ul>
+<p>Things to handle: returns from the robot itself (a minimum range), glass and mirrors, rain and dust, grazing angles (range noise grows), mixed pixels at edges (a point between two surfaces).</p>
+<p><strong>A sweep is not a photo.</strong> It takes 0.1 s. At 1.5 m/s the sensor moves 15 cm meanwhile; at 100 °/s it turns 10°, which is 1.7 m at 10 m range. Each point carries its own time, and must be moved to one common time: <strong>deskewing</strong> (chapter 11).</p>
+<h2 id="camera">Camera</h2>
+<p>Measures the <em>direction</em> of light, 30 times a second, with colour. Depth is not measured: one camera cannot tell a doll's house from a house (scale). Details in chapter 15.</p>
+<ul>
+<li><strong>Global shutter</strong> exposes all rows together, <strong>rolling shutter</strong> row by row: the same skew problem as a lidar.</li>
+<li>Motion blur, automatic exposure, darkness, repeated texture.</li>
+<li>Two cameras (stereo) or a depth sensor give scale. Stereo depth error grows as <span class="math">$\sigma_z\approx\frac{z^2}{fb}\sigma_d$</span>: quadratic in the distance.</li>
+</ul>
+<h2 id="imu">IMU</h2>
+<p>Three gyroscopes and three accelerometers at 100–1000 Hz.</p>
+<p><span class="math">$$\tilde\omega=\omega+b_g+n_g,\qquad \tilde a=R^\top(\mathbf a-\mathbf g)+b_a+n_a$$</span></p>
+<ul>
+<li>An accelerometer at rest shows <span class="math">$+9.8$</span> upwards: it feels the table pushing, not gravity pulling. It measures attitude (roll, pitch) as soon as you do not accelerate.</li>
+<li>Biases drift slowly. A constant accelerometer bias <span class="math">$b$</span> gives <span class="math">$\frac12bt^2$</span> of position error. A gyro bias tilts the gravity vector: <span class="math">$\frac16g\,b_g\,t^3$</span>.</li>
+<li>In the demo of chapter 12, with ordinary biases (0.01 rad/s, 0.05 m/s²): 5 cm after 1 s, 2.5 m after 5 s, <strong>144 m after 20 s</strong>.</li>
+</ul>
+<p>So an IMU is excellent for a tenth of a second, useful for a second, and useless alone for a minute. Lidar and camera are the opposite. That is why they are fused.</p>
+<h2 id="wheels">Wheels</h2>
+<p>Cheap, smooth, and wrong when wheels slip, when carpets shift, or when the robot is lifted. Good for the prediction; dangerous as a hard constraint.</p>
+<div class="table"><table>
+<thead>
+<tr>
+<th></th>
+<th>good at</th>
+<th>fails at</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td>lidar</td>
+<td>metric geometry, dark</td>
+<td>corridors, glass, fields</td>
+</tr>
+<tr>
+<td>camera</td>
+<td>texture, recognition, cheap</td>
+<td>darkness, blur, blank walls, scale</td>
+</tr>
+<tr>
+<td>IMU</td>
+<td>fast motion, up direction</td>
+<td>everything longer than seconds</td>
+</tr>
+<tr>
+<td>wheels</td>
+<td>straight indoor driving</td>
+<td>slip</td>
+</tr>
+</tbody>
+</table></div>
+<h2 id="clocks-the-forgotten-calibration">Clocks: the forgotten calibration</h2>
+<ul>
+<li><strong>Stamp of what?</strong> Start, middle or end of the exposure or sweep; or arrival at the computer, which adds a random delay.</li>
+<li><strong>Offset between sensors.</strong> Turn the rig by hand about one axis and compare the angular speed from the gyro with the speed from scan matching or images. Shift one against the other until they fit best (cross-correlation). A few ms are achievable.</li>
+<li>Better: hardware triggers or PTP. Best: estimate the offset online and <em>watch</em> it.</li>
+</ul>
+<h3 id="case-a-clock-that-was-not-a-clock">Case: a clock that was not a clock</h3>
+<p>The Intel log of 2001 is a benchmark classic. Its time stamps contain jumps: messages were stamped in bursts. Scan matching sees perfect motion, and a system that interpolates odometry by time gets nonsense. We rebuilt the clock from the message count (one message every so many milliseconds), and the odometry then fitted. A second log had wheel odometry that froze and later jumped to catch up. A user of our benchmark noticed it by common sense: &quot;a robot cannot turn 86° between two scans&quot;. <em>Check physical plausibility first: speed, turn rate, acceleration.</em></p>
+<h3 id="case-a-ground-truth-that-is-early">Case: a ground truth that is early</h3>
+<p>The stairs recording's ground truth is stamped 50–60 ms before the lidar. Correcting the <em>IMU</em> by that offset, because gyro and ground truth disagreed, made one system diverge by 285 m. Compare sensors with each other, never with a reference you have not checked.</p>
+<h2 id="a-five-minute-audit-for-any-new-recording">A five-minute audit for any new recording</h2>
+<ol>
+<li>Counts and rates per sensor; the largest gap; stamps out of order.</li>
+<li>IMU at rest: <span class="math">$\|a\|\approx9.8$</span>, on the axis you expect; gyro near zero.</li>
+<li>Turn rate from the gyro against scan matching: same sign, same size, no delay.</li>
+<li>Range histogram: how many points are nearer than your minimum range? In a stairwell it was 77 %.</li>
+<li>Play it. Look.</li>
+</ol>
+<h2 id="mirror">Mirror</h2>
+<div class="table"><table>
+
+<tbody>
+<tr>
+<td>project code</td>
+<td><code>lio/tools/diagnose.py audit</code>; <code>scripts/freiburg_reader.py</code> (<code>rebuilt_clock</code>); the odometry module (freezes, jumps)</td>
+</tr>
+<tr>
+<td>experiments</td>
+<td><code>docs/diagnosis.md</code>, <code>docs/odometry_module.md</code></td>
+</tr>
+<tr>
+<td>what it taught us</td>
+<td>the audit takes minutes and has explained more failures than any new algorithm</td>
+</tr>
+</tbody>
+</table></div>
+<nav class="turn" aria-label="Previous and next"><a class="prev" href="07-scan-matching.html"><small>Previous</small>7. Scan matching: how two scans become one motion</a><a class="next" href="09-pose-graphs.html"><small>Next</small>9. Pose graphs and factor graphs</a></nav>
+<footer><a href="https://github.com/waxz/slam-dev/blob/main/docs/cookbook/08-sensors.md">This page on GitHub</a> · text and code: MIT</footer>
+</main></body></html>

@@ -1,0 +1,158 @@
+<!doctype html>
+<html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+<title>7. Scan matching: how two scans become one motion · The SLAM cookbook</title>
+<!-- made by code/build_html.py from 07-scan-matching.md: edit that -->
+<link rel="stylesheet" href="book.css">
+<link rel="stylesheet" href="https://cdn.jsdelivr.net/npm/katex@0.16.11/dist/katex.min.css">
+<script defer src="https://cdn.jsdelivr.net/npm/katex@0.16.11/dist/katex.min.js"></script>
+<script defer src="book.js"></script>
+</head><body>
+<details class="menu"><summary>The SLAM cookbook</summary></details>
+<nav class="book" aria-label="Chapters"><p><a href="../index.html">slam-dev</a></p>
+<a href="index.html">Contents</a>
+<b>I · Foundations</b>
+<a href="01-what-is-slam.html"><i>1</i>What SLAM is</a>
+<a href="02-frames-and-poses.html"><i>2</i>Frames and poses</a>
+<a href="03-probability-and-filters.html"><i>3</i>Uncertainty and filters</a>
+<a href="04-least-squares.html"><i>4</i>Least squares</a>
+<a href="05-lie-groups.html"><i>5</i>SO(3) and SE(3)</a>
+<a href="06-ekf-slam.html"><i>6</i>EKF-SLAM and consistency</a>
+<b>II · A working system</b>
+<a href="07-scan-matching.html" class=here><i>7</i>Scan matching</a>
+<a href="08-sensors.html"><i>8</i>Sensors and clocks</a>
+<a href="09-pose-graphs.html"><i>9</i>Pose graphs and factor graphs</a>
+<a href="10-2d-slam.html"><i>10</i>A complete 2-D SLAM</a>
+<b>III · Lidar in 3-D</b>
+<a href="11-lidar-odometry.html"><i>11</i>Lidar odometry</a>
+<a href="12-imu.html"><i>12</i>IMU: error states, preintegration</a>
+<a href="13-lidar-inertial.html"><i>13</i>Lidar-inertial odometry</a>
+<a href="14-loops-and-global-maps.html"><i>14</i>Loop closure, global mapping</a>
+<b>IV · Cameras</b>
+<a href="15-camera-geometry.html"><i>15</i>Camera geometry</a>
+<a href="16-visual-odometry-and-ba.html"><i>16</i>Visual odometry, bundle adjustment</a>
+<a href="17-direct-methods.html"><i>17</i>Direct methods</a>
+<a href="18-feature-slam.html"><i>18</i>Feature-based SLAM</a>
+<a href="19-visual-inertial.html"><i>19</i>Visual-inertial odometry</a>
+<a href="20-learned-slam.html"><i>20</i>Learned SLAM</a>
+<a href="21-neural-and-gaussian-maps.html"><i>21</i>Neural and Gaussian maps</a>
+<b>V · Research</b>
+<a href="22-robust-and-certifiable.html"><i>22</i>Robust and certifiable estimation</a>
+<a href="23-observability-and-degeneracy.html"><i>23</i>Observability and degeneracy</a>
+<a href="24-evaluation.html"><i>24</i>Evaluation</a>
+<a href="25-case-studies.html"><i>25</i>Case studies</a>
+<a href="26-research.html"><i>26</i>Doing research</a>
+<a href="27-diagnosing-a-gap.html"><i>27</i>Diagnosing a gap to the baseline</a>
+<a href="28-anatomy-of-the-frameworks.html"><i>28</i>Anatomy of the frameworks</a>
+<a href="29-benchmarks-and-datasets.html"><i>29</i>Benchmarks, datasets, challenges</a>
+<a href="30-troubleshooting.html"><i>30</i>Troubleshooting: the complete guide</a>
+<a href="31-visual-slam-in-practice.html"><i>31</i>Visual SLAM in practice</a>
+<a href="32-camera-calibration.html"><i>32</i>Camera calibration</a>
+<b>More</b>
+<a href="MIRROR.html">Keeping book and project in step</a>
+<a href="READING.html">Reading list, and how it was read</a>
+</nav>
+<main>
+<h1 id="7-scan-matching-how-two-scans-become-one-motion">7. Scan matching: how two scans become one motion</h1>
+<details class="toc"><summary>On this page</summary><ul><li><a href="#the-task">The task</a></li><li><a href="#alignment-with-known-pairs-a-closed-form">Alignment with known pairs: a closed form</a></li><li><a href="#point-to-point-point-to-plane">Point to point, point to plane</a></li><li><a href="#normals">Normals</a></li><li><a href="#what-decides-success">What decides success</a></li><li><a href="#degeneracy-a-corridor-has-thousands-of-good-points-and-still-fails">Degeneracy: a corridor has thousands of good points and still fails</a></li><li><a href="#searching-instead-of-descending">Searching instead of descending</a></li><li><a href="#exercises">Exercises</a></li><li><a href="#mirror">Mirror</a></li></ul></details>
+<p><em>Level: intermediate. Needs: chapters 4 and 5. Code: <a href="https://github.com/waxz/slam-dev/blob/main/docs/cookbook/code/ch07_icp.py"><code>code/ch07_icp.py</code></a>.</em></p>
+<h2 id="the-task">The task</h2>
+<p>Two point clouds of the same place, seen from two poses. Find <span class="math">$T$</span> that lays the first on the second. If we knew which point corresponds to which, the answer would be one formula. If we knew <span class="math">$T$</span>, the correspondences would be obvious (nearest points). So: alternate. That is <strong>ICP</strong>, the iterative closest point algorithm.</p>
+<pre><code>T = first guess
+repeat:
+    for each source point p:  q = nearest target point to T p     (association)
+    T = argmin over T of the distances                              (alignment)
+until T stops changing
+</code></pre>
+<h2 id="alignment-with-known-pairs-a-closed-form">Alignment with known pairs: a closed form</h2>
+<p>Minimise <span class="math">$\sum\|q_i-(Rp_i+t)\|^2$</span>. The best <span class="math">$t$</span> aligns the centroids: <span class="math">$t=\bar q-R\bar p$</span>. Then maximise <span class="math">$\mathrm{tr}(R\,H)$</span> with <span class="math">$H=\sum(p_i-\bar p)(q_i-\bar q)^\top$</span>. With the SVD <span class="math">$H=USV^\top$</span>,</p>
+<p><span class="math">$$R=V\,\mathrm{diag}(1,1,\det(VU^\top))\,U^\top .$$</span></p>
+<p>The determinant prevents a mirror image. This is <code>umeyama</code> in <code>lie.py</code>; it returns in trajectory alignment (chapter 24) and robust registration (22).</p>
+<h2 id="point-to-point-point-to-plane">Point to point, point to plane</h2>
+<p>Two scans never hit the same points of a wall. Forcing points together pulls the scan <em>along</em> the wall towards the sampling pattern. Better: let points slide on the surface and penalise only the distance to it. With the target's normal <span class="math">$n$</span>:</p>
+<p><span class="math">$$r=n^\top(Rp+t-q),\qquad \frac{\partial r}{\partial(\rho,\phi)}=\big[\;n^\top R\quad (p\times R^\top n)^\top\;\big]\quad\text{for }T\leftarrow T\,\mathrm{Exp}(\rho,\phi).$$</span></p>
+<p>In a simulated room (1 cm noise):</p>
+<div class="table"><table>
+<thead>
+<tr>
+<th></th>
+<th>error</th>
+<th>iterations</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td>point to point</td>
+<td>9.50 mm, 0.162°</td>
+<td>33</td>
+</tr>
+<tr>
+<td>point to plane</td>
+<td><strong>0.81 mm, 0.014°</strong></td>
+<td>13</td>
+</tr>
+</tbody>
+</table></div>
+<p>One family with a slider: weight each pair by a matrix <span class="math">$\Lambda$</span>. <span class="math">$\Lambda=I$</span> is point to point, <span class="math">$nn^\top$</span> point to plane, <span class="math">$I-dd^\top$</span> point to line. <strong>GICP</strong> gives every point a small covariance, flat along its surface, on <em>both</em> clouds:</p>
+<p><span class="math">$$T=\arg\min_T\sum_i d_i^\top\big(C_i^B+TC_i^AT^\top\big)^{-1}d_i,\qquad C=R_n\,\mathrm{diag}(\epsilon,1,1)\,R_n^\top \quad\text{(GICP Eq. 2)}$$</span></p>
+<p>Pairs whose surfaces disagree get a weak weight by themselves. Two facts often told wrongly: GICP still finds pairs by plain Euclidean distance (its §III-A), and its covariances are shapes, not sensor noise. <span class="math">$\epsilon$</span> is &quot;a small constant&quot; in the paper and <span class="math">$10^{-3}$</span> in most programs, so the Hessian is <strong>not</strong> a calibrated information matrix.</p>
+<h2 id="normals">Normals</h2>
+<p>Take the <span class="math">$k$</span> nearest neighbours, centre them, and compute the covariance's eigenvectors. The one with the smallest eigenvalue is the normal. <span class="math">$\lambda_0\ll\lambda_1$</span> means flat. Choices that matter more than the solver: <span class="math">$k$</span>, or the radius; whether neighbours come from one scan (sparse between rings) or from a map (dense); and rejecting patches that are not flat.</p>
+<h2 id="what-decides-success">What decides success</h2>
+<ol>
+<li><strong>The first guess.</strong> ICP finds the <em>nearest</em> minimum. Feed it a prediction (wheels, IMU, constant velocity), and shrink the pairing distance as it converges (1.0, 0.7, 0.5, 0.3 m).</li>
+<li><strong>Where the normals point.</strong> Next section.</li>
+<li><strong>Outliers.</strong> Moving people, new areas. A gate plus a robust kernel (chapter 4).</li>
+</ol>
+<h2 id="degeneracy-a-corridor-has-thousands-of-good-points-and-still-fails">Degeneracy: a corridor has thousands of good points and still fails</h2>
+<p>The information matrix <span class="math">$H=\sum J^\top J$</span>; its translation part is <span class="math">$\sum nn^\top$</span>. In a long corridor no normal points along the axis.</p>
+<div class="table"><table>
+<thead>
+<tr>
+<th>40 m corridor</th>
+<th>share of information along the weakest direction</th>
+<th>error along it</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td>end walls in view</td>
+<td>0.0388</td>
+<td>2 mm</td>
+</tr>
+<tr>
+<td>end walls out of range</td>
+<td>0.0051</td>
+<td><strong>201 mm</strong>: most of the 300 mm start error is still there</td>
+</tr>
+</tbody>
+</table></div>
+<p>Note the second number: 0.0051, not 0. Noise in the normals creates <em>false</em> information along the axis. If you divide by it, the matcher will report a tight covariance for a direction it never saw. Always look at the ratio to the other directions, or count the points whose normals really support a direction (X-ICP, chapter 23).</p>
+<h2 id="searching-instead-of-descending">Searching instead of descending</h2>
+<p>ICP needs a guess within its basin. <strong>Correlative matching</strong> tries all poses in a window on a grid and takes the best score. Exhaustive search at 5 cm and 0.5° over ±7 m and ±30° is millions of poses per scan. <strong>Branch and bound</strong> makes it cheap (Cartographer): let a coarse cell's score be <span class="math">$\sum_k\max(\text{map in the cell})$</span>. A sum of maxima is never less than the maximum of the sums, so the coarse score bounds every pose inside. If the bound is below the best found so far, skip the whole cell. The result is the exact optimum of the discretised problem.</p>
+<h2 id="exercises">Exercises</h2>
+<ol>
+<li>Derive the point-to-plane Jacobian above.</li>
+<li>In <code>ch07_icp.py</code>, start with 1 m and 30° of error. Which variant fails first? Add a coarse stage with large gates.</li>
+<li>Remove the normals' noise in the corridor. What becomes of the 0.0051?</li>
+</ol>
+<h2 id="mirror">Mirror</h2>
+<div class="table"><table>
+
+<tbody>
+<tr>
+<td>project code</td>
+<td><code>PointToPlaneICP</code>, <code>PointToPointICP</code> in <code>l3d/frontend.hpp</code>; loop registration in <code>backend.hpp</code>; GPU matching in <code>cpp_frontend</code></td>
+</tr>
+<tr>
+<td>experiments</td>
+<td><code>docs/glim_lessons.md</code> (corridor pairs biased by 5 cm while their information claimed certainty)</td>
+</tr>
+<tr>
+<td>what it taught us</td>
+<td>never read certainty along a corridor from a GICP Hessian</td>
+</tr>
+</tbody>
+</table></div>
+<nav class="turn" aria-label="Previous and next"><a class="prev" href="06-ekf-slam.html"><small>Previous</small>6. EKF-SLAM and the problem of consistency</a><a class="next" href="08-sensors.html"><small>Next</small>8. Sensors, clocks and the shape of errors</a></nav>
+<footer><a href="https://github.com/waxz/slam-dev/blob/main/docs/cookbook/07-scan-matching.md">This page on GitHub</a> · text and code: MIT</footer>
+</main></body></html>

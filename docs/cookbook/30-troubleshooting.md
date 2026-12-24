@@ -2,7 +2,7 @@
 
 *Level: all. Needs: chapters 2, 8. For one failure in depth: `docs/diagnosis.md`. For a small gap to a baseline: chapter 27.*
 
-It does not work. This chapter is ordered the way you meet problems: **data, calibration, first run, symptoms, tuning, operation.** It joins four sources: our own failures (chapter 25), the troubleshooting pages of ten projects, about twenty long issue threads, and papers on failure. Section 11 shows what each source had.
+It does not work. This chapter is ordered the way you meet problems: **data, calibration, first run, symptoms, tuning, operation.** It joins four sources: our own failures (chapter 25), the troubleshooting pages of ten projects, about twenty long issue threads, and papers on failure. Section 12 shows what each source had.
 
 > **The one lesson of all sources:** most reports are not about the algorithm. The maintainers' first questions are always the same. *Is the extrinsic right? Are the sensors on one clock? Does each point have its time, in the right unit? Were messages lost?*
 
@@ -15,7 +15,8 @@ It does not work. This chapter is ordered the way you meet problems: **data, cal
 | it runs, but the result is wrong | 1, then 4 (lidar), 5 (camera), 6 (2-D, wheels), 7 (loops and maps) |
 | it works, but should be better | 8 |
 | it works here, but must not fail there | 9 |
-| you ask somebody | 10 |
+| two runs differ, it hangs, it is late | 10 |
+| you ask somebody | 11 |
 
 ## 1. Is the data sound? One command
 
@@ -157,6 +158,24 @@ A few movers are outliers: robust kernel, map that forgets. A bus that fills the
 | few stereo points, though the images look good | epipolar error above 1 px; or the program drops far points (ORB-SLAM3's fisheye mode: beyond 50 baselines: 5.5 m for 11 cm) | `ch31_stereo_calib.py` explains the test; rectify the images |
 | few features | white walls, night, water | light, another direction, lidar |
 
+**Your own system, or one you can change** (all from chapter 31; test before cure):
+
+| you see | test | likely |
+|---|---|---|
+| frames lost | log candidates, matched, inliers per image, *and look at that image* | candidates fall: no new points (bare wall). Candidates fine, no matches: prediction or blur. Matches, no inliers: calibration or pose solver |
+| bare wall, no corners | nothing to tune | the IMU has to carry: matches correct a state, they do not make a pose |
+| rich texture, but no stereo match | search the whole width: best correlation under 0.5? | nearer than about two baselines the cameras see different things |
+| distances creep during the run | ratio to the truth in pieces of 16 s; new stereo matches against the map | old keyframes held as exact; too little of the old map reused (case 16) |
+| distances off by a constant | another program on the same images | calibration of that day (chapter 32) |
+| one bad stretch, every system has it | what is near the camera? | far corners only: motion hardly shows. Loops, not tuning |
+| points slip slowly off their corner | made-up scene, known pixel, error by age | patch bent as if the surface faced the camera |
+| estimated gyro bias wanders within seconds | plot it: a real one is nearly constant | vision's errors pass as bias |
+| accelerometer bias of 0.2 m/s² | mean at rest against 9.81 | may be real: ours is. Estimate it |
+| corrected path rougher than the live one | ATE within 10 m, both | old keyframes moved one by one; tie neighbours; then adjust the whole map |
+| pose graph closes the loop, details are wrong | bundle adjustment of everything, once, offline | the graph spreads the error evenly, the pixels know where it belongs |
+| live path far off, final path good | when does the camera first come *back*? | no loop can be closed before that. Odometry drift |
+| library returns nonsense now and then | its inliers and its pose, separately | refine yourself, from your prediction (case 15) |
+
 Look at the *tracks*, drawn on the image, before anything else. Long, smooth, spread over the image: the front end is well.
 
 ## 6. 2-D laser and wheels
@@ -176,6 +195,10 @@ Look at the *tracks*, drawn on the image, before anything else. Long, smooth, sp
 **No loop found.** Look at the candidates *before* the verifier. None: descriptor, distance limits, field of view when driving back the other way. Refused: drift is larger than the verifier's search, or its threshold too strict.
 
 **Wrong loops.** Repeated floors and corridors. Ask for two that agree; reject a loop whose error is many standard deviations of the odometry (RTAB-Map: 3); robust kernels. RTAB-Map also warns: robust methods fail when all covariances are the identity. *One* wrong loop is enough to ruin a map.
+
+**Correct loops, and the map stays too small.** An error that repeats on every lap (a corridor read too short) agrees with every loop. Fix the odometry (case 19).
+
+**Doors, windows, pillars at equal distances** match one step off, as well as the truth does. Neither share of matches nor peak tells them apart; the odometry does: refuse what it could not have drifted.
 
 **The map gets worse by loops.** Weights (chapter 9). And measure whether they can help at all: with error-free loops our map did not improve (chapter 14).
 
@@ -267,12 +290,33 @@ Two results to remember. CorAl recognised misalignments of 10 cm and 0.57° with
 
 **Test it before the field does:** `lio/tools/faults.py` drops, empties, covers and disturbs sweeps. SLAMFuse is a framework for the same idea ("fuzzing") over many systems and datasets.
 
-## 10. Asking for help
+## 10. When the program is the problem
+
+An estimator can be right and its program wrong. All of these happened to us:
+
+| you see | likely | do |
+|---|---|---|
+| two runs differ | threads merge "when ready"; sums in the order of a hash table; fused multiply-add | merge at fixed moments of the data; fixed parts, summed in order; `-ffp-contract=off` (case 20) |
+| "it is only scatter" | nobody ran it twice unchanged | first equal input, then small changes of it |
+| tests pass, the bundle adjustment "does not converge" | the *test world*: keyframes without observations | cost to zero? Then look at the test |
+| everything is still, or times jump by minutes | seconds since 1970 in 32 bits: steps of 128 s | 64 bits, or subtract the start |
+| a derivative is zero or noise | step below the resolution: $10^{-8}$ s at $1.6\cdot10^9$ s | differences in relative time |
+| rotation explodes after minutes | products of rotations are never made rotations again | orthonormalise at each update |
+| the program ends, but does not exit | a thread waits for standard input; `fflush(NULL)` waits for it too | leave with `_Exit` after flushing your own output; test with the input kept open |
+| six runs at once take ten times as long | every process starts a thread per core | limit the threads (`OMP_NUM_THREADS`) |
+| the computer freezes | several runs, each with a map in memory | a memory limit per run (`systemd-run --user --scope -p MemoryMax=16G`) |
+| results gone after a restart | they were in `/tmp` | a folder of their own |
+| fast as a benchmark, late on the robot | mean time is fine, the slowest image is not | plot time per image; spread keyframe work over the next images |
+| the display shows a jump | the program sent it | check the recorded output before the viewer |
+| odometry "at the scan" does not fit | held, interpolated, or stamped on arrival: one format meant three things in three logs | implied speed between messages; refuse what no robot can do |
+| large covariance, and still ruined | the mean was extrapolated over 2.8 s | limit how far the mean goes; no covariance saves a wrong mean |
+
+## 11. Asking for help
 Reports that were solved had: a short recording; the full configuration; sensor models, and the transform with its *direction in words*; the result of a data check; the first moment of failure; what the author's example does on the same machine. A picture of a broken map alone had none.
 
 Before sending: does a *cut* of 20 s show it? Cutting often finds it. And search the *closed* issues.
 
-## 11. What others offer, and what this guide adds
+## 12. What others offer, and what this guide adds
 
 | source | strong in | we took |
 |---|---|---|
@@ -288,7 +332,7 @@ Before sending: does a *cut* of 20 s show it? Cutting often finds it. And search
 
 *Not found in any of them:* an order of tests across all parts, a check whose own hit rate was measured, a comparison of alarms on the same data. *Better elsewhere:* calibration with a target, hands-on camera set-up, and anything about one program's options: read its own page.
 
-## 12. One page for the wall
+## 13. One page for the wall
 1. Look at raw data.
 2. Run the check-up.
 3. One clock. Units. Axes and signs, by turning.
@@ -296,7 +340,7 @@ Before sending: does a *cut* of 20 s show it? Cutting often finds it. And search
 5. When, and in which component?
 6. What is special there?
 7. One part, one change, five runs, three recordings.
-8. Break it on purpose.
+8. Break it on purpose. And before you explain a gain, take it back once.
 9. Watch the alarms.
 10. Write it down.
 

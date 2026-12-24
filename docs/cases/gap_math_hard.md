@@ -1,7 +1,7 @@
 # Case: the gap to the baseline on math-hard
 
 Follows [research_workflow.md](../research_workflow.md). 24 December 2026. **State: stages 0–3 done, one proof of concept failed; a stage 5 plan is proposed at the end.**
-Tool made for it: [`lio/tools/gap.py`](../../lio/tools/gap.py); the method is explained in [chapter 27](../../cookbook/27-diagnosing-a-gap.md) of the cookbook.
+Tool made for it: [`lio/tools/gap.py`](../../lio/tools/gap.py); the method is explained in [chapter 27](../cookbook/27-diagnosing-a-gap.md) of the cookbook.
 
 ```bash
 python lio/tools/gap.py lio/cases/gap_ncd_math_hard.json --out DIR      # also: gap_ncd_quad_{easy,medium,hard}

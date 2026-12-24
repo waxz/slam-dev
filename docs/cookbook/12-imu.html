@@ -1,0 +1,117 @@
+<!doctype html>
+<html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+<title>12. The IMU: error states and preintegration · The SLAM cookbook</title>
+<!-- made by code/build_html.py from 12-imu.md: edit that -->
+<link rel="stylesheet" href="book.css">
+<link rel="stylesheet" href="https://cdn.jsdelivr.net/npm/katex@0.16.11/dist/katex.min.css">
+<script defer src="https://cdn.jsdelivr.net/npm/katex@0.16.11/dist/katex.min.js"></script>
+<script defer src="book.js"></script>
+</head><body>
+<details class="menu"><summary>The SLAM cookbook</summary></details>
+<nav class="book" aria-label="Chapters"><p><a href="../index.html">slam-dev</a></p>
+<a href="index.html">Contents</a>
+<b>I · Foundations</b>
+<a href="01-what-is-slam.html"><i>1</i>What SLAM is</a>
+<a href="02-frames-and-poses.html"><i>2</i>Frames and poses</a>
+<a href="03-probability-and-filters.html"><i>3</i>Uncertainty and filters</a>
+<a href="04-least-squares.html"><i>4</i>Least squares</a>
+<a href="05-lie-groups.html"><i>5</i>SO(3) and SE(3)</a>
+<a href="06-ekf-slam.html"><i>6</i>EKF-SLAM and consistency</a>
+<b>II · A working system</b>
+<a href="07-scan-matching.html"><i>7</i>Scan matching</a>
+<a href="08-sensors.html"><i>8</i>Sensors and clocks</a>
+<a href="09-pose-graphs.html"><i>9</i>Pose graphs and factor graphs</a>
+<a href="10-2d-slam.html"><i>10</i>A complete 2-D SLAM</a>
+<b>III · Lidar in 3-D</b>
+<a href="11-lidar-odometry.html"><i>11</i>Lidar odometry</a>
+<a href="12-imu.html" class=here><i>12</i>IMU: error states, preintegration</a>
+<a href="13-lidar-inertial.html"><i>13</i>Lidar-inertial odometry</a>
+<a href="14-loops-and-global-maps.html"><i>14</i>Loop closure, global mapping</a>
+<b>IV · Cameras</b>
+<a href="15-camera-geometry.html"><i>15</i>Camera geometry</a>
+<a href="16-visual-odometry-and-ba.html"><i>16</i>Visual odometry, bundle adjustment</a>
+<a href="17-direct-methods.html"><i>17</i>Direct methods</a>
+<a href="18-feature-slam.html"><i>18</i>Feature-based SLAM</a>
+<a href="19-visual-inertial.html"><i>19</i>Visual-inertial odometry</a>
+<a href="20-learned-slam.html"><i>20</i>Learned SLAM</a>
+<a href="21-neural-and-gaussian-maps.html"><i>21</i>Neural and Gaussian maps</a>
+<b>V · Research</b>
+<a href="22-robust-and-certifiable.html"><i>22</i>Robust and certifiable estimation</a>
+<a href="23-observability-and-degeneracy.html"><i>23</i>Observability and degeneracy</a>
+<a href="24-evaluation.html"><i>24</i>Evaluation</a>
+<a href="25-case-studies.html"><i>25</i>Case studies</a>
+<a href="26-research.html"><i>26</i>Doing research</a>
+<a href="27-diagnosing-a-gap.html"><i>27</i>Diagnosing a gap to the baseline</a>
+<a href="28-anatomy-of-the-frameworks.html"><i>28</i>Anatomy of the frameworks</a>
+<a href="29-benchmarks-and-datasets.html"><i>29</i>Benchmarks, datasets, challenges</a>
+<a href="30-troubleshooting.html"><i>30</i>Troubleshooting: the complete guide</a>
+<a href="31-visual-slam-in-practice.html"><i>31</i>Visual SLAM in practice</a>
+<a href="32-camera-calibration.html"><i>32</i>Camera calibration</a>
+<b>More</b>
+<a href="MIRROR.html">Keeping book and project in step</a>
+<a href="READING.html">Reading list, and how it was read</a>
+</nav>
+<main>
+<h1 id="12-the-imu-error-states-and-preintegration">12. The IMU: error states and preintegration</h1>
+<details class="toc"><summary>On this page</summary><ul><li><a href="#strapdown-integration">Strapdown integration</a></li><li><a href="#error-state-kalman-filter-eskf">Error-state Kalman filter (ESKF)</a></li><li><a href="#preintegration">Preintegration</a></li><li><a href="#initialisation">Initialisation</a></li><li><a href="#exercises">Exercises</a></li><li><a href="#mirror">Mirror</a></li></ul></details>
+<p><em>Level: advanced. Needs: chapters 3, 5, 8. Code: <a href="https://github.com/waxz/slam-dev/blob/main/docs/cookbook/code/ch12_imu.py"><code>code/ch12_imu.py</code></a>.</em></p>
+<p>Read next: Solà, <em>Quaternion kinematics for the error-state Kalman filter</em> (arXiv 1711.02508); Forster et al., <em>On-Manifold Preintegration</em> (arXiv 1512.02363).</p>
+<h2 id="strapdown-integration">Strapdown integration</h2>
+<p>State: rotation <span class="math">$R$</span> (body to world), velocity <span class="math">$v$</span>, position <span class="math">$p$</span>, biases <span class="math">$b_g,b_a$</span>. With measured <span class="math">$\tilde\omega,\tilde a$</span> and gravity <span class="math">$\mathbf g=(0,0,-9.81)$</span>:</p>
+<p><span class="math">$$\dot R=R(\tilde\omega-b_g-n_g)^\wedge,\qquad \dot v=R(\tilde a-b_a-n_a)+\mathbf g,\qquad \dot p=v .$$</span></p>
+<p>One step of <span class="math">$\Delta t$</span>: <span class="math">$R\leftarrow R\,\mathrm{Exp}((\tilde\omega-b_g)\Delta t)$</span>, <span class="math">$\ v\leftarrow v+(R(\tilde a-b_a)+\mathbf g)\Delta t$</span>, <span class="math">$\ p\leftarrow p+v\Delta t+\frac12(\cdot)\Delta t^2$</span>.
+Use the rotation at the <em>middle</em> of the step for the acceleration: one more line, one order more accurate.</p>
+<p>With uncorrected biases the demo is off by 5 cm after 1 s, 2.5 m after 5 s, 144 m after 20 s.</p>
+<h2 id="error-state-kalman-filter-eskf">Error-state Kalman filter (ESKF)</h2>
+<p>Do not put a rotation into a Kalman filter. Keep a <strong>nominal</strong> state (integrated as above) and filter only the small <strong>error</strong> <span class="math">$\delta x=(\delta p,\delta v,\delta\theta,\delta b_a,\delta b_g)$</span>, which is a plain vector near zero:</p>
+<p><span class="math">$$\delta\dot p=\delta v,\quad \delta\dot v=-R(\tilde a-b_a)^\wedge\delta\theta-R\,\delta b_a-Rn_a,\quad \delta\dot\theta=-(\tilde\omega-b_g)^\wedge\delta\theta-\delta b_g-n_g .$$</span></p>
+<p>Read the second equation: a tilt error <span class="math">$\delta\theta$</span> turns gravity's reaction into a false horizontal acceleration of <span class="math">$g\,\delta\theta$</span>. 0.1° gives 1.7 cm/s².</p>
+<p>Cycle: integrate the nominal state; propagate <span class="math">$P\leftarrow FPF^\top+Q$</span>; when a pose arrives, compute the correction <span class="math">$\delta x=K r$</span>, <strong>inject</strong> it (<span class="math">$R\leftarrow R\,\mathrm{Exp}(\delta\theta)$</span>, others add), and reset the error to zero.</p>
+<p>Demo: a pose at 10 Hz with 2 cm noise per axis (3.5 cm in length). The filter gives <strong>1.55 cm</strong> at 200 Hz and finds the biases to 0.0005 rad/s and 0.012 m/s².</p>
+<p>Biases become observable only through motion: accelerometer bias and tilt look alike until you rotate.</p>
+<h2 id="preintegration">Preintegration</h2>
+<p>In a smoother (chapter 9) the state at time <span class="math">$i$</span> changes at every iteration. Integrating hundreds of samples again each time is wasteful. Move everything that depends on the state at <span class="math">$i$</span> to the other side:</p>
+<p><span class="math">$$\begin{aligned}
+\Delta R_{ij}&amp;=R_i^\top R_j=\textstyle\prod_k\mathrm{Exp}((\tilde\omega_k-b_g)\Delta t)\\
+\Delta v_{ij}&amp;=R_i^\top(v_j-v_i-\mathbf g\Delta t_{ij})=\textstyle\sum_k\Delta R_{ik}(\tilde a_k-b_a)\Delta t\\
+\Delta p_{ij}&amp;=R_i^\top(p_j-p_i-v_i\Delta t_{ij}-\tfrac12\mathbf g\Delta t_{ij}^2)=\textstyle\sum_k\big[\Delta v_{ik}\Delta t+\tfrac12\Delta R_{ik}(\tilde a_k-b_a)\Delta t^2\big]
+\end{aligned}$$</span></p>
+<p>The right sides contain only measurements and biases. (<span class="math">$\Delta v$</span> and <span class="math">$\Delta p$</span> are <em>not</em> the physical changes of velocity and position; they are defined so that the state drops out.) The left sides minus the right sides are the <strong>IMU factor</strong>'s nine residuals.</p>
+<p><strong>When the bias changes</strong>, correct to first order instead of integrating again:</p>
+<p><span class="math">$$\Delta R(b_g+\delta)\approx\Delta R\,\mathrm{Exp}\Big(\frac{\partial\Delta R}{\partial b_g}\delta\Big),\qquad \Delta p(b+\delta)\approx\Delta p+\frac{\partial\Delta p}{\partial b_g}\delta_g+\frac{\partial\Delta p}{\partial b_a}\delta_a .$$</span></p>
+<p>The derivatives are accumulated along with the sums (<code>Preintegration.add</code>). In the demo, for 1 s and the full bias as the change: 38 mm of error without the correction, <strong>0.046 mm</strong> with it.</p>
+<p><strong>Its covariance</strong> is propagated by the same recursion, <span class="math">$\Sigma\leftarrow A\Sigma A^\top+B\,\mathrm{diag}(\sigma_g^2,\sigma_a^2)B^\top$</span>. The demo compares it with 200 simulated noise draws: 7.3 against 7.8 mm/s, 2.08 against 2.20 mm. Do this test for your own: a covariance that is wrong by a factor of 10 ruins fusion silently.</p>
+<p>Noise units: data sheets give densities, <span class="math">$\mathrm{rad/s/\sqrt{Hz}}$</span>. For samples at <span class="math">$\Delta t$</span>: <span class="math">$\sigma=\text{density}/\sqrt{\Delta t}$</span>. In practice multiply the data sheet's numbers by 3–10; vibration and scale errors are not in them.</p>
+<h2 id="initialisation">Initialisation</h2>
+<p>Before the IMU helps you must know gravity's direction, the velocity and the biases.</p>
+<ul>
+<li><strong>At rest</strong> (robots): average 1–3 s. Mean gyro is <span class="math">$b_g$</span>; the mean accelerometer points up; <span class="math">$b_a$</span> stays unknown at first.</li>
+<li><strong>Moving</strong> (phones, drones): solve for them from a few seconds of camera or lidar motion (chapter 19).</li>
+</ul>
+<h2 id="exercises">Exercises</h2>
+<ol>
+<li>Derive <span class="math">$\frac12bt^2$</span> and <span class="math">$\frac16g\,b_g\,t^3$</span>, and check them against the demo's 5 s number.</li>
+<li>In <code>eskf</code>, start with a yaw error of 90° and pose measurements in the true frame. Does it converge?</li>
+<li>Remove <code>Jr</code> from the propagation of <code>dR_bg</code> (use <span class="math">$I$</span>). At which turn rate does it start to matter?</li>
+</ol>
+<h2 id="mirror">Mirror</h2>
+<div class="table"><table>
+
+<tbody>
+<tr>
+<td>project code</td>
+<td><code>ImuOdometry</code> in <code>l3d/frontend.hpp</code>: gyro only, fixed-gain bias</td>
+</tr>
+<tr>
+<td>experiments</td>
+<td><code>lidar3d_slam/README.md</code>: the gyro integrated over the <em>wrong window</em> (half a sweep late) was wrong by 1.67° rms per sweep, the right one by 0.20°</td>
+</tr>
+<tr>
+<td>open</td>
+<td>we do not use the accelerometer: no tilt correction, no velocity prediction between sweeps</td>
+</tr>
+</tbody>
+</table></div>
+<nav class="turn" aria-label="Previous and next"><a class="prev" href="11-lidar-odometry.html"><small>Previous</small>11. 3-D lidar odometry</a><a class="next" href="13-lidar-inertial.html"><small>Next</small>13. Lidar-inertial odometry</a></nav>
+<footer><a href="https://github.com/waxz/slam-dev/blob/main/docs/cookbook/12-imu.md">This page on GitHub</a> · text and code: MIT</footer>
+</main></body></html>

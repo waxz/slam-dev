@@ -1,0 +1,157 @@
+<!doctype html>
+<html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+<title>6. EKF-SLAM and the problem of consistency · The SLAM cookbook</title>
+<!-- made by code/build_html.py from 06-ekf-slam.md: edit that -->
+<link rel="stylesheet" href="book.css">
+<link rel="stylesheet" href="https://cdn.jsdelivr.net/npm/katex@0.16.11/dist/katex.min.css">
+<script defer src="https://cdn.jsdelivr.net/npm/katex@0.16.11/dist/katex.min.js"></script>
+<script defer src="book.js"></script>
+</head><body>
+<details class="menu"><summary>The SLAM cookbook</summary></details>
+<nav class="book" aria-label="Chapters"><p><a href="../index.html">slam-dev</a></p>
+<a href="index.html">Contents</a>
+<b>I · Foundations</b>
+<a href="01-what-is-slam.html"><i>1</i>What SLAM is</a>
+<a href="02-frames-and-poses.html"><i>2</i>Frames and poses</a>
+<a href="03-probability-and-filters.html"><i>3</i>Uncertainty and filters</a>
+<a href="04-least-squares.html"><i>4</i>Least squares</a>
+<a href="05-lie-groups.html"><i>5</i>SO(3) and SE(3)</a>
+<a href="06-ekf-slam.html" class=here><i>6</i>EKF-SLAM and consistency</a>
+<b>II · A working system</b>
+<a href="07-scan-matching.html"><i>7</i>Scan matching</a>
+<a href="08-sensors.html"><i>8</i>Sensors and clocks</a>
+<a href="09-pose-graphs.html"><i>9</i>Pose graphs and factor graphs</a>
+<a href="10-2d-slam.html"><i>10</i>A complete 2-D SLAM</a>
+<b>III · Lidar in 3-D</b>
+<a href="11-lidar-odometry.html"><i>11</i>Lidar odometry</a>
+<a href="12-imu.html"><i>12</i>IMU: error states, preintegration</a>
+<a href="13-lidar-inertial.html"><i>13</i>Lidar-inertial odometry</a>
+<a href="14-loops-and-global-maps.html"><i>14</i>Loop closure, global mapping</a>
+<b>IV · Cameras</b>
+<a href="15-camera-geometry.html"><i>15</i>Camera geometry</a>
+<a href="16-visual-odometry-and-ba.html"><i>16</i>Visual odometry, bundle adjustment</a>
+<a href="17-direct-methods.html"><i>17</i>Direct methods</a>
+<a href="18-feature-slam.html"><i>18</i>Feature-based SLAM</a>
+<a href="19-visual-inertial.html"><i>19</i>Visual-inertial odometry</a>
+<a href="20-learned-slam.html"><i>20</i>Learned SLAM</a>
+<a href="21-neural-and-gaussian-maps.html"><i>21</i>Neural and Gaussian maps</a>
+<b>V · Research</b>
+<a href="22-robust-and-certifiable.html"><i>22</i>Robust and certifiable estimation</a>
+<a href="23-observability-and-degeneracy.html"><i>23</i>Observability and degeneracy</a>
+<a href="24-evaluation.html"><i>24</i>Evaluation</a>
+<a href="25-case-studies.html"><i>25</i>Case studies</a>
+<a href="26-research.html"><i>26</i>Doing research</a>
+<a href="27-diagnosing-a-gap.html"><i>27</i>Diagnosing a gap to the baseline</a>
+<a href="28-anatomy-of-the-frameworks.html"><i>28</i>Anatomy of the frameworks</a>
+<a href="29-benchmarks-and-datasets.html"><i>29</i>Benchmarks, datasets, challenges</a>
+<a href="30-troubleshooting.html"><i>30</i>Troubleshooting: the complete guide</a>
+<a href="31-visual-slam-in-practice.html"><i>31</i>Visual SLAM in practice</a>
+<a href="32-camera-calibration.html"><i>32</i>Camera calibration</a>
+<b>More</b>
+<a href="MIRROR.html">Keeping book and project in step</a>
+<a href="READING.html">Reading list, and how it was read</a>
+</nav>
+<main>
+<h1 id="6-ekf-slam-and-the-problem-of-consistency">6. EKF-SLAM and the problem of consistency</h1>
+<details class="toc"><summary>On this page</summary><ul><li><a href="#the-classic-formulation">The classic formulation</a></li><li><a href="#it-lies-about-its-own-certainty">It lies about its own certainty</a></li><li><a href="#what-survives-of-ekf-slam">What survives of EKF-SLAM</a></li><li><a href="#data-association">Data association</a></li><li><a href="#exercises">Exercises</a></li><li><a href="#mirror">Mirror</a></li></ul></details>
+<p><em>Level: intermediate to advanced. Needs: chapters 3 to 5. Code: <code>ekf_slam</code> in <a href="https://github.com/waxz/slam-dev/blob/main/docs/cookbook/code/ch03_filters.py"><code>code/ch03_filters.py</code></a>.</em></p>
+<h2 id="the-classic-formulation">The classic formulation</h2>
+<p>One Gaussian over the robot <em>and</em> all landmarks: <span class="math">$x=(x_R, m_1,\dots,m_n)$</span>, with a full covariance</p>
+<p><span class="math">$$P=\begin{bmatrix}P_{RR}&amp;P_{Rm}\\P_{mR}&amp;P_{mm}\end{bmatrix}.$$</span></p>
+<ul>
+<li><strong>Predict:</strong> only <span class="math">$x_R$</span> moves; <span class="math">$P_{RR}$</span> grows, and <span class="math">$P_{Rm}\leftarrow F P_{Rm}$</span>.</li>
+<li><strong>See landmark <span class="math">$j$</span></strong> (range <span class="math">$r$</span> and bearing <span class="math">$\beta$</span>): with <span class="math">$d=m_j-p$</span>, <span class="math">$q=\|d\|^2$</span>,</li>
+</ul>
+<p><span class="math">$$h=\begin{bmatrix}\sqrt q\\\mathrm{atan2}(d_y,d_x)-\theta\end{bmatrix},\quad H_R=\begin{bmatrix}-d_x/\sqrt q&amp;-d_y/\sqrt q&amp;0\\d_y/q&amp;-d_x/q&amp;-1\end{bmatrix},\quad H_{m_j}=\begin{bmatrix}d_x/\sqrt q&amp;d_y/\sqrt q\\-d_y/q&amp;d_x/q\end{bmatrix}.$$</span></p>
+<ul>
+<li><strong>New landmark:</strong> add it at <span class="math">$p+r(\cos,\sin)(\theta+\beta)$</span> and give it the robot's uncertainty <em>and correlation</em>: <span class="math">$P_{m\cdot}=G_xP_{R\cdot}$</span>, <span class="math">$P_{mm}=G_xP_{RR}G_x^\top+G_zRG_z^\top$</span>.</li>
+</ul>
+<p><strong>The correlations are the point.</strong> All landmarks were seen from the same uncertain robot, so their errors are shared. When the robot sees landmark 1 again, all the others move too. Drop <span class="math">$P_{Rm}$</span> and loop closing stops working.</p>
+<p><strong>Cost:</strong> each update touches the full <span class="math">$P$</span>: <span class="math">$O(n^2)$</span> time and memory. A few hundred landmarks. That, and the next section, ended its reign.</p>
+<h2 id="it-lies-about-its-own-certainty">It lies about its own certainty</h2>
+<p>30 simulated runs, two loops around 12 landmarks, checked with NEES (chapter 3; 3 expected for a planar pose):</p>
+<div class="table"><table>
+<thead>
+<tr>
+<th></th>
+<th>mean NEES at the end</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td>EKF-SLAM</td>
+<td><strong>4.4</strong></td>
+</tr>
+<tr>
+<td>the same, Jacobians evaluated at the true state</td>
+<td>3.1</td>
+</tr>
+</tbody>
+</table></div>
+<p>The filter is too confident, although the noise model is exact. The second row shows why: the Jacobians.</p>
+<p><strong>Observability.</strong> Move and turn the whole world, robot and map together: no measurement changes. In the plane that is 3 unobservable directions (4 for a camera or lidar with an IMU: position and yaw; 7 for one camera: also scale). The linearised system must not know anything about them. For the system linearised at the truth, the null space <span class="math">$N$</span> satisfies
+<span class="math">$H_kF_{k-1}\cdots F_0N=0$</span> for every <span class="math">$k$</span>. When <span class="math">$F$</span> and <span class="math">$H$</span> are evaluated at <em>different</em> estimates of the same state, before and after an update, the product is no longer zero. One direction, the global heading, seems
+to receive information. The filter believes it knows its yaw from nothing, and grows overconfident.</p>
+<p><strong>Remedies</strong> (used by every serious filter of chapters 13 and 19):</p>
+<div class="table"><table>
+<thead>
+<tr>
+<th>name</th>
+<th>idea</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td>FEJ, first-estimate Jacobians</td>
+<td>evaluate the Jacobians of a state always at its <em>first</em> estimate; keep the residual at the latest</td>
+</tr>
+<tr>
+<td>OC, observability constrained</td>
+<td>correct <span class="math">$F$</span> and <span class="math">$H$</span> so that the null space stays</td>
+</tr>
+<tr>
+<td>right-invariant EKF</td>
+<td>define the error on the group so that the null space does not depend on the estimate</td>
+</tr>
+<tr>
+<td>smoothing</td>
+<td>re-linearise all terms at one common point; the null space is then right. The problem returns when old states are marginalised, and with it FEJ (DSO, VINS systems)</td>
+</tr>
+</tbody>
+</table></div>
+<p>This is one of the deepest and most practical ideas in state estimation. The symptom to remember: <em>a yaw covariance that shrinks although nothing measures yaw</em>.</p>
+<h2 id="what-survives-of-ekf-slam">What survives of EKF-SLAM</h2>
+<ul>
+<li>The robot state plus a <em>few</em> extra states in a filter: MSCKF, FAST-LIO, OpenVINS.</li>
+<li>The understanding of correlation, gating and consistency.</li>
+<li>The information form: <span class="math">$\Lambda=P^{-1}$</span> is nearly sparse while <span class="math">$P$</span> is dense. Keeping the past poses makes it exactly sparse: chapter 9.</li>
+</ul>
+<h2 id="data-association">Data association</h2>
+<p>Which landmark did I see? Gate with the Mahalanobis distance of the innovation, <span class="math">$\nu^\top S^{-1}\nu&lt;\chi^2_{2,0.99}=9.21$</span>; take the nearest; prefer joint compatibility (all matches together) to one-by-one tests when landmarks are close. One wrong association in an EKF can never be undone.</p>
+<h2 id="exercises">Exercises</h2>
+<ol>
+<li>Set the initial heading uncertainty to 0.1 rad and drive one loop. Which landmark has the smallest covariance at the end, and why?</li>
+<li>In the code, zero the cross-covariances after each step. Plot the error at loop closure.</li>
+<li>Show that <span class="math">$N=[I_2,\,Jp;\ 0,1;\ I_2,\,Jm_j]$</span> (with <span class="math">$J$</span> the 90° rotation) is in the null space of <span class="math">$H$</span> above, when <span class="math">$p$</span> and <span class="math">$m_j$</span> are the values used in <span class="math">$H$</span>.</li>
+</ol>
+<h2 id="mirror">Mirror</h2>
+<div class="table"><table>
+
+<tbody>
+<tr>
+<td>project code</td>
+<td>none: our front ends keep no joint covariance</td>
+</tr>
+<tr>
+<td>experiment</td>
+<td><code>ekf_slam(true_jacobians=True/False)</code></td>
+</tr>
+<tr>
+<td>what it means for us</td>
+<td>if we add an iterated filter to slam3d (chapter 13), its yaw must stay unobservable: test it with NEES first</td>
+</tr>
+</tbody>
+</table></div>
+<nav class="turn" aria-label="Previous and next"><a class="prev" href="05-lie-groups.html"><small>Previous</small>5. Rotations done right: SO(3) and SE(3)</a><a class="next" href="07-scan-matching.html"><small>Next</small>7. Scan matching: how two scans become one motion</a></nav>
+<footer><a href="https://github.com/waxz/slam-dev/blob/main/docs/cookbook/06-ekf-slam.md">This page on GitHub</a> · text and code: MIT</footer>
+</main></body></html>

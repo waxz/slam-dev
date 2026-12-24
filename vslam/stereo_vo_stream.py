@@ -9,7 +9,7 @@ from pathlib import Path
 import numpy as np
 
 HERE = Path(__file__).resolve().parent
-sys.path[:0] = [str(HERE), str(HERE.parent / "cookbook" / "code")]
+sys.path[:0] = [str(HERE), str(HERE.parent / "docs" / "cookbook" / "code")]
 import ch31_stereo_vo as vo  # noqa: E402
 import vso  # noqa: E402
 from scipy.spatial.transform import Rotation  # noqa: E402

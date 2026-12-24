@@ -1,0 +1,159 @@
+<!doctype html>
+<html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+<title>4. Least squares: the engine of modern SLAM · The SLAM cookbook</title>
+<!-- made by code/build_html.py from 04-least-squares.md: edit that -->
+<link rel="stylesheet" href="book.css">
+<link rel="stylesheet" href="https://cdn.jsdelivr.net/npm/katex@0.16.11/dist/katex.min.css">
+<script defer src="https://cdn.jsdelivr.net/npm/katex@0.16.11/dist/katex.min.js"></script>
+<script defer src="book.js"></script>
+</head><body>
+<details class="menu"><summary>The SLAM cookbook</summary></details>
+<nav class="book" aria-label="Chapters"><p><a href="../index.html">slam-dev</a></p>
+<a href="index.html">Contents</a>
+<b>I · Foundations</b>
+<a href="01-what-is-slam.html"><i>1</i>What SLAM is</a>
+<a href="02-frames-and-poses.html"><i>2</i>Frames and poses</a>
+<a href="03-probability-and-filters.html"><i>3</i>Uncertainty and filters</a>
+<a href="04-least-squares.html" class=here><i>4</i>Least squares</a>
+<a href="05-lie-groups.html"><i>5</i>SO(3) and SE(3)</a>
+<a href="06-ekf-slam.html"><i>6</i>EKF-SLAM and consistency</a>
+<b>II · A working system</b>
+<a href="07-scan-matching.html"><i>7</i>Scan matching</a>
+<a href="08-sensors.html"><i>8</i>Sensors and clocks</a>
+<a href="09-pose-graphs.html"><i>9</i>Pose graphs and factor graphs</a>
+<a href="10-2d-slam.html"><i>10</i>A complete 2-D SLAM</a>
+<b>III · Lidar in 3-D</b>
+<a href="11-lidar-odometry.html"><i>11</i>Lidar odometry</a>
+<a href="12-imu.html"><i>12</i>IMU: error states, preintegration</a>
+<a href="13-lidar-inertial.html"><i>13</i>Lidar-inertial odometry</a>
+<a href="14-loops-and-global-maps.html"><i>14</i>Loop closure, global mapping</a>
+<b>IV · Cameras</b>
+<a href="15-camera-geometry.html"><i>15</i>Camera geometry</a>
+<a href="16-visual-odometry-and-ba.html"><i>16</i>Visual odometry, bundle adjustment</a>
+<a href="17-direct-methods.html"><i>17</i>Direct methods</a>
+<a href="18-feature-slam.html"><i>18</i>Feature-based SLAM</a>
+<a href="19-visual-inertial.html"><i>19</i>Visual-inertial odometry</a>
+<a href="20-learned-slam.html"><i>20</i>Learned SLAM</a>
+<a href="21-neural-and-gaussian-maps.html"><i>21</i>Neural and Gaussian maps</a>
+<b>V · Research</b>
+<a href="22-robust-and-certifiable.html"><i>22</i>Robust and certifiable estimation</a>
+<a href="23-observability-and-degeneracy.html"><i>23</i>Observability and degeneracy</a>
+<a href="24-evaluation.html"><i>24</i>Evaluation</a>
+<a href="25-case-studies.html"><i>25</i>Case studies</a>
+<a href="26-research.html"><i>26</i>Doing research</a>
+<a href="27-diagnosing-a-gap.html"><i>27</i>Diagnosing a gap to the baseline</a>
+<a href="28-anatomy-of-the-frameworks.html"><i>28</i>Anatomy of the frameworks</a>
+<a href="29-benchmarks-and-datasets.html"><i>29</i>Benchmarks, datasets, challenges</a>
+<a href="30-troubleshooting.html"><i>30</i>Troubleshooting: the complete guide</a>
+<a href="31-visual-slam-in-practice.html"><i>31</i>Visual SLAM in practice</a>
+<a href="32-camera-calibration.html"><i>32</i>Camera calibration</a>
+<b>More</b>
+<a href="MIRROR.html">Keeping book and project in step</a>
+<a href="READING.html">Reading list, and how it was read</a>
+</nav>
+<main>
+<h1 id="4-least-squares-the-engine-of-modern-slam">4. Least squares: the engine of modern SLAM</h1>
+<details class="toc"><summary>On this page</summary><ul><li><a href="#from-probability-to-sums-of-squares">From probability to sums of squares</a></li><li><a href="#gaussnewton">Gauss–Newton</a></li><li><a href="#levenbergmarquardt">Levenberg–Marquardt</a></li><li><a href="#robust-kernels">Robust kernels</a></li><li><a href="#jacobians-without-tears">Jacobians without tears</a></li><li><a href="#sparsity">Sparsity</a></li><li><a href="#filter-or-smoother">Filter or smoother?</a></li><li><a href="#case-a-trust-region-in-the-wrong-coordinates">Case: a trust region in the wrong coordinates</a></li><li><a href="#exercises">Exercises</a></li><li><a href="#mirror">Mirror</a></li></ul></details>
+<p><em>Level: intermediate. Needs: chapter 3, matrix calculus. Code: <a href="https://github.com/waxz/slam-dev/blob/main/docs/cookbook/code/ch04_least_squares.py"><code>code/ch04_least_squares.py</code></a>.</em></p>
+<h2 id="from-probability-to-sums-of-squares">From probability to sums of squares</h2>
+<p>Measurements <span class="math">$z_i=h_i(x)+v_i$</span> with <span class="math">$v_i\sim\mathcal N(0,\Sigma_i)$</span>, independent. The most probable <span class="math">$x$</span> maximises the product of Gaussians. Take <span class="math">$-\log$</span>: products become
+sums, exponents become squares:</p>
+<p><span class="math">$$x^*=\arg\min_x\ \sum_i \underbrace{\big(h_i(x)-z_i\big)^\top\Sigma_i^{-1}\big(h_i(x)-z_i\big)}_{\|r_i(x)\|^2_{\Sigma_i}}$$</span></p>
+<p>A prior on <span class="math">$x$</span> is one more term. That is <strong>maximum a posteriori (MAP)</strong> estimation, and every back end in this book is this formula. What changes is what <span class="math">$x$</span> holds and what the residuals <span class="math">$r_i$</span> are.</p>
+<p><strong>Whitening.</strong> With <span class="math">$\Sigma^{-1}=L L^\top$</span>, use <span class="math">$\tilde r=L^\top r$</span>: plain squares again, and each entry should be about 1 in size. If your final whitened residuals are
+0.01 or 100, your sigmas are wrong. Look at them; few people do.</p>
+<h2 id="gaussnewton">Gauss–Newton</h2>
+<p><span class="math">$r(x)$</span> is nonlinear. Linearise at the current guess, <span class="math">$r(x+\delta)\approx r+J\delta$</span>, and solve the linear problem:</p>
+<p><span class="math">$$\underbrace{J^\top J}_{H}\,\delta=-J^\top r,\qquad x\leftarrow x+\delta .$$</span></p>
+<p><span class="math">$H$</span> is (twice) an approximate Hessian and, for whitened residuals, the <strong>information matrix</strong> of the result: <span class="math">$\mathrm{Cov}(x)\approx H^{-1}$</span>. An eigenvalue near zero means there is a direction
+in which the data say nothing. That fact returns in chapter 23.</p>
+<h2 id="levenbergmarquardt">Levenberg–Marquardt</h2>
+<p>Far from the solution the linear model lies. Damp it: <span class="math">$(H+\lambda\,\mathrm{diag}H)\delta=-J^\top r$</span>. If the cost falls, accept and lower <span class="math">$\lambda$</span> (towards Gauss–Newton); if not, reject and raise it (towards a
+short downhill step). The function <code>lm()</code> does this in 20 lines.</p>
+<h2 id="robust-kernels">Robust kernels</h2>
+<p>One wrong match with a residual of 100 σ weighs as much as 10 000 good ones. Replace <span class="math">$r^2$</span> by <span class="math">$\rho(r^2)$</span> that grows more slowly. Minimising <span class="math">$\sum\rho(r_i^2)$</span> is done by
+<strong>iteratively reweighted least squares</strong>: solve with weights <span class="math">$w_i=\rho'(r_i^2)$</span>, recompute, repeat.</p>
+<div class="table"><table>
+<thead>
+<tr>
+<th>kernel</th>
+<th><span class="math">$\rho(r^2)$</span></th>
+<th>weight <span class="math">$w$</span></th>
+<th>behaviour</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td>none</td>
+<td><span class="math">$r^2$</span></td>
+<td>1</td>
+<td>one outlier can ruin all</td>
+</tr>
+<tr>
+<td>Huber</td>
+<td><span class="math">$r^2$</span> if <span class="math">$\lvert r\rvert\le k$</span>, else <span class="math">$2k\lvert r\rvert-k^2$</span></td>
+<td><span class="math">$\min(1,k/\lvert r\rvert)$</span></td>
+<td>convex; outliers still pull</td>
+</tr>
+<tr>
+<td>Cauchy</td>
+<td><span class="math">$k^2\log(1+r^2/k^2)$</span></td>
+<td><span class="math">$1/(1+r^2/k^2)$</span></td>
+<td>outliers fade; needs a fair start</td>
+</tr>
+<tr>
+<td>Geman–McClure</td>
+<td><span class="math">$r^2/(1+r^2/k^2)$</span></td>
+<td><span class="math">$1/(1+r^2/k^2)^2$</span></td>
+<td>outliers vanish; needs a good start</td>
+</tr>
+</tbody>
+</table></div>
+<p>A circle fitted to 100 points, 30 of them wrong: centre off by <strong>91 cm</strong> (least squares), 2.7 cm (Huber), 1.5 cm (Cauchy).</p>
+<p>The stronger the kernel, the more local minima. A strong kernel protects a good solution, it does not find one. Chapter 22 shows how to have both.</p>
+<h2 id="jacobians-without-tears">Jacobians without tears</h2>
+<p>Three ways: by hand, automatic differentiation (Ceres), or numeric. By hand is fastest at run time and wrong at first. Always compare with central differences:</p>
+<p><span class="math">$$J_{:,k}\approx\frac{r(x+\varepsilon e_k)-r(x-\varepsilon e_k)}{2\varepsilon},\quad \varepsilon\approx10^{-6}.$$</span></p>
+<p><code>numeric_jacobian</code> in <code>lie.py</code> does it, and every hand-made Jacobian in this book's code passes that test. Make it a unit test in yours.</p>
+<h2 id="sparsity">Sparsity</h2>
+<p>In SLAM each residual touches only one, two or three variables. <span class="math">$H$</span> is then almost empty: block <span class="math">$(i,j)$</span> is non-zero only if some residual joins <span class="math">$i$</span> and <span class="math">$j$</span>. A sparse Cholesky factorisation solves
+thousands of poses in milliseconds, <em>if</em> the elimination order is good (minimum degree, COLAMD). In chapter 9 the matrix of 120 poses is 2.6 % full.</p>
+<p><strong>Schur complement</strong>: with <span class="math">$x=(a,b)$</span>,</p>
+<p><span class="math">$$\begin{bmatrix}A&amp;E\\E^\top&amp;C\end{bmatrix}\begin{bmatrix}\delta_a\\\delta_b\end{bmatrix}=\begin{bmatrix}u\\v\end{bmatrix}\ \Rightarrow\ (A-EC^{-1}E^\top)\,\delta_a=u-EC^{-1}v,\quad \delta_b=C^{-1}(v-E^\top\delta_a).$$</span></p>
+<p>If <span class="math">$C$</span> is easy to invert (one small block per landmark), solve the small system first. This one identity appears as bundle adjustment (chapter 16), as marginalisation in sliding windows (17, 19), as the
+MSCKF's null-space trick (19), and inside DROID-SLAM's network (20).</p>
+<p>In terms of probability: <span class="math">$A-EC^{-1}E^\top$</span> is the information about <span class="math">$a$</span> after <em>forgetting</em> <span class="math">$b$</span> properly. Deleting the rows of <span class="math">$b$</span> instead would claim that <span class="math">$b$</span> was known exactly.</p>
+<h2 id="filter-or-smoother">Filter or smoother?</h2>
+<p>A Kalman filter is one Gauss–Newton step per measurement, with everything old marginalised. It never revisits a linearisation. A smoother keeps old states and can re-linearise. Strasdat's question &quot;why filter?&quot; was answered for
+cameras by accuracy per computing time: keep keyframes, throw away most frames, optimise. For lidar with an IMU both are alive, and on easy data they tie (chapter 13).</p>
+<h2 id="case-a-trust-region-in-the-wrong-coordinates">Case: a trust region in the wrong coordinates</h2>
+<p>Our 3-D matcher clamps each step to 0.5 m. It solved for the motion about the <em>world origin</em>. Far from the start, a small heading correction then needs a large translation, and the clamp cut it. Error on
+math-hard: median <strong>2.79 m</strong>, up to 26 m. Solving about the sensor's position (one changed line in the Jacobian): <strong>0.056 m</strong>. The mathematics was equivalent; the damping was not. <em>Damping and clamps depend on the
+parametrisation.</em></p>
+<h2 id="exercises">Exercises</h2>
+<ol>
+<li>Derive the weight of the Cauchy kernel from <span class="math">$\rho$</span>.</li>
+<li>Fit the circle with 60 % outliers from the same start. Which kernel survives? What does a better start change?</li>
+<li>Show that marginalising a landmark seen by three poses connects those three poses in <span class="math">$H$</span> (fill-in).</li>
+</ol>
+<h2 id="mirror">Mirror</h2>
+<div class="table"><table>
+
+<tbody>
+<tr>
+<td>project code</td>
+<td><code>PointToPlaneICP::match</code> (Gauss–Newton with Huber and a clamp), <code>SparseLM</code> in <code>backend.hpp</code>, <code>match.center</code></td>
+</tr>
+<tr>
+<td>experiment</td>
+<td><code>lidar3d_slam/README.md</code>, &quot;What was behind the tuned front-end parameters&quot;</td>
+</tr>
+<tr>
+<td>what it taught us</td>
+<td>the section on clamps above</td>
+</tr>
+</tbody>
+</table></div>
+<nav class="turn" aria-label="Previous and next"><a class="prev" href="03-probability-and-filters.html"><small>Previous</small>3. Uncertainty and filters</a><a class="next" href="05-lie-groups.html"><small>Next</small>5. Rotations done right: SO(3) and SE(3)</a></nav>
+<footer><a href="https://github.com/waxz/slam-dev/blob/main/docs/cookbook/04-least-squares.md">This page on GitHub</a> · text and code: MIT</footer>
+</main></body></html>

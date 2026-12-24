@@ -1,0 +1,170 @@
+<!doctype html>
+<html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+<title>17. Direct methods: use the pixels themselves · The SLAM cookbook</title>
+<!-- made by code/build_html.py from 17-direct-methods.md: edit that -->
+<link rel="stylesheet" href="book.css">
+<link rel="stylesheet" href="https://cdn.jsdelivr.net/npm/katex@0.16.11/dist/katex.min.css">
+<script defer src="https://cdn.jsdelivr.net/npm/katex@0.16.11/dist/katex.min.js"></script>
+<script defer src="book.js"></script>
+</head><body>
+<details class="menu"><summary>The SLAM cookbook</summary></details>
+<nav class="book" aria-label="Chapters"><p><a href="../index.html">slam-dev</a></p>
+<a href="index.html">Contents</a>
+<b>I · Foundations</b>
+<a href="01-what-is-slam.html"><i>1</i>What SLAM is</a>
+<a href="02-frames-and-poses.html"><i>2</i>Frames and poses</a>
+<a href="03-probability-and-filters.html"><i>3</i>Uncertainty and filters</a>
+<a href="04-least-squares.html"><i>4</i>Least squares</a>
+<a href="05-lie-groups.html"><i>5</i>SO(3) and SE(3)</a>
+<a href="06-ekf-slam.html"><i>6</i>EKF-SLAM and consistency</a>
+<b>II · A working system</b>
+<a href="07-scan-matching.html"><i>7</i>Scan matching</a>
+<a href="08-sensors.html"><i>8</i>Sensors and clocks</a>
+<a href="09-pose-graphs.html"><i>9</i>Pose graphs and factor graphs</a>
+<a href="10-2d-slam.html"><i>10</i>A complete 2-D SLAM</a>
+<b>III · Lidar in 3-D</b>
+<a href="11-lidar-odometry.html"><i>11</i>Lidar odometry</a>
+<a href="12-imu.html"><i>12</i>IMU: error states, preintegration</a>
+<a href="13-lidar-inertial.html"><i>13</i>Lidar-inertial odometry</a>
+<a href="14-loops-and-global-maps.html"><i>14</i>Loop closure, global mapping</a>
+<b>IV · Cameras</b>
+<a href="15-camera-geometry.html"><i>15</i>Camera geometry</a>
+<a href="16-visual-odometry-and-ba.html"><i>16</i>Visual odometry, bundle adjustment</a>
+<a href="17-direct-methods.html" class=here><i>17</i>Direct methods</a>
+<a href="18-feature-slam.html"><i>18</i>Feature-based SLAM</a>
+<a href="19-visual-inertial.html"><i>19</i>Visual-inertial odometry</a>
+<a href="20-learned-slam.html"><i>20</i>Learned SLAM</a>
+<a href="21-neural-and-gaussian-maps.html"><i>21</i>Neural and Gaussian maps</a>
+<b>V · Research</b>
+<a href="22-robust-and-certifiable.html"><i>22</i>Robust and certifiable estimation</a>
+<a href="23-observability-and-degeneracy.html"><i>23</i>Observability and degeneracy</a>
+<a href="24-evaluation.html"><i>24</i>Evaluation</a>
+<a href="25-case-studies.html"><i>25</i>Case studies</a>
+<a href="26-research.html"><i>26</i>Doing research</a>
+<a href="27-diagnosing-a-gap.html"><i>27</i>Diagnosing a gap to the baseline</a>
+<a href="28-anatomy-of-the-frameworks.html"><i>28</i>Anatomy of the frameworks</a>
+<a href="29-benchmarks-and-datasets.html"><i>29</i>Benchmarks, datasets, challenges</a>
+<a href="30-troubleshooting.html"><i>30</i>Troubleshooting: the complete guide</a>
+<a href="31-visual-slam-in-practice.html"><i>31</i>Visual SLAM in practice</a>
+<a href="32-camera-calibration.html"><i>32</i>Camera calibration</a>
+<b>More</b>
+<a href="MIRROR.html">Keeping book and project in step</a>
+<a href="READING.html">Reading list, and how it was read</a>
+</nav>
+<main>
+<h1 id="17-direct-methods-use-the-pixels-themselves">17. Direct methods: use the pixels themselves</h1>
+<details class="toc"><summary>On this page</summary><ul><li><a href="#idea">Idea</a></li><li><a href="#it-only-works-nearby">It only works nearby</a></li><li><a href="#the-exposure-trap">The exposure trap</a></li><li><a href="#dso-in-one-page">DSO in one page</a></li><li><a href="#feature-based-or-direct">Feature-based or direct?</a></li><li><a href="#exercises">Exercises</a></li><li><a href="#mirror">Mirror</a></li></ul></details>
+<p><em>Level: advanced. Needs: chapters 5, 15. Code: <a href="https://github.com/waxz/slam-dev/blob/main/docs/cookbook/code/ch17_direct.py"><code>code/ch17_direct.py</code></a>.</em></p>
+<p>Source: Engel, Koltun, Cremers, <em>Direct Sparse Odometry</em> (arXiv 1607.02565).</p>
+<h2 id="idea">Idea</h2>
+<p>Feature methods first decide which pixels match, then compute geometry. Direct methods skip the matching: the right pose is the one under which <em>the images agree</em>. For a pixel <span class="math">$p$</span> of image 0 with depth <span class="math">$z$</span>:</p>
+<p><span class="math">$$r_p(T)=I_1\big(\pi(T\,\pi^{-1}(p,z))\big)-\big(a\,I_0(p)+b\big),\qquad \min_{T,a,b}\sum_p\rho(r_p^2).$$</span></p>
+<p><span class="math">$a,b$</span> allow a change of exposure. The Jacobian is image gradient × projection × motion:</p>
+<p><span class="math">$$\frac{\partial r}{\partial\xi}=\nabla I_1\;\frac{\partial\pi}{\partial X}\;\frac{\partial(TX)}{\partial\xi}.$$</span></p>
+<p>Any pixel with a gradient helps, also edges and weak texture where no corner is found.</p>
+<h2 id="it-only-works-nearby">It only works nearby</h2>
+<p>An image is a rough function: the linear model holds for one or two pixels. Therefore <strong>coarse to fine</strong>: align blurred, small versions first. From the demo, sideways motion:</p>
+<div class="table"><table>
+<thead>
+<tr>
+<th>motion in the image</th>
+<th>coarse to fine</th>
+<th>full resolution only</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td>4 px</td>
+<td>0.7 mm</td>
+<td>0.7 mm</td>
+</tr>
+<tr>
+<td>8 px</td>
+<td>0.4 mm</td>
+<td>155 mm</td>
+</tr>
+<tr>
+<td>16 px</td>
+<td>0.3 mm</td>
+<td>443 mm</td>
+</tr>
+<tr>
+<td>32 px</td>
+<td><strong>971 mm</strong></td>
+<td>821 mm</td>
+</tr>
+</tbody>
+</table></div>
+<p>Each method has a cliff. Feature methods have none of this kind; that is their advantage for large motions and for loop closure.</p>
+<h2 id="the-exposure-trap">The exposure trap</h2>
+<p>Give the solver a free gain <span class="math">$a$</span> and offset <span class="math">$b$</span>, and start 10 px off. The images do not correlate yet, so the best fit is <span class="math">$a\to0$</span>, <span class="math">$b\to$</span> mean grey: a flat image &quot;explains&quot; everything, and the pull towards the right pose is gone. Demo: 971 mm of error with <span class="math">$a=0.025$</span>. With <span class="math">$a,b$</span> started from the images' own contrast and brightness and held by a prior: <strong>0.25 mm</strong>. DSO has such priors on <span class="math">$a,b$</span> and, with known exposure times, on their size.</p>
+<p>Leaving out <span class="math">$a,b$</span> altogether gives 0.42 mm here, although the exposure did change (gain 0.8, offset 0.1): with zero-mean texture and a Huber weight the pose survives. A badly held parameter is worse than none.</p>
+<p><em>General lesson: every nuisance parameter can explain away the signal. Give it a prior.</em></p>
+<h2 id="dso-in-one-page">DSO in one page</h2>
+<ul>
+<li><strong>Sparse and direct:</strong> about 2 000 points in 7 keyframes, no smoothness prior. Points are independent given the poses, so the Schur trick of chapter 16 works with one inverse depth per point.</li>
+<li><strong>Photometric calibration:</strong> response <span class="math">$G$</span>, vignette <span class="math">$V$</span>, exposure <span class="math">$t$</span>: <span class="math">$I=G(tVB)$</span>. Correct it first. Energy of one point in frame <span class="math">$j$</span>, hosted by frame <span class="math">$i$</span>, over an 8-pixel pattern (Eq. 4):</li>
+</ul>
+<p><span class="math">$$E_{pj}=\sum_{p\in\mathcal N_p}w_p\Big\|(I_j[p']-b_j)-\frac{t_je^{a_j}}{t_ie^{a_i}}(I_i[p]-b_i)\Big\|_\gamma,\qquad w_p=\frac{c^2}{c^2+\|\nabla I_i\|^2}.$$</span></p>
+<ul>
+<li><strong>Window with marginalisation:</strong> old keyframes leave through a Schur complement. Then Jacobians must stay at their first estimate (FEJ, chapter 6), or the 7 gauge directions fill with false information.</li>
+<li><strong>Which keyframe leaves?</strong> Not the oldest: keep the window spread in space.</li>
+</ul>
+<p><em>Paper against code:</em> marginalised information is multiplied by 0.25 &quot;to account for inaccurate linearization points&quot;: a deliberate loosening the paper does not mention. After two iterations the step is projected off the gauge directions.</p>
+<h2 id="feature-based-or-direct">Feature-based or direct?</h2>
+<div class="table"><table>
+<thead>
+<tr>
+<th></th>
+<th>features</th>
+<th>direct</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td>large motion, relocalisation, loops</td>
+<td>yes</td>
+<td>needs help</td>
+</tr>
+<tr>
+<td>weak texture, edges</td>
+<td>poor</td>
+<td>good</td>
+</tr>
+<tr>
+<td>exposure changes</td>
+<td>mostly immune</td>
+<td>must be modelled</td>
+</tr>
+<tr>
+<td>rolling shutter, bad calibration</td>
+<td>tolerant</td>
+<td>sensitive: 1.5 px &quot;reduce the accuracy by factor 10&quot; (DSO's README)</td>
+</tr>
+</tbody>
+</table></div>
+<p>Hybrids (SVO) align directly for speed and refine on features.</p>
+<p>The same trick returns in chapters 20 and 21: SfMLearner trains networks with this residual, and Gaussian-splatting SLAM tracks the camera with it.</p>
+<h2 id="exercises">Exercises</h2>
+<ol>
+<li>Derive the <span class="math">$2\times3$</span> projection Jacobian and check it with <code>numeric_jacobian</code>.</li>
+<li>Set <code>ab=&quot;free&quot;</code> and start 2 px off instead of 10. Does <span class="math">$a$</span> collapse? Why not?</li>
+<li>Add a bright square to 5 % of image 1. Compare the Huber threshold <code>k</code> at 0.02 and at 10.</li>
+</ol>
+<h2 id="mirror">Mirror</h2>
+<div class="table"><table>
+
+<tbody>
+<tr>
+<td>project code</td>
+<td><code>vslam/cpp/include/vs/patch.hpp</code>: patches of map points, warped by the plane around the point and aligned (chapter 31, steps 5 and 6)</td>
+</tr>
+<tr>
+<td>experiment</td>
+<td><code>code/ch17_direct.py</code>: the exposure trap was found by our own demo failing</td>
+</tr>
+</tbody>
+</table></div>
+<nav class="turn" aria-label="Previous and next"><a class="prev" href="16-visual-odometry-and-ba.html"><small>Previous</small>16. Visual odometry and bundle adjustment</a><a class="next" href="18-feature-slam.html"><small>Next</small>18. Feature-based SLAM: from PTAM to ORB-SLAM3</a></nav>
+<footer><a href="https://github.com/waxz/slam-dev/blob/main/docs/cookbook/17-direct-methods.md">This page on GitHub</a> · text and code: MIT</footer>
+</main></body></html>

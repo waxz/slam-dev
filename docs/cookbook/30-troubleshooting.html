@@ -1,0 +1,1043 @@
+<!doctype html>
+<html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+<title>30. Troubleshooting: the complete guide · The SLAM cookbook</title>
+<!-- made by code/build_html.py from 30-troubleshooting.md: edit that -->
+<link rel="stylesheet" href="book.css">
+<link rel="stylesheet" href="https://cdn.jsdelivr.net/npm/katex@0.16.11/dist/katex.min.css">
+<script defer src="https://cdn.jsdelivr.net/npm/katex@0.16.11/dist/katex.min.js"></script>
+<script defer src="book.js"></script>
+</head><body>
+<details class="menu"><summary>The SLAM cookbook</summary></details>
+<nav class="book" aria-label="Chapters"><p><a href="../index.html">slam-dev</a></p>
+<a href="index.html">Contents</a>
+<b>I · Foundations</b>
+<a href="01-what-is-slam.html"><i>1</i>What SLAM is</a>
+<a href="02-frames-and-poses.html"><i>2</i>Frames and poses</a>
+<a href="03-probability-and-filters.html"><i>3</i>Uncertainty and filters</a>
+<a href="04-least-squares.html"><i>4</i>Least squares</a>
+<a href="05-lie-groups.html"><i>5</i>SO(3) and SE(3)</a>
+<a href="06-ekf-slam.html"><i>6</i>EKF-SLAM and consistency</a>
+<b>II · A working system</b>
+<a href="07-scan-matching.html"><i>7</i>Scan matching</a>
+<a href="08-sensors.html"><i>8</i>Sensors and clocks</a>
+<a href="09-pose-graphs.html"><i>9</i>Pose graphs and factor graphs</a>
+<a href="10-2d-slam.html"><i>10</i>A complete 2-D SLAM</a>
+<b>III · Lidar in 3-D</b>
+<a href="11-lidar-odometry.html"><i>11</i>Lidar odometry</a>
+<a href="12-imu.html"><i>12</i>IMU: error states, preintegration</a>
+<a href="13-lidar-inertial.html"><i>13</i>Lidar-inertial odometry</a>
+<a href="14-loops-and-global-maps.html"><i>14</i>Loop closure, global mapping</a>
+<b>IV · Cameras</b>
+<a href="15-camera-geometry.html"><i>15</i>Camera geometry</a>
+<a href="16-visual-odometry-and-ba.html"><i>16</i>Visual odometry, bundle adjustment</a>
+<a href="17-direct-methods.html"><i>17</i>Direct methods</a>
+<a href="18-feature-slam.html"><i>18</i>Feature-based SLAM</a>
+<a href="19-visual-inertial.html"><i>19</i>Visual-inertial odometry</a>
+<a href="20-learned-slam.html"><i>20</i>Learned SLAM</a>
+<a href="21-neural-and-gaussian-maps.html"><i>21</i>Neural and Gaussian maps</a>
+<b>V · Research</b>
+<a href="22-robust-and-certifiable.html"><i>22</i>Robust and certifiable estimation</a>
+<a href="23-observability-and-degeneracy.html"><i>23</i>Observability and degeneracy</a>
+<a href="24-evaluation.html"><i>24</i>Evaluation</a>
+<a href="25-case-studies.html"><i>25</i>Case studies</a>
+<a href="26-research.html"><i>26</i>Doing research</a>
+<a href="27-diagnosing-a-gap.html"><i>27</i>Diagnosing a gap to the baseline</a>
+<a href="28-anatomy-of-the-frameworks.html"><i>28</i>Anatomy of the frameworks</a>
+<a href="29-benchmarks-and-datasets.html"><i>29</i>Benchmarks, datasets, challenges</a>
+<a href="30-troubleshooting.html" class=here><i>30</i>Troubleshooting: the complete guide</a>
+<a href="31-visual-slam-in-practice.html"><i>31</i>Visual SLAM in practice</a>
+<a href="32-camera-calibration.html"><i>32</i>Camera calibration</a>
+<b>More</b>
+<a href="MIRROR.html">Keeping book and project in step</a>
+<a href="READING.html">Reading list, and how it was read</a>
+</nav>
+<main>
+<h1 id="30-troubleshooting-the-complete-guide">30. Troubleshooting: the complete guide</h1>
+<details class="toc"><summary>On this page</summary><ul><li><a href="#1-is-the-data-sound-one-command">1. Is the data sound? One command</a></li><li><a href="#2-is-the-calibration-sound">2. Is the calibration sound?</a></li><li><a href="#3-it-does-not-start">3. It does not start</a></li><li><a href="#4-lidar-with-or-without-imu">4. Lidar, with or without IMU</a></li><li><a href="#5-cameras">5. Cameras</a></li><li><a href="#6-2-d-laser-and-wheels">6. 2-D laser and wheels</a></li><li><a href="#7-loops-and-maps">7. Loops and maps</a></li><li><a href="#8-tuning-if-everything-above-is-in-order">8. Tuning, if everything above is in order</a></li><li><a href="#9-not-failing-in-the-field-how-can-a-system-know-that-it-is-wrong">9. Not failing in the field: how can a system know that it is wrong?</a></li><li><a href="#10-when-the-program-is-the-problem">10. When the program is the problem</a></li><li><a href="#11-asking-for-help">11. Asking for help</a></li><li><a href="#12-what-others-offer-and-what-this-guide-adds">12. What others offer, and what this guide adds</a></li><li><a href="#13-one-page-for-the-wall">13. One page for the wall</a></li><li><a href="#exercises">Exercises</a></li><li><a href="#sources">Sources</a></li><li><a href="#mirror">Mirror</a></li></ul></details>
+<p><em>Level: all. Needs: chapters 2, 8. For one failure in depth: <code>docs/diagnosis.md</code>. For a small gap to a baseline: chapter 27.</em></p>
+<p>It does not work. This chapter is ordered the way you meet problems: <strong>data, calibration, first run, symptoms, tuning, operation.</strong> It joins four sources: our own failures (chapter 25), the troubleshooting pages of ten projects, about twenty long issue threads, and papers on failure. Section 12 shows what each source had.</p>
+<blockquote>
+<p><strong>The one lesson of all sources:</strong> most reports are not about the algorithm. The maintainers' first questions are always the same. <em>Is the extrinsic right? Are the sensors on one clock? Does each point have its time, in the right unit? Were messages lost?</em></p>
+</blockquote>
+<p><strong>Find your place</strong></p>
+<div class="table"><table>
+<thead>
+<tr>
+<th>you are here</th>
+<th>go to</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td>nothing has run yet</td>
+<td>1, 2</td>
+</tr>
+<tr>
+<td>it does not build, crashes, or shows nothing</td>
+<td>3</td>
+</tr>
+<tr>
+<td>it runs, but the result is wrong</td>
+<td>1, then 4 (lidar), 5 (camera), 6 (2-D, wheels), 7 (loops and maps)</td>
+</tr>
+<tr>
+<td>it works, but should be better</td>
+<td>8</td>
+</tr>
+<tr>
+<td>it works here, but must not fail there</td>
+<td>9</td>
+</tr>
+<tr>
+<td>two runs differ, it hangs, it is late</td>
+<td>10</td>
+</tr>
+<tr>
+<td>you ask somebody</td>
+<td>11</td>
+</tr>
+</tbody>
+</table></div>
+<h2 id="1-is-the-data-sound-one-command">1. Is the data sound? One command</h2>
+<pre><code class="language-bash">python lio/tools/checkup.py REC.lid        # no ground truth, no SLAM, under a minute; cannot replace looking at a sweep
+</code></pre>
+<div class="table"><table>
+<thead>
+<tr>
+<th>test</th>
+<th>passes if</th>
+<th>why</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td>sweep and IMU stamps in order</td>
+<td>always increasing</td>
+<td>a clock that jumps back empties buffers</td>
+</tr>
+<tr>
+<td>sweeps missing</td>
+<td>none</td>
+<td>the prediction spans the gap</td>
+</tr>
+<tr>
+<td>time per point</td>
+<td>spans one sweep</td>
+<td>without it no deskewing; a factor of 1000 is a unit</td>
+</tr>
+<tr>
+<td>points per sweep</td>
+<td>steady</td>
+<td>covered sensor, wrong decoder</td>
+</tr>
+<tr>
+<td>range settings</td>
+<td>under 85 % within 4 m</td>
+<td>blind zones made for cars</td>
+</tr>
+<tr>
+<td>IMU rate, gaps, jitter</td>
+<td>from 100 Hz; gap under 3 periods; no bursts</td>
+<td>Kalibr's manual shows bursts of 1 ms with holes of 6 ms: &quot;your hardware is messed up&quot;</td>
+</tr>
+<tr>
+<td>accelerometer unit</td>
+<td>9.3 to 10.3 m/s² at the calmest second</td>
+<td>1.0 is <em>g</em> (Livox); near 0: gravity was removed</td>
+</tr>
+<tr>
+<td>gyro unit</td>
+<td>turns as fast as the lidar</td>
+<td>57 times: degrees</td>
+</tr>
+<tr>
+<td>saturation</td>
+<td>no flat top</td>
+<td>hard mounting, small range</td>
+</tr>
+<tr>
+<td>starts at rest</td>
+<td>first second calm</td>
+<td>most systems take gravity and bias from it</td>
+</tr>
+<tr>
+<td>clock offset</td>
+<td>under 20 ms</td>
+<td>section 4, turns</td>
+</tr>
+<tr>
+<td>rotation lidar to IMU</td>
+<td>under 3° from the given one</td>
+<td>tells also when its <em>inverse</em> fits</td>
+</tr>
+</tbody>
+</table></div>
+<p><strong>Does the check work?</strong> We planted 17 defects in each of three good recordings: 50 of 51 found, no failure reported on the clean ones. The one missed (−30 ms) met a recording that is itself +18 ms off.</p>
+<p>It says <em>cannot tell</em> when the recording has no turns. Then record some: the calibration of a robot that never turned is unknown, not good.</p>
+<p><strong>And look.</strong> One raw sweep: rings visible, walls straight, up is up. No program replaces this minute.</p>
+<p><strong>The time field.</strong> The most common trap with a new lidar:</p>
+<div class="table"><table>
+<thead>
+<tr>
+<th>driver</th>
+<th>field</th>
+<th>type</th>
+<th>meaning</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td>Ouster</td>
+<td><code>t</code></td>
+<td>uint32</td>
+<td>ns after the sweep's stamp</td>
+</tr>
+<tr>
+<td>Velodyne</td>
+<td><code>time</code></td>
+<td>float32</td>
+<td>s; sign and origin depend on the driver</td>
+</tr>
+<tr>
+<td>Hesai, Livox (PointCloud2)</td>
+<td><code>timestamp</code></td>
+<td>float64</td>
+<td>absolute; check s or ns</td>
+</tr>
+<tr>
+<td>Livox custom message</td>
+<td><code>offset_time</code></td>
+<td>uint32</td>
+<td>ns after the stamp</td>
+</tr>
+</tbody>
+</table></div>
+<p><strong>Recording well.</strong> Stand still 3 s at the start and the end. Turn about all axes, gently, once. Return to the start and overlap by some metres. Sensors' own clocks, synchronised by PTP or a trigger, not arrival times. Raw data, all sweeps, disk fast enough. Write down: sensor models, mounting with a photo, what happened when.</p>
+<h2 id="2-is-the-calibration-sound">2. Is the calibration sound?</h2>
+<div class="table"><table>
+<thead>
+<tr>
+<th>quantity</th>
+<th>how</th>
+<th>good enough</th>
+<th>trap</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td>camera intrinsics</td>
+<td>Kalibr, Basalt; board in all corners, several distances</td>
+<td>under 0.2–0.5 pixel reprojection (OpenVINS)</td>
+<td>that error is measured on the <em>training</em> images: low does not mean right (DSO). Check on others</td>
+</tr>
+<tr>
+<td>distortion model</td>
+<td>try two</td>
+<td>straight lines stay straight</td>
+<td>a fisheye with a pinhole model</td>
+</tr>
+<tr>
+<td>camera to IMU</td>
+<td>Kalibr; at least one translation and turns about two axes, smooth, no shocks, 30–60 s</td>
+<td>IMU residuals inside 3σ</td>
+<td>compare with a ruler</td>
+</tr>
+<tr>
+<td>any of the camera's</td>
+<td><code>vslam/tools/calib.py check REC.cam</code> (chapter 32)</td>
+<td>all ok</td>
+<td>a report of the calibration's own images; another day</td>
+</tr>
+<tr>
+<td>lidar to IMU, rotation</td>
+<td><code>checkup.py</code> from any recording with turns</td>
+<td>1–2° for deskewing, better for long range</td>
+<td>inverse, swapped axes</td>
+</tr>
+<tr>
+<td>lidar to IMU, translation</td>
+<td>drawing</td>
+<td>a few cm</td>
+<td>hardly visible in the data</td>
+</tr>
+<tr>
+<td>IMU noise</td>
+<td>Allan variance, hours at rest</td>
+<td></td>
+<td>inflate 10–20 times for unmodelled errors (OpenVINS)</td>
+</tr>
+<tr>
+<td>clock offset</td>
+<td>from the data</td>
+<td>under 5–10 ms, or estimated online</td>
+<td>it can drift</td>
+</tr>
+</tbody>
+</table></div>
+<p>How much does it matter? For a direct method, 1.5 pixels of geometric error made the result ten times worse (DSO's authors). A clock error <span class="math">$\delta t$</span> at turn rate <span class="math">$\omega$</span> moves a point at range <span class="math">$r$</span> by</p>
+<p><span class="math">$$\Delta=r\,\omega\,\delta t,\qquad 20\,\text{m}\times2\,\text{rad/s}\times10\,\text{ms}=0.4\,\text{m}.$$</span></p>
+<p>A rotation error <span class="math">$\epsilon$</span> moves it by <span class="math">$r\,\epsilon$</span>: 1° at 20 m is 35 cm. In a <em>straight</em> run both hide. <strong>Test calibration by turning.</strong></p>
+<p><strong>Online calibration</strong> of extrinsics and time helps when the motion shows them (chapter 23). Without that motion it wanders, and explains other errors away. Start from a good value.</p>
+<h2 id="3-it-does-not-start">3. It does not start</h2>
+<div class="table"><table>
+<thead>
+<tr>
+<th>you see</th>
+<th>usual cause</th>
+<th>do</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td>crash when the optimiser starts</td>
+<td>another version or build flags of GTSAM, Eigen, PCL than the program was compiled with (LIO-SAM, GLIM)</td>
+<td>one version, one <code>-march</code> setting, rebuild all</td>
+</tr>
+<tr>
+<td>&quot;cannot load library&quot;</td>
+<td>paths</td>
+<td><code>ldconfig</code>, source the workspace</td>
+</tr>
+<tr>
+<td>no output, no error</td>
+<td>wrong topic, frame or message type; waiting for a sensor</td>
+<td>list the topics with their rates; look for a wait without timeout (chapter 28)</td>
+</tr>
+<tr>
+<td>works with the author's data only</td>
+<td>your data: section 1</td>
+<td></td>
+</tr>
+<tr>
+<td>fails with the author's data too</td>
+<td>build or machine</td>
+<td>their container, if there is one</td>
+</tr>
+<tr>
+<td>old messages after a restart</td>
+<td>left-over topics, simulated time</td>
+<td>clean start</td>
+</tr>
+<tr>
+<td>very slow</td>
+<td>debug build, no GPU, viewer</td>
+<td>release build; measure without viewer</td>
+</tr>
+</tbody>
+</table></div>
+<h2 id="4-lidar-with-or-without-imu">4. Lidar, with or without IMU</h2>
+<h3 id="it-flies-away-at-once">It flies away at once</h3>
+<div class="table"><table>
+<thead>
+<tr>
+<th>likely</th>
+<th>test</th>
+<th>cure</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td>rotation to the IMU, or its inverse; gravity with the wrong sign (&quot;jumps up and down immediately&quot;, LIO-SAM)</td>
+<td><code>checkup.py</code></td>
+<td>fix it: <span class="math">$T_{IL}$</span> takes points from lidar to IMU</td>
+</tr>
+<tr>
+<td>accelerometer in <em>g</em></td>
+<td><code>checkup.py</code></td>
+<td>scale (GLIM: <code>acc_scale</code> 9.80665)</td>
+</tr>
+<tr>
+<td>started in motion</td>
+<td>first second</td>
+<td>wait at rest, or give the start pose</td>
+</tr>
+<tr>
+<td>no first velocity: a car already at speed</td>
+<td>first two poses</td>
+<td>a wider first gate, or a search over speeds</td>
+</tr>
+<tr>
+<td>IMU noise far too small</td>
+<td>normalised innovations (chapter 6)</td>
+<td>inflate</td>
+</tr>
+</tbody>
+</table></div>
+<h3 id="the-whole-map-is-tilted">The whole map is tilted</h3>
+<p>Gravity was estimated while moving. Rest for the first seconds, or give the initial attitude (GLIM's FAQ says the same).</p>
+<h3 id="it-zigzags-or-jerks">It zigzags or jerks</h3>
+<p>Clocks of lidar and IMU differ (LIO-SAM's own first entry), or the IMU arrives in bursts.</p>
+<h3 id="straight-is-fine-turns-are-not">Straight is fine, turns are not</h3>
+<p>In this order: time per point, clock offset, extrinsic rotation, lost IMU messages, too few iterations. Then: is the turn faster than the matcher's gate? The prediction error must stay below the correspondence distance.</p>
+<h3 id="it-stands-still-but-the-pose-moves">It stands still, but the pose moves</h3>
+<p>One wall in view gives no information along it: detect the degeneracy, do not integrate (chapter 23). A pause in the recording: time went on, data did not. Replay with simulated time.</p>
+<h3 id="it-fails-indoors-on-stairs-in-narrow-places">It fails indoors, on stairs, in narrow places</h3>
+<p>Settings made for cars: a blind zone of 4 m removes the stairwell; a voxel of 0.5 m melts the steps. GLIM recommends 0.1–0.25 m indoors and 0.5–2 m outside; KISS-ICP's users fixed rooms by lowering the maximum range, from which it derives its voxel. <em>Better:</em> a voxel that adapts to a target number of points (chapter 11).</p>
+<h3 id="it-slides-in-corridors-tunnels-fields">It slides in corridors, tunnels, fields</h3>
+<p>The geometry is missing, not the tuning. Test: <code>diagnose.py scene</code>, weakest direction. Cures that add information: wheels, IMU with a good velocity, camera, intensity. Cures that only limit the damage: do not update weak directions.</p>
+<h3 id="it-drifts-in-height">It drifts in height</h3>
+<div class="table"><table>
+<thead>
+<tr>
+<th>cause</th>
+<th>test</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td>tilt: 0.2° is 9 cm per 26 m walked</td>
+<td>chapter 27, <code>gap.py</code></td>
+</tr>
+<tr>
+<td>gravity constant, accelerometer scale</td>
+<td>norm at rest</td>
+</tr>
+<tr>
+<td>the lidar's own vertical angles (0.2° on KITTI)</td>
+<td>is a flat floor a cone?</td>
+</tr>
+<tr>
+<td>few horizontal surfaces</td>
+<td>vertical share</td>
+</tr>
+</tbody>
+</table></div>
+<p>A loop closes the ends, not the hill between them. Truly flat ground: add a plane constraint. Not flat: it lies.</p>
+<h3 id="it-is-fine-then-suddenly-jumps">It is fine, then suddenly jumps</h3>
+<p>Look at the <em>last good</em> second, not at the jump.</p>
+<ol>
+<li><strong>A bad sweep matched:</strong> residual above its usual level (section 9).</li>
+<li><strong>One bad pose entered the map</strong> and the next sweeps matched to the ghost. FAST-LIO's maintainers describe it; we had it (case 13).</li>
+<li><strong>Lost messages:</strong> a gap predicted as one step.</li>
+<li><strong>A clock that jumped back,</strong> with half of the buffers cleared (chapter 28, trap 1).</li>
+<li><strong>A wrong loop:</strong> the jump coincides with an edge.</li>
+</ol>
+<h3 id="moving-people-cars-glass">Moving people, cars, glass</h3>
+<p>A few movers are outliers: robust kernel, map that forgets. A bus that fills the view is not: IMU or wheels must win. Do not map what moved. <em>Glass</em> returns nothing, or a mirrored room: points behind walls. A study of indoor failures names glass and moving objects first. Test: colour by range or intensity. Cure: drop returns seen through known planes, map glass by hand.</p>
+<h3 id="sparse-lidar-unusual-scans">Sparse lidar, unusual scans</h3>
+<p>16 beams: more neighbours for normals (GLIM: 15–30 instead of 10), several sweeps together. Non-repeating patterns (Livox): no ring features.</p>
+<h2 id="5-cameras">5. Cameras</h2>
+<div class="table"><table>
+<thead>
+<tr>
+<th>you see</th>
+<th>likely</th>
+<th>do</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td>never initialises</td>
+<td>no parallax: standing, or turning on the spot</td>
+<td>move sideways, slowly, with things at several distances</td>
+</tr>
+<tr>
+<td>initialises, then scale is wrong or drifts</td>
+<td>mono without IMU: scale is free; with IMU: too little acceleration, constant speed (cars, wheeled robots)</td>
+<td>stereo or wheels; vary the speed at the start</td>
+</tr>
+<tr>
+<td>lost in fast turns</td>
+<td>blur; features leave the view</td>
+<td>shorter exposure, more light, wider lens, IMU</td>
+</tr>
+<tr>
+<td>wavy walls, drift grows with speed</td>
+<td>rolling shutter</td>
+<td>global shutter, or a model of it. DSO's authors: do not use one, even at 60 fps</td>
+</tr>
+<tr>
+<td>tracking dies when lights change</td>
+<td>auto exposure, auto white balance</td>
+<td>fix them, or photometric calibration</td>
+</tr>
+<tr>
+<td>works, but ten times worse than the paper</td>
+<td>intrinsics; image resized or cropped without changing <span class="math">$f, c$</span></td>
+<td>repeat the calibration at the size you use</td>
+</tr>
+<tr>
+<td>flies away while standing</td>
+<td>no zero-velocity update</td>
+<td>switch it on; not while other things move past</td>
+</tr>
+<tr>
+<td>large, changing biases (GLIM's sign: over 0.5)</td>
+<td>clock or extrinsic, absorbed by the bias</td>
+<td>section 1</td>
+</tr>
+<tr>
+<td>stereo depth wrong</td>
+<td>left and right swapped, not one trigger, baseline in mm, cameras that squint by 0.05°</td>
+<td>depth of a wall you measured, or a lidar (chapter 31)</td>
+</tr>
+<tr>
+<td>few stereo points, though the images look good</td>
+<td>epipolar error above 1 px; or the program drops far points (ORB-SLAM3's fisheye mode: beyond 50 baselines: 5.5 m for 11 cm)</td>
+<td><code>ch31_stereo_calib.py</code> explains the test; rectify the images</td>
+</tr>
+<tr>
+<td>few features</td>
+<td>white walls, night, water</td>
+<td>light, another direction, lidar</td>
+</tr>
+</tbody>
+</table></div>
+<p><strong>Your own system, or one you can change</strong> (all from chapter 31; test before cure):</p>
+<div class="table"><table>
+<thead>
+<tr>
+<th>you see</th>
+<th>test</th>
+<th>likely</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td>frames lost</td>
+<td>log candidates, matched, inliers per image, <em>and look at that image</em></td>
+<td>candidates fall: no new points (bare wall). Candidates fine, no matches: prediction or blur. Matches, no inliers: calibration or pose solver</td>
+</tr>
+<tr>
+<td>bare wall, no corners</td>
+<td>nothing to tune</td>
+<td>the IMU has to carry: matches correct a state, they do not make a pose</td>
+</tr>
+<tr>
+<td>rich texture, but no stereo match</td>
+<td>search the whole width: best correlation under 0.5?</td>
+<td>nearer than about two baselines the cameras see different things</td>
+</tr>
+<tr>
+<td>distances creep during the run</td>
+<td>ratio to the truth in pieces of 16 s; new stereo matches against the map</td>
+<td>old keyframes held as exact; too little of the old map reused (case 16)</td>
+</tr>
+<tr>
+<td>distances off by a constant</td>
+<td>another program on the same images</td>
+<td>calibration of that day (chapter 32)</td>
+</tr>
+<tr>
+<td>one bad stretch, every system has it</td>
+<td>what is near the camera?</td>
+<td>far corners only: motion hardly shows. Loops, not tuning</td>
+</tr>
+<tr>
+<td>points slip slowly off their corner</td>
+<td>made-up scene, known pixel, error by age</td>
+<td>patch bent as if the surface faced the camera</td>
+</tr>
+<tr>
+<td>estimated gyro bias wanders within seconds</td>
+<td>plot it: a real one is nearly constant</td>
+<td>vision's errors pass as bias</td>
+</tr>
+<tr>
+<td>accelerometer bias of 0.2 m/s²</td>
+<td>mean at rest against 9.81</td>
+<td>may be real: ours is. Estimate it</td>
+</tr>
+<tr>
+<td>corrected path rougher than the live one</td>
+<td>ATE within 10 m, both</td>
+<td>old keyframes moved one by one; tie neighbours; then adjust the whole map</td>
+</tr>
+<tr>
+<td>pose graph closes the loop, details are wrong</td>
+<td>bundle adjustment of everything, once, offline</td>
+<td>the graph spreads the error evenly, the pixels know where it belongs</td>
+</tr>
+<tr>
+<td>live path far off, final path good</td>
+<td>when does the camera first come <em>back</em>?</td>
+<td>no loop can be closed before that. Odometry drift</td>
+</tr>
+<tr>
+<td>library returns nonsense now and then</td>
+<td>its inliers and its pose, separately</td>
+<td>refine yourself, from your prediction (case 15)</td>
+</tr>
+</tbody>
+</table></div>
+<p>Look at the <em>tracks</em>, drawn on the image, before anything else. Long, smooth, spread over the image: the front end is well.</p>
+<h2 id="6-2-d-laser-and-wheels">6. 2-D laser and wheels</h2>
+<div class="table"><table>
+<thead>
+<tr>
+<th>you see</th>
+<th>likely</th>
+<th>do</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td>map fans out while turning</td>
+<td>wheel base wrong; wheels slip</td>
+<td>turn ten times in place, compare with the gyro</td>
+</tr>
+<tr>
+<td>scale off on a straight</td>
+<td>wheel radius</td>
+<td>drive a measured 10 m</td>
+</tr>
+<tr>
+<td>robot &quot;turns 80° between scans&quot;</td>
+<td>wheel odometry froze, then caught up (case 1)</td>
+<td>plot it against the gyro</td>
+</tr>
+<tr>
+<td>matcher ignores the laser, or the wheels</td>
+<td>weights: only their <em>ratio</em> matters (case 2)</td>
+<td>one weight at a time, by factors of ten</td>
+</tr>
+<tr>
+<td>corridor gets shorter</td>
+<td>laser sees two walls only</td>
+<td>trust the wheels along it</td>
+</tr>
+<tr>
+<td>scans at different heights, ramps</td>
+<td>the world is not 2-D</td>
+<td>IMU levelling, or 3-D</td>
+</tr>
+<tr>
+<td>false walls at table height</td>
+<td>legs, overhangs, people</td>
+<td>mount higher or lower; a second plane</td>
+</tr>
+</tbody>
+</table></div>
+<h2 id="7-loops-and-maps">7. Loops and maps</h2>
+<p><strong>No loop found.</strong> Look at the candidates <em>before</em> the verifier. None: descriptor, distance limits, field of view when driving back the other way. Refused: drift is larger than the verifier's search, or its threshold too strict.</p>
+<p><strong>Wrong loops.</strong> Repeated floors and corridors. Ask for two that agree; reject a loop whose error is many standard deviations of the odometry (RTAB-Map: 3); robust kernels. RTAB-Map also warns: robust methods fail when all covariances are the identity. <em>One</em> wrong loop is enough to ruin a map.</p>
+<p><strong>Correct loops, and the map stays too small.</strong> An error that repeats on every lap (a corridor read too short) agrees with every loop. Fix the odometry (case 19).</p>
+<p><strong>Doors, windows, pillars at equal distances</strong> match one step off, as well as the truth does. Neither share of matches nor peak tells them apart; the odometry does: refuse what it could not have drifted.</p>
+<p><strong>The map gets worse by loops.</strong> Weights (chapter 9). And measure whether they can help at all: with error-free loops our map did not improve (chapter 14).</p>
+<p><strong>Double walls.</strong> Colour by time. <em>Within one pass:</em> deskewing, extrinsic between sensors. <em>Two visits:</em> drift without a loop. <em>Slowly bent:</em> tilt or bias.</p>
+<p><strong>&quot;Indeterminate system&quot;</strong> (GTSAM): a variable without enough constraints: sub-maps without overlap, no IMU. Add a weak odometry edge.</p>
+<p><strong>Locating in an old map.</strong> Same voxel size as the map (Cartographer's warning); a good start pose or a global search; the world has changed: accept fewer matches, watch the share that fits. If the live scan is mirrored or turned by 90°, it is a frame, not an algorithm.</p>
+<h2 id="8-tuning-if-everything-above-is-in-order">8. Tuning, if everything above is in order</h2>
+<p>Cartographer's manual says it best: tune <em>for a platform, not a particular bag</em>.</p>
+<ol>
+<li><strong>Freeze a baseline.</strong> Save configuration, commit, scores of at least three recordings.</li>
+<li><strong>One part at a time.</strong> Switch the back end off; tune odometry alone. A sub-map broken by odometry stays broken.</li>
+<li><strong>Quality first, then speed.</strong></li>
+<li><strong>One change, by a factor of two or more.</strong> Small steps measure noise.</li>
+<li><strong>Several runs</strong> (chapter 24). Better in one is nothing.</li>
+<li><strong>Verify on other recordings.</strong> In Cartographer's own example the value that cured one bag broke another; they shipped the compromise.</li>
+<li><strong>Look where it changed,</strong> not only at the total (chapter 27).</li>
+<li><strong>Stop</strong> when changes are inside the noise.</li>
+</ol>
+<p>What the knobs do (lidar odometry):</p>
+<div class="table"><table>
+<thead>
+<tr>
+<th>knob</th>
+<th>larger gives</th>
+<th>too large</th>
+<th>too small</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td>voxel size</td>
+<td>speed, stability outside</td>
+<td>steps and thin things melt</td>
+<td>slow; fits noise</td>
+</tr>
+<tr>
+<td>correspondence distance</td>
+<td>survives fast motion</td>
+<td>wrong partners</td>
+<td>loses track in turns</td>
+</tr>
+<tr>
+<td>minimum range</td>
+<td>hides the robot itself</td>
+<td>blind in narrow places</td>
+<td>self-returns in the map</td>
+</tr>
+<tr>
+<td>maximum range</td>
+<td>more constraints outside</td>
+<td>sparse, noisy points; coarse derived voxels</td>
+<td>no far walls to hold the heading</td>
+</tr>
+<tr>
+<td>map size, keyframes kept</td>
+<td>less drift</td>
+<td>slow</td>
+<td>forgets, drifts</td>
+</tr>
+<tr>
+<td>flatness threshold</td>
+<td>more planes vote</td>
+<td>bushes are planes</td>
+<td>only the floor votes (case 11)</td>
+</tr>
+<tr>
+<td>kernel width</td>
+<td>uses more points</td>
+<td>outliers pull</td>
+<td>throws good points away</td>
+</tr>
+<tr>
+<td>iterations</td>
+<td>exact</td>
+<td>slow</td>
+<td>lags in turns</td>
+</tr>
+<tr>
+<td>weight of the prior</td>
+<td>smooth, survives gaps</td>
+<td>ignores the scan (case 2)</td>
+<td>jumps on bad scans</td>
+</tr>
+</tbody>
+</table></div>
+<p><em>If it needs a different value in every room, the parameter is wrong, not the value:</em> it should depend on the scene.</p>
+<p><strong>Too slow?</strong> Coarser voxels, fewer points per sweep, shorter range, fewer loop candidates, in this order. Then profile. When the computer is late the errors look like bad tuning: check the time per sweep first.</p>
+<h2 id="9-not-failing-in-the-field-how-can-a-system-know-that-it-is-wrong">9. Not failing in the field: how can a system know that it is wrong?</h2>
+<p>Convergence says nothing: ICP converges on noise. We fed a second of random points to <code>slam3d</code>; it called four of five sweeps a match, some of them metres off. What do people measure?</p>
+<div class="table"><table>
+<thead>
+<tr>
+<th>idea</th>
+<th>who</th>
+<th>measures</th>
+<th>weak at</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td>number or share of matches</td>
+<td>most systems</td>
+<td>overlap</td>
+<td>new places also have little</td>
+</tr>
+<tr>
+<td>residual</td>
+<td>classic</td>
+<td>fit</td>
+<td>its size depends on the scene; local minima fit well</td>
+</tr>
+<tr>
+<td><span class="math">$\lambda_{min}$</span> of the information, localizability</td>
+<td>LOAM, LION, X-ICP, SuperLoc</td>
+<td><em>could</em> this scene fix the pose?</td>
+<td>says nothing about whether it did</td>
+</tr>
+<tr>
+<td>entropy of both clouds together, minus apart</td>
+<td>CorAl</td>
+<td>crispness of the union</td>
+<td>sweeps that are not well deskewed</td>
+</tr>
+<tr>
+<td>degeneracy, scaled by the scene, to place keyframes</td>
+<td>DLIOM</td>
+<td>onset of slipping</td>
+<td></td>
+</tr>
+<tr>
+<td>a network that names the corruption, then a filter</td>
+<td>Yang et al.</td>
+<td>noise, rain, fog</td>
+<td>training data</td>
+</tr>
+<tr>
+<td>jump against the prediction</td>
+<td>everyone</td>
+<td>plausibility</td>
+<td>slow drift</td>
+</tr>
+</tbody>
+</table></div>
+<p>Two results to remember. CorAl recognised misalignments of 10 cm and 0.57° with 98 % accuracy on known kinds of scenes and 83 % on new ones: <em>thresholds do not travel</em>. And in a benchmark of 18 synthetic corruptions, one point-to-point system went from under 0.6 % to over 80 % error through background noise alone, while a learned one hardly noticed that and suffered from most others: <em>every design has its own poison</em>.</p>
+<p><strong>Our own comparison.</strong> 9 406 healthy sweeps of five recordings, 990 sweeps with damage of eleven kinds. A match is <em>bad</em> if its pose is over 10 cm off. Each threshold is set 15 % above the worst healthy sweep.</p>
+<div class="table"><table>
+<thead>
+<tr>
+<th>measure</th>
+<th>bad matches caught</th>
+<th>good poses of damaged sweeps refused</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td>RMS residual</td>
+<td>15 %</td>
+<td>13 %</td>
+</tr>
+<tr>
+<td>RMS, against its running level</td>
+<td>37 %</td>
+<td>19 %</td>
+</tr>
+<tr>
+<td>share of matched points</td>
+<td>57 %</td>
+<td>25 %</td>
+</tr>
+<tr>
+<td>median residual</td>
+<td>70 %</td>
+<td>12 %</td>
+</tr>
+<tr>
+<td><strong>median residual, against its running level</strong></td>
+<td><strong>78 %</strong></td>
+<td>16 %</td>
+</tr>
+</tbody>
+</table></div>
+<ul>
+<li><em>Median, not RMS:</em> a few outliers raise the RMS of a perfectly good pose.</li>
+<li><em>Against its own level:</em> that removes the scene and the map resolution from the threshold, CorAl's idea in one division.</li>
+<li><em>What it cannot see:</em> a wrong but well-fitting pose (repeated structure, a sweep turned by 40°: 1 in 5 caught). For that you need a second opinion: IMU, wheels, camera.</li>
+</ul>
+<p><strong>The effect</strong> (threshold 3; one second of noise in 40 to 100 % of the points): 13 of 27 runs ended within 20 cm of the healthy run before, 27 of 27 after; the worst went from 26 m to 0.11 m. No false alarm in 9 411 healthy sweeps. Thresholds of 2.2, 2.5 and 3 gave the same result: <em>a good measure has a wide plateau; if yours needs the third digit, look for another measure.</em></p>
+<p><strong>Refusing is only half.</strong> A refused sweep must be handled well: out of the map, no keyframe, no velocity from the correction (case 13). Then a false alarm costs almost nothing, and the threshold may be strict.</p>
+<p><strong>Alarms worth having</strong></p>
+<div class="table"><table>
+<thead>
+<tr>
+<th>signal</th>
+<th>says</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td>median residual / its usual level</td>
+<td>this match is bad</td>
+</tr>
+<tr>
+<td>weakest direction of the information</td>
+<td>this place cannot fix the pose</td>
+</tr>
+<tr>
+<td>matches, points per sweep</td>
+<td>sensor or scene</td>
+</tr>
+<tr>
+<td>sweeps since the last good match</td>
+<td>how far to trust the pose now</td>
+</tr>
+<tr>
+<td>age of the newest IMU and lidar message</td>
+<td>a sensor died</td>
+</tr>
+<tr>
+<td>gyro and accelerometer bias, and how fast they change</td>
+<td>calibration, clock</td>
+</tr>
+<tr>
+<td>processing time / period; queue length</td>
+<td>falling behind</td>
+</tr>
+<tr>
+<td>two sources against each other: wheels, IMU, lidar</td>
+<td>the only cure for a wrong pose that fits well</td>
+</tr>
+</tbody>
+</table></div>
+<p><strong>What to do with an alarm</strong>, in stages: hold on to the prediction and keep the map clean (seconds) → slow down or stop the robot → search the place again in the map → start a new map and join it later → say so. Never go on silently.</p>
+<p><strong>Test it before the field does:</strong> <code>lio/tools/faults.py</code> drops, empties, covers and disturbs sweeps. SLAMFuse is a framework for the same idea (&quot;fuzzing&quot;) over many systems and datasets.</p>
+<h2 id="10-when-the-program-is-the-problem">10. When the program is the problem</h2>
+<p>An estimator can be right and its program wrong. All of these happened to us:</p>
+<div class="table"><table>
+<thead>
+<tr>
+<th>you see</th>
+<th>likely</th>
+<th>do</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td>two runs differ</td>
+<td>threads merge &quot;when ready&quot;; sums in the order of a hash table; fused multiply-add</td>
+<td>merge at fixed moments of the data; fixed parts, summed in order; <code>-ffp-contract=off</code> (case 20)</td>
+</tr>
+<tr>
+<td>&quot;it is only scatter&quot;</td>
+<td>nobody ran it twice unchanged</td>
+<td>first equal input, then small changes of it</td>
+</tr>
+<tr>
+<td>tests pass, the bundle adjustment &quot;does not converge&quot;</td>
+<td>the <em>test world</em>: keyframes without observations</td>
+<td>cost to zero? Then look at the test</td>
+</tr>
+<tr>
+<td>everything is still, or times jump by minutes</td>
+<td>seconds since 1970 in 32 bits: steps of 128 s</td>
+<td>64 bits, or subtract the start</td>
+</tr>
+<tr>
+<td>a derivative is zero or noise</td>
+<td>step below the resolution: <span class="math">$10^{-8}$</span> s at <span class="math">$1.6\cdot10^9$</span> s</td>
+<td>differences in relative time</td>
+</tr>
+<tr>
+<td>rotation explodes after minutes</td>
+<td>products of rotations are never made rotations again</td>
+<td>orthonormalise at each update</td>
+</tr>
+<tr>
+<td>the program ends, but does not exit</td>
+<td>a thread waits for standard input; <code>fflush(NULL)</code> waits for it too</td>
+<td>leave with <code>_Exit</code> after flushing your own output; test with the input kept open</td>
+</tr>
+<tr>
+<td>six runs at once take ten times as long</td>
+<td>every process starts a thread per core</td>
+<td>limit the threads (<code>OMP_NUM_THREADS</code>)</td>
+</tr>
+<tr>
+<td>the computer freezes</td>
+<td>several runs, each with a map in memory</td>
+<td>a memory limit per run (<code>systemd-run --user --scope -p MemoryMax=16G</code>)</td>
+</tr>
+<tr>
+<td>results gone after a restart</td>
+<td>they were in <code>/tmp</code></td>
+<td>a folder of their own</td>
+</tr>
+<tr>
+<td>fast as a benchmark, late on the robot</td>
+<td>mean time is fine, the slowest image is not</td>
+<td>plot time per image; spread keyframe work over the next images</td>
+</tr>
+<tr>
+<td>the display shows a jump</td>
+<td>the program sent it</td>
+<td>check the recorded output before the viewer</td>
+</tr>
+<tr>
+<td>odometry &quot;at the scan&quot; does not fit</td>
+<td>held, interpolated, or stamped on arrival: one format meant three things in three logs</td>
+<td>implied speed between messages; refuse what no robot can do</td>
+</tr>
+<tr>
+<td>large covariance, and still ruined</td>
+<td>the mean was extrapolated over 2.8 s</td>
+<td>limit how far the mean goes; no covariance saves a wrong mean</td>
+</tr>
+</tbody>
+</table></div>
+<h2 id="11-asking-for-help">11. Asking for help</h2>
+<p>Reports that were solved had: a short recording; the full configuration; sensor models, and the transform with its <em>direction in words</em>; the result of a data check; the first moment of failure; what the author's example does on the same machine. A picture of a broken map alone had none.</p>
+<p>Before sending: does a <em>cut</em> of 20 s show it? Cutting often finds it. And search the <em>closed</em> issues.</p>
+<h2 id="12-what-others-offer-and-what-this-guide-adds">12. What others offer, and what this guide adds</h2>
+<div class="table"><table>
+<thead>
+<tr>
+<th>source</th>
+<th>strong in</th>
+<th>we took</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td>Cartographer: bag validation, tuning, evaluation</td>
+<td>automatic data check; tuning as a method</td>
+<td>both; our check adds units of time and gyro, clock offset and rotation, measured</td>
+</tr>
+<tr>
+<td>GLIM: FAQ, IMU validator, parameters</td>
+<td>IMU against lidar, live; values by scene</td>
+<td>biases as a sign; tilt; voxel sizes</td>
+</tr>
+<tr>
+<td>LIO-SAM: README</td>
+<td>three symptoms, each with its cause</td>
+<td>zigzag, jumping, crashes</td>
+</tr>
+<tr>
+<td>OpenVINS, Kalibr</td>
+<td>calibration, step by step</td>
+<td>section 2</td>
+</tr>
+<tr>
+<td>DSO</td>
+<td>camera honesty</td>
+<td>reprojection error is a training error</td>
+</tr>
+<tr>
+<td>RTAB-Map</td>
+<td>wrong loops, with an example that still fails</td>
+<td>section 7</td>
+</tr>
+<tr>
+<td>KISS-ICP, FAST-LIO, DLIO: issues</td>
+<td>real users' data</td>
+<td>time fields, ranges, gaps</td>
+</tr>
+<tr>
+<td>Ceres: solver FAQ</td>
+<td>reading a solver's report</td>
+<td>when an optimisation does not converge, start with its full report</td>
+</tr>
+<tr>
+<td>papers (CorAl, SuperLoc, corruptions, SLAMFuse, indoor failures)</td>
+<td>detecting, measuring</td>
+<td>section 9</td>
+</tr>
+</tbody>
+</table></div>
+<p><em>Not found in any of them:</em> an order of tests across all parts, a check whose own hit rate was measured, a comparison of alarms on the same data. <em>Better elsewhere:</em> calibration with a target, hands-on camera set-up, and anything about one program's options: read its own page.</p>
+<h2 id="13-one-page-for-the-wall">13. One page for the wall</h2>
+<ol>
+<li>Look at raw data.</li>
+<li>Run the check-up.</li>
+<li>One clock. Units. Axes and signs, by turning.</li>
+<li>The author's example first.</li>
+<li>When, and in which component?</li>
+<li>What is special there?</li>
+<li>One part, one change, five runs, three recordings.</li>
+<li>Break it on purpose. And before you explain a gain, take it back once.</li>
+<li>Watch the alarms.</li>
+<li>Write it down.</li>
+</ol>
+<h2 id="exercises">Exercises</h2>
+<ol>
+<li><code>python lio/tools/checkup.py REC.lid --plant ...</code>: a friend chooses the defect and hides the first column. Name it from the numbers.</li>
+<li>Compute the displacement of a point at 30 m for your robot's fastest turn and a clock error of 5 ms.</li>
+<li>Print the median residual of your system over a run. What is its level, and its highest value? What happened there?</li>
+<li>Which of the 17 defects would <em>your</em> system report by itself?</li>
+</ol>
+<h2 id="sources">Sources</h2>
+<p>Guides: Cartographer <a href="https://github.com/cartographer-project/cartographer_ros/blob/master/docs/source/your_bag.rst">data</a>, <a href="https://github.com/cartographer-project/cartographer_ros/blob/master/docs/source/tuning.rst">tuning</a>; GLIM <a href="https://github.com/koide3/glim/wiki/FAQ">FAQ</a>, <a href="https://koide3.github.io/glim/parameters.html">parameters</a>, <a href="https://github.com/koide3/glim/wiki/Sensor-setup-guide">sensors</a>; <a href="https://github.com/TixiaoShan/LIO-SAM#issues">LIO-SAM</a>;
+<a href="https://github.com/rpng/open_vins/blob/master/docs/gs-calibration.dox">OpenVINS calibration</a>; Kalibr <a href="https://github.com/ethz-asl/kalibr/wiki/Camera-IMU-calibration">camera-IMU</a>, <a href="https://github.com/ethz-asl/kalibr/wiki/IMU-Noise-Model">noise</a>; <a href="https://github.com/JakobEngel/dso">DSO</a>; <a href="https://github.com/introlab/rtabmap/wiki/Robust-Graph-Optimization">RTAB-Map, wrong loops</a>; <a href="https://github.com/ceres-solver/ceres-solver/blob/master/docs/source/solving_faqs.rst">Ceres</a>.</p>
+<p>Papers: CorAl (<a href="https://arxiv.org/abs/2205.05975">Adolfsson et al. 2022</a>); robustness under corruptions (<a href="https://arxiv.org/abs/2409.10824">Yang et al.</a>); SuperLoc (<a href="https://arxiv.org/abs/2412.02901">Zhao et al.</a>); DLIOM (<a href="https://arxiv.org/abs/2305.01843">Chen et al. 2023</a>); <a href="https://arxiv.org/abs/2410.04242">SLAMFuse</a>; <a href="https://arxiv.org/abs/2305.05313">why SLAM fails indoors</a>; X-ICP and the others: chapter 23.</p>
+<p>Issues: FAST-LIO <a href="https://github.com/hku-mars/FAST_LIO/issues/105">turning on the spot, and one wrong pose in the map</a>, <a href="https://github.com/hku-mars/FAST_LIO/issues/65">stairs</a>, <a href="https://github.com/hku-mars/FAST_LIO/issues/71">no time per point</a>, <a href="https://github.com/hku-mars/FAST_LIO/issues/52">clock jumps back</a>;
+LIO-SAM <a href="https://github.com/TixiaoShan/LIO-SAM/issues/94">clocks</a>, <a href="https://github.com/TixiaoShan/LIO-SAM/issues/64">height</a>, <a href="https://github.com/TixiaoShan/LIO-SAM/issues/116">a failed match</a>; GLIM <a href="https://github.com/koide3/glim/issues/108">height and loops</a>, <a href="https://github.com/koide3/glim/issues/65">indeterminate system</a>;
+KISS-ICP <a href="https://github.com/PRBonn/kiss-icp/issues/151">first pose</a>, <a href="https://github.com/PRBonn/kiss-icp/issues/17">range indoors</a>, <a href="https://github.com/PRBonn/kiss-icp/issues/165">different results</a>; OpenVINS <a href="https://github.com/rpng/open_vins/issues/64">standing still, extrinsics</a>, <a href="https://github.com/rpng/open_vins/issues/52">noise, distortion</a>;
+DLIO <a href="https://github.com/vectr-ucla/direct_lidar_inertial_odometry/issues/5">time fields</a>, <a href="https://github.com/vectr-ucla/direct_lidar_inertial_odometry/issues/47">pausing a recording</a>. An issue is a user's report and a maintainer's guess, not a measurement.</p>
+<h2 id="mirror">Mirror</h2>
+<div class="table"><table>
+
+<tbody>
+<tr>
+<td>project code</td>
+<td><code>lio/tools/checkup.py</code>, <code>lio/tools/diagnose.py</code>, <code>lio/tools/faults.py</code>, <code>fit_ratio</code> in <code>lidar3d_slam/cpp/include/l3d/pipeline.hpp</code></td>
+</tr>
+<tr>
+<td>experiments</td>
+<td><code>lio/tests/test_checkup.py</code>; <code>docs/cases/match_quality.md</code>, <code>docs/cases/lost_sweeps.md</code>, <code>docs/diagnosis.md</code></td>
+</tr>
+<tr>
+<td>what it changed</td>
+<td><code>slam3d</code> doubts its own matches; the check-up exists because the comparison with Cartographer and GLIM showed that our audit missed the simple things</td>
+</tr>
+<tr>
+<td>only from reading</td>
+<td>sections 3, most of 5 and most of 7: no experiment of ours yet</td>
+</tr>
+</tbody>
+</table></div>
+<nav class="turn" aria-label="Previous and next"><a class="prev" href="29-benchmarks-and-datasets.html"><small>Previous</small>29. Benchmarks, datasets, challenges</a><a class="next" href="31-visual-slam-in-practice.html"><small>Next</small>31. Visual SLAM in practice: from a bag to a baseline</a></nav>
+<footer><a href="https://github.com/waxz/slam-dev/blob/main/docs/cookbook/30-troubleshooting.md">This page on GitHub</a> · text and code: MIT</footer>
+</main></body></html>

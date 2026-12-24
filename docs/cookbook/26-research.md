@@ -3,7 +3,7 @@
 *Level: PhD.*
 
 ## The workflow
-In full in [`docs/research_workflow.md`](../docs/research_workflow.md):
+In full in [`docs/research_workflow.md`](../research_workflow.md):
 
 **frame → audit → observe → attribute → survey → plan → prove → measure → conclude**
 

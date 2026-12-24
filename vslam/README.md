@@ -1,15 +1,15 @@
 # Visual SLAM
 
-The next stage of the project ([plan](../docs/plan_visual_slam.md), theory: [cookbook chapters 15 to 19 and 31](../cookbook/31-visual-slam-in-practice.md)). So far: the recordings' format, the stream between a front end and the web UI's **Visual** tab, calibration, and a stereo-inertial SLAM.
+The next stage of the project ([plan](../docs/plan_visual_slam.md), theory: [cookbook chapters 15 to 19 and 31](../docs/cookbook/31-visual-slam-in-practice.md)). So far: the recordings' format, the stream between a front end and the web UI's **Visual** tab, calibration, and a stereo-inertial SLAM.
 
 | file | what |
 |---|---|
 | `vso.py` | the stream (below): writer for front ends, reader for the web UI |
-| `tools/calib.py` | camera calibration: `check` and `refine` from ordinary recordings, `board` from nothing with an AprilGrid ([chapter 32](../cookbook/32-camera-calibration.md)) |
+| `tools/calib.py` | camera calibration: `check` and `refine` from ordinary recordings, `board` from nothing with an AprilGrid ([chapter 32](../docs/cookbook/32-camera-calibration.md)) |
 | `tools/make_cam.py`, `tools/make_json.py` | a bag to `NAME.cam`; Kalibr's file to `NAME.json` |
-| `cpp/` | the visual SLAM itself, in C++: stereo and IMU, local map, loops, global adjustment ([how it works](../cookbook/31-visual-slam-in-practice.md), steps 5 to 7) |
+| `cpp/` | the visual SLAM itself, in C++: stereo and IMU, local map, loops, global adjustment ([how it works](../docs/cookbook/31-visual-slam-in-practice.md), steps 5 to 7) |
 | `tools/score.py` | a run of it against the ground truth |
-| `stereo_vo_stream.py` | the cookbook's stereo odometry (`cookbook/code/ch31_stereo_vo.py`) as a live front end; needs OpenCV |
+| `stereo_vo_stream.py` | the cookbook's stereo odometry (`docs/cookbook/code/ch31_stereo_vo.py`) as a live front end; needs OpenCV |
 | [orbslam3-dev](https://github.com/waxz/orbslam3-dev) `run_cam --stream` | ORB-SLAM3 as a live front end (GPL, separate repository) |
 
 ## A recording

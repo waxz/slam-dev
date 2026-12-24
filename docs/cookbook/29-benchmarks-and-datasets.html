@@ -1,0 +1,428 @@
+<!doctype html>
+<html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+<title>29. Benchmarks, datasets, challenges · The SLAM cookbook</title>
+<!-- made by code/build_html.py from 29-benchmarks-and-datasets.md: edit that -->
+<link rel="stylesheet" href="book.css">
+<link rel="stylesheet" href="https://cdn.jsdelivr.net/npm/katex@0.16.11/dist/katex.min.css">
+<script defer src="https://cdn.jsdelivr.net/npm/katex@0.16.11/dist/katex.min.js"></script>
+<script defer src="book.js"></script>
+</head><body>
+<details class="menu"><summary>The SLAM cookbook</summary></details>
+<nav class="book" aria-label="Chapters"><p><a href="../index.html">slam-dev</a></p>
+<a href="index.html">Contents</a>
+<b>I · Foundations</b>
+<a href="01-what-is-slam.html"><i>1</i>What SLAM is</a>
+<a href="02-frames-and-poses.html"><i>2</i>Frames and poses</a>
+<a href="03-probability-and-filters.html"><i>3</i>Uncertainty and filters</a>
+<a href="04-least-squares.html"><i>4</i>Least squares</a>
+<a href="05-lie-groups.html"><i>5</i>SO(3) and SE(3)</a>
+<a href="06-ekf-slam.html"><i>6</i>EKF-SLAM and consistency</a>
+<b>II · A working system</b>
+<a href="07-scan-matching.html"><i>7</i>Scan matching</a>
+<a href="08-sensors.html"><i>8</i>Sensors and clocks</a>
+<a href="09-pose-graphs.html"><i>9</i>Pose graphs and factor graphs</a>
+<a href="10-2d-slam.html"><i>10</i>A complete 2-D SLAM</a>
+<b>III · Lidar in 3-D</b>
+<a href="11-lidar-odometry.html"><i>11</i>Lidar odometry</a>
+<a href="12-imu.html"><i>12</i>IMU: error states, preintegration</a>
+<a href="13-lidar-inertial.html"><i>13</i>Lidar-inertial odometry</a>
+<a href="14-loops-and-global-maps.html"><i>14</i>Loop closure, global mapping</a>
+<b>IV · Cameras</b>
+<a href="15-camera-geometry.html"><i>15</i>Camera geometry</a>
+<a href="16-visual-odometry-and-ba.html"><i>16</i>Visual odometry, bundle adjustment</a>
+<a href="17-direct-methods.html"><i>17</i>Direct methods</a>
+<a href="18-feature-slam.html"><i>18</i>Feature-based SLAM</a>
+<a href="19-visual-inertial.html"><i>19</i>Visual-inertial odometry</a>
+<a href="20-learned-slam.html"><i>20</i>Learned SLAM</a>
+<a href="21-neural-and-gaussian-maps.html"><i>21</i>Neural and Gaussian maps</a>
+<b>V · Research</b>
+<a href="22-robust-and-certifiable.html"><i>22</i>Robust and certifiable estimation</a>
+<a href="23-observability-and-degeneracy.html"><i>23</i>Observability and degeneracy</a>
+<a href="24-evaluation.html"><i>24</i>Evaluation</a>
+<a href="25-case-studies.html"><i>25</i>Case studies</a>
+<a href="26-research.html"><i>26</i>Doing research</a>
+<a href="27-diagnosing-a-gap.html"><i>27</i>Diagnosing a gap to the baseline</a>
+<a href="28-anatomy-of-the-frameworks.html"><i>28</i>Anatomy of the frameworks</a>
+<a href="29-benchmarks-and-datasets.html" class=here><i>29</i>Benchmarks, datasets, challenges</a>
+<a href="30-troubleshooting.html"><i>30</i>Troubleshooting: the complete guide</a>
+<a href="31-visual-slam-in-practice.html"><i>31</i>Visual SLAM in practice</a>
+<a href="32-camera-calibration.html"><i>32</i>Camera calibration</a>
+<b>More</b>
+<a href="MIRROR.html">Keeping book and project in step</a>
+<a href="READING.html">Reading list, and how it was read</a>
+</nav>
+<main>
+<h1 id="29-benchmarks-datasets-challenges">29. Benchmarks, datasets, challenges</h1>
+<details class="toc"><summary>On this page</summary><ul><li><a href="#1-the-metrics-and-why-each-has-its-own-winner">1. The metrics, and why each has its own winner</a></li><li><a href="#2-is-the-truth-hidden-the-first-question-about-a-leaderboard">2. Is the truth hidden? The first question about a leaderboard</a></li><li><a href="#3-kitti-the-famous-one">3. KITTI, the famous one</a></li><li><a href="#4-challenges-and-what-the-winners-teach">4. Challenges, and what the winners teach</a></li><li><a href="#5-datasets-by-question">5. Datasets by question</a></li><li><a href="#6-twelve-ways-a-ranking-misleads">6. Twelve ways a ranking misleads</a></li><li><a href="#7-an-honest-protocol">7. An honest protocol</a></li><li><a href="#8-where-this-project-stands">8. Where this project stands</a></li><li><a href="#exercises">Exercises</a></li><li><a href="#mirror">Mirror</a></li></ul></details>
+<p><em>Level: all. Needs: chapter 24. Code: <code>code/ch29_metrics.py</code>. Web pages read on 24 December 2026; ranks and rules change, so check before you rely on them.</em></p>
+<p>A dataset gives you recordings. A <strong>benchmark</strong> adds a truth, a metric and rules. A <strong>challenge</strong> adds a deadline and rivals. This chapter says which exist, how to enter, and what a rank is worth.</p>
+<h2 id="1-the-metrics-and-why-each-has-its-own-winner">1. The metrics, and why each has its own winner</h2>
+<p><strong>KITTI odometry.</strong> For every tenth frame <span class="math">$i$</span> and every length <span class="math">$L\in\{100,200,\dots,800\}$</span> m, let <span class="math">$j$</span> be the frame <span class="math">$L$</span> metres further along the true path:</p>
+<p><span class="math">$$E_{i,L}=(\hat T_i^{-1}\hat T_j)^{-1}\,(T_i^{-1}T_j),\qquad t_{rel}=\operatorname{mean}\frac{\|\operatorname{trans}E_{i,L}\|}{L},\qquad r_{rel}=\operatorname{mean}\frac{\angle E_{i,L}}{L}$$</span></p>
+<p><span class="math">$\hat T$</span> is the estimate, <span class="math">$T$</span> the truth. Read 0.6 % as &quot;6 m after a kilometre&quot;. No alignment is needed. Loop closure helps little: the longest piece is 800 m.</p>
+<p><strong>ATE and RPE:</strong> chapter 24. <strong>Area under the curve (ETH3D):</strong> for each error limit up to 8 cm, count the runs below it; a failure costs a little everywhere instead of ruining a mean. <strong>Points (Hilti 2022, 2023):</strong> for each surveyed point, 10 points below 1 cm, 6 below 3 cm, 3 below 6 cm, 1 below 10 cm (2022).
+<strong>Exponential (Hilti 2026):</strong> <span class="math">$100\,e^{-0.4605\,e}$</span> with <span class="math">$e$</span> in metres.</p>
+<p>Three simulated systems on 3 km round a block:</p>
+<div class="table"><table>
+<thead>
+<tr>
+<th></th>
+<th>ATE (m)</th>
+<th>RPE, 1 frame (m)</th>
+<th>KITTI (%)</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td>very smooth, slowly turns away</td>
+<td>6.66</td>
+<td><strong>0.004</strong></td>
+<td>0.75</td>
+</tr>
+<tr>
+<td>never drifts, jitters by 10 cm</td>
+<td><strong>0.17</strong></td>
+<td>0.241</td>
+<td><strong>0.11</strong></td>
+</tr>
+<tr>
+<td>an ordinary odometry</td>
+<td>1.53</td>
+<td>0.034</td>
+<td>0.29</td>
+</tr>
+</tbody>
+</table></div>
+<p>A controller wants the first system, a map the second. <em>Choose the metric from the use, before you see the numbers.</em></p>
+<p>The shape of a score matters as much. An error of 10 cm earns nothing in Hilti 2022 and 95.5 of 100 in Hilti 2026: one contest for surveyors, one for not getting lost.</p>
+<h2 id="2-is-the-truth-hidden-the-first-question-about-a-leaderboard">2. Is the truth hidden? The first question about a leaderboard</h2>
+<div class="table"><table>
+<thead>
+<tr>
+<th>benchmark</th>
+<th>sensors</th>
+<th>truth hidden?</th>
+<th>limits</th>
+<th>metric</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td><a href="https://www.cvlibs.net/datasets/kitti/eval_odometry.php">KITTI odometry</a></td>
+<td>car: stereo, 64-beam lidar</td>
+<td><strong>yes</strong> (11–21)</td>
+<td>3 per month, paper needed</td>
+<td>KITTI</td>
+</tr>
+<tr>
+<td><a href="https://www.cvlibs.net/datasets/kitti-360/">KITTI-360</a> trajectory</td>
+<td>+ fisheye</td>
+<td><strong>yes</strong></td>
+<td>login needed to read</td>
+<td>APE, RPE; 4 entries only</td>
+</tr>
+<tr>
+<td><a href="https://www.eth3d.net/slam_benchmark">ETH3D SLAM</a></td>
+<td>hand: RGB-D, stereo, IMU</td>
+<td><strong>yes</strong> (35 sets)</td>
+<td>–</td>
+<td>area under the curve</td>
+</tr>
+<tr>
+<td><a href="https://lamaria.ethz.ch/leaderboard">LaMAria</a></td>
+<td>glasses: 2 cameras, IMU</td>
+<td><strong>yes</strong> (63)</td>
+<td>one test per 24 h</td>
+<td>score at surveyed points</td>
+</tr>
+<tr>
+<td><a href="https://www.boreas.utias.utoronto.ca/">Boreas</a></td>
+<td>car: lidar, radar, camera; snow</td>
+<td><strong>yes</strong> (13)</td>
+<td>submit once</td>
+<td>KITTI</td>
+</tr>
+<tr>
+<td>COMFORT on <a href="https://grand-tour.leggedrobotics.com/">GrandTour</a></td>
+<td>legged: everything</td>
+<td><strong>yes</strong> (6)</td>
+<td>real time only; closed 30 Oct 2026</td>
+<td>mean ATE</td>
+</tr>
+<tr>
+<td><a href="https://hilti-trimble-challenge.com/">Hilti-Trimble 2026</a></td>
+<td>360° camera, IMU, floor plans</td>
+<td>no, public since June 2026</td>
+<td>ranking closed, uploads open</td>
+<td>exponential</td>
+</tr>
+<tr>
+<td>Boreas-RT</td>
+<td>+ Doppler lidar</td>
+<td>no, by design</td>
+<td>honour rule</td>
+<td>KITTI</td>
+</tr>
+<tr>
+<td>Hilti 2021–2023, ICCV 2023 (SubT-MRS)</td>
+<td>lidar, cameras, IMU</td>
+<td>no longer</td>
+<td>closed</td>
+<td>points; mean of 1/ATE</td>
+</tr>
+</tbody>
+</table></div>
+<p>With public truth a board is an honour system. Treat only results from <em>before</em> the release as blind.</p>
+<p>Everything else (EuRoC, TUM RGB-D, TUM-VI, Newer College, NTU VIRAL ...) has no referee at all: &quot;state of the art&quot; there is whatever papers print.</p>
+<h2 id="3-kitti-the-famous-one">3. KITTI, the famous one</h2>
+<p>22 drives in Karlsruhe, 2012. Drives 00–10 come with truth (GPS/IMU, stated better than 10 cm), 11–21 without.</p>
+<div class="table"><table>
+<thead>
+<tr>
+<th>rank</th>
+<th>method</th>
+<th>sensor</th>
+<th><span class="math">$t_{rel}$</span></th>
+<th>year</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td>1</td>
+<td>SOFT2</td>
+<td>stereo</td>
+<td>0.53 %</td>
+<td>2022</td>
+</tr>
+<tr>
+<td>2</td>
+<td>V-LOAM</td>
+<td>camera + lidar</td>
+<td>0.54 %</td>
+<td>2015</td>
+</tr>
+<tr>
+<td>3</td>
+<td>LOAM</td>
+<td>lidar</td>
+<td>0.55 %</td>
+<td>2014</td>
+</tr>
+<tr>
+<td>6</td>
+<td>CT-ICP2</td>
+<td>lidar</td>
+<td>0.58 %</td>
+<td>2022</td>
+</tr>
+<tr>
+<td>9</td>
+<td>GLIM</td>
+<td>lidar</td>
+<td>0.59 %</td>
+<td>2021</td>
+</tr>
+<tr>
+<td>15</td>
+<td>KISS-ICP</td>
+<td>lidar</td>
+<td>0.61 %</td>
+<td>2023</td>
+</tr>
+</tbody>
+</table></div>
+<p>Read it with five facts in mind:</p>
+<ol>
+<li><strong>Fifteen ranks within 0.08 points.</strong> A 2014 method is third. We found no proof that these gaps are below the truth's own error, but they are no evidence of progress either.</li>
+<li><strong>The clouds are already deskewed</strong>, with the same GPS/IMU that made the truth. KITTI odometry cannot test deskewing. Use KITTI <em>raw</em>, KITTI-360 or a handheld set.</li>
+<li><strong>Known errors:</strong> more than 5 m of GPS error at the start of drive 08; a vertical angle error of the lidar of about 0.2° that several methods correct in the loader and others do not know about. Better camera calibration alone brought SOFT2 to the top.</li>
+<li><strong>A smooth car on good roads.</strong> Nothing here predicts behaviour on a staircase.</li>
+<li>Numbers from before October 2013 used pieces of 5–400 m: not comparable.</li>
+</ol>
+<p><em>Still good for:</em> comparison with fourteen years of papers, and finding blunders.</p>
+<p><strong>To enter:</strong> one parameter set for all drives, no manual step; develop on 00–10; a real paper is required, and submission rights are granted by hand. Files <code>11.txt</code> to <code>21.txt</code>, one row of 12 numbers per frame: the 3×4 pose of the <em>left camera</em> in the first camera frame. A lidar method converts with the calibration
+<span class="math">$T_{cam\leftarrow velo}$</span>:</p>
+<p><span class="math">$$T^{cam}=T_{cam\leftarrow velo}\;T^{velo}\;T_{cam\leftarrow velo}^{-1}$$</span></p>
+<p>(Forgetting this is the classic first mistake: a perfect path, turned by 90°.) Boreas wants the <em>inverse</em> poses, world to robot. Read the format twice.</p>
+<h2 id="4-challenges-and-what-the-winners-teach">4. Challenges, and what the winners teach</h2>
+<ul>
+<li><strong>Hilti 2022:</strong> the winner (CSIRO's Wildcat, 563.8 of 800) used offline global optimisation with future data. Best camera-only entry: 32.5. For surveying, lidar was another league.</li>
+<li><strong>Hilti 2023:</strong> the runner-up had a <em>smaller</em> RMSE than the winner, 0.012 against 0.033 m, but covered 82 % of the points against 100 %. RMSE counts only what you hand in. The four best lidar systems were all non-causal.</li>
+<li><strong>Hilti-Trimble 2026:</strong> a consumer 360° camera with its IMU. 62 teams; the best five averaged 0.09–0.22 m. Below 99 % coverage a run scores 0.</li>
+<li><strong>ICCV 2023, SubT-MRS:</strong> smoke, dark, tunnels. Its ranking averages 1/ATE, so one brilliant easy sequence can beat steady work.</li>
+<li><strong>GrandTour / COMFORT 2026:</strong> the only one here that forbids post-processing. A missing mission costs 9999 m.</li>
+<li><strong>LaMAria:</strong> 22 hours of walking with glasses; the best blind test for camera + IMU today.</li>
+</ul>
+<h2 id="5-datasets-by-question">5. Datasets by question</h2>
+<div class="table"><table>
+<thead>
+<tr>
+<th>your question</th>
+<th>first choice</th>
+<th>second</th>
+<th>not</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td>Compare with driving papers</td>
+<td>KITTI odometry</td>
+<td>KITTI-360</td>
+<td>nuScenes (short clips)</td>
+</tr>
+<tr>
+<td>Does my deskewing work?</td>
+<td><a href="https://ori-drs.github.io/newer-college-dataset/">Newer College</a>, <a href="https://mcdviral.github.io/">MCD</a></td>
+<td>KITTI raw</td>
+<td>KITTI odometry</td>
+</tr>
+<tr>
+<td>Handheld lidar + IMU</td>
+<td>Newer College 2021, Hilti 2022</td>
+<td><a href="https://dynamic.robots.ox.ac.uk/datasets/oxford-spires/">Oxford Spires</a></td>
+<td>KITTI</td>
+</tr>
+<tr>
+<td>Below a centimetre</td>
+<td>Hilti 2022, 2023</td>
+<td>RTK-SLAM</td>
+<td>SubT-MRS (truth ±10 cm)</td>
+</tr>
+<tr>
+<td>Smoke, dark, tunnels</td>
+<td><a href="https://superodometry.com/datasets">SubT-MRS</a></td>
+<td>GrandTour, M3DGR</td>
+<td>EuRoC</td>
+</tr>
+<tr>
+<td>Legged robot</td>
+<td>GrandTour</td>
+<td>FusionPortable V2</td>
+<td>cars</td>
+</tr>
+<tr>
+<td>Drone with lidar</td>
+<td><a href="https://ntu-aris.github.io/ntu_viral_dataset/">NTU VIRAL</a></td>
+<td>MARS-LVIG</td>
+<td></td>
+</tr>
+<tr>
+<td>Camera + IMU, indoors</td>
+<td><a href="https://projects.asl.ethz.ch/datasets/euroc-mav/">EuRoC</a>, <a href="https://cvg.cit.tum.de/data/datasets/visual-inertial-dataset">TUM-VI</a> <em>room</em></td>
+<td>ETH3D</td>
+<td>ScanNet</td>
+</tr>
+<tr>
+<td>Depth camera</td>
+<td><a href="https://cvg.cit.tum.de/data/datasets/rgbd-dataset">TUM RGB-D</a></td>
+<td>ETH3D</td>
+<td></td>
+</tr>
+<tr>
+<td>Direct methods</td>
+<td>TUM monoVO</td>
+<td>TUM-VI</td>
+<td></td>
+</tr>
+<tr>
+<td>Seasons, years</td>
+<td><a href="http://robots.engin.umich.edu/nclt/">NCLT</a>, Boreas</td>
+<td>OpenLORIS (indoors)</td>
+<td></td>
+</tr>
+<tr>
+<td>Several lidar types</td>
+<td>HeLiPR</td>
+<td>MulRan</td>
+<td></td>
+</tr>
+<tr>
+<td>2-D laser</td>
+<td>Freiburg relations</td>
+<td>MIT Stata Center</td>
+<td>Deutsches Museum (no truth)</td>
+</tr>
+<tr>
+<td>Training a network</td>
+<td>TartanAir V1, V2</td>
+<td></td>
+<td>testing on the same</td>
+</tr>
+</tbody>
+</table></div>
+<p><strong>Before downloading:</strong></p>
+<ul>
+<li><em>Size.</em> One Newer College recording here: up to 16 GB. Whole sets: GrandTour 2.1 TB, M2DGR 1.2 TB, LaMAria 0.9 TB raw.</li>
+<li><em>Licence.</em> Most are non-commercial (KITTI-360, Hilti, Newer College, NTU VIRAL). Freer: TUM, TartanAir, SubT-MRS, Boreas, LaMAria (CC BY), GrandTour (CC BY-SA).</li>
+<li><em>Who made the truth?</em> Lidar registration (Newer College, Oxford Spires, Hilti 2026) is fine to judge cameras and weak for the last centimetre of a lidar method.</li>
+<li><em>Which point does it describe?</em> On NTU VIRAL the prism sits 0.4 m from the IMU.</li>
+<li><em>Does it last?</em> The Freiburg server for the 2-D relations did not answer on the day we looked; an archive copy did. Keep your own copy, with checksums.</li>
+</ul>
+<h2 id="6-twelve-ways-a-ranking-misleads">6. Twelve ways a ranking misleads</h2>
+<ol>
+<li>Differences smaller than the truth's error, or than the method's own scatter.</li>
+<li>Input that somebody already corrected.</li>
+<li>Parameters per sequence.</li>
+<li>Offline smoothing compared with online odometry.</li>
+<li>Low error on the 80 % that was tracked.</li>
+<li>The shape of the score.</li>
+<li>Truth that leaked.</li>
+<li>Many submissions: a slow way of tuning on the test set. (Hilti 2026: over 1 800 uploads.)</li>
+<li>Entries without a paper or code: 82 of KITTI's 132 link no code.</li>
+<li>Alignment: it can hide most of an absolute error (a 2026 study with a total station: up to 76 %).</li>
+<li>Truth made by a relative of the method.</li>
+<li>A sensor used for the truth <em>and</em> as input.</li>
+</ol>
+<h2 id="7-an-honest-protocol">7. An honest protocol</h2>
+<ul>
+<li>[ ] Question first, then metric, then dataset.</li>
+<li>[ ] One parameter set. Sequences split: develop, choose, <strong>test once</strong>.</li>
+<li>[ ] Baselines run by you, with their published configuration; if you miss their number, say so.</li>
+<li>[ ] Five runs, or small input changes. Report the spread.</li>
+<li>[ ] Every sequence, failures included, with coverage.</li>
+<li>[ ] Causal or not; deskewed or raw; alignment; which body point; computer.</li>
+<li>[ ] Reference: how made, how good, checked by you (chapter 27, step 1).</li>
+<li>[ ] The command and the configuration, so that others can repeat it.</li>
+</ul>
+<p><strong>Tools:</strong> <a href="https://github.com/MichaelGrupp/evo">evo</a> (metrics and plots; KITTI, TUM, EuRoC, bags), <a href="https://github.com/contagon/evalio">evalio</a> (lidar-inertial systems on many datasets), <a href="https://github.com/VSLAM-LAB/VSLAM-LAB">VSLAM-LAB</a> (the same for cameras), the KITTI devkit. Test any tool on a trajectory with a known error first.</p>
+<h2 id="8-where-this-project-stands">8. Where this project stands</h2>
+<p>We have used the Freiburg logs (2-D), OpenLORIS, and Newer College 2021: five recordings, one campus, one lidar type, one kind of motion. Two of the five served once as a blind test. We have never entered a hidden-truth benchmark, so our claim is &quot;level with FAST-LIO2 and GLIM <em>on this set</em>&quot;, not more.</p>
+<p>Suggested order, by what each would teach (downloads need the owner's agreement: the disk is nearly full):</p>
+<ol>
+<li><strong>Newer College cloister:</strong> the same sensor in an unseen place. 16 GB.</li>
+<li><strong>NTU VIRAL,</strong> one flight: another lidar (16 beams), a drone, a truth not made by lidar. 4–9 GB.</li>
+<li><strong>Hilti 2022,</strong> one bag: surveyed points at the millimetre level. From 6 GB.</li>
+<li><strong>GrandTour,</strong> one mission: legs. The robot we also simulate.</li>
+<li><strong>Boreas:</strong> the only open blind test for lidar. Submit once, when frozen.</li>
+</ol>
+<h2 id="exercises">Exercises</h2>
+<ol>
+<li>In <code>ch29_metrics.py</code>, build a system that wins KITTI % and loses ATE.</li>
+<li>Put one wrong degree at 10, 500 and 990 m of a straight kilometre. Predict the ATE, then run it. (Chapter 24 had this wrong until this program was written.)</li>
+<li>Take a table from a recent paper. Which of the twelve points can you <em>not</em> decide from the text?</li>
+</ol>
+<h2 id="mirror">Mirror</h2>
+<div class="table"><table>
+
+<tbody>
+<tr>
+<td>project code</td>
+<td><code>lio/tools/ate.py</code>, <code>lio/tools/eval_ref.py</code>, <code>lio/tools/l3d_eval.py</code>; <code>docs/benchmark.md</code> for 2-D</td>
+</tr>
+<tr>
+<td>experiments</td>
+<td>Newer College against published numbers: <code>lidar3d_slam/README.md</code></td>
+</tr>
+<tr>
+<td>what it changed</td>
+<td>the rule in chapter 24 about early and late errors; the next recordings are chosen by what they test</td>
+</tr>
+<tr>
+<td>missing</td>
+<td>the KITTI metric in the project's tools; any hidden-truth result</td>
+</tr>
+</tbody>
+</table></div>
+<nav class="turn" aria-label="Previous and next"><a class="prev" href="28-anatomy-of-the-frameworks.html"><small>Previous</small>28. Anatomy of the frameworks</a><a class="next" href="30-troubleshooting.html"><small>Next</small>30. Troubleshooting: the complete guide</a></nav>
+<footer><a href="https://github.com/waxz/slam-dev/blob/main/docs/cookbook/29-benchmarks-and-datasets.md">This page on GitHub</a> · text and code: MIT</footer>
+</main></body></html>

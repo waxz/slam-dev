@@ -4,7 +4,7 @@ import sys
 from pathlib import Path
 
 BOOK = Path(__file__).resolve().parents[1]
-ROOT = BOOK.parent
+ROOT = BOOK.parents[1]
 
 
 def check():
@@ -17,7 +17,7 @@ def check():
         for link in re.findall(r"\]\(([^)#\s]+)[^)]*\)", prose):
             if not link.startswith("http") and not (f.parent / link).exists():
                 bad.append(f"{f.name}: dead link {link}")
-        for p in re.findall(r"`((?:lidar3d_slam|lio|docs|scripts|cpp_frontend|code)/[\w./-]*\w)`", prose):
+        for p in re.findall(r"`((?:lidar3d_slam|lio|vslam|docs|scripts|cpp_frontend|code)/[\w./-]*\w)`", prose):
             if not (ROOT / p).exists() and not (BOOK / p).exists():
                 bad.append(f"{f.name}: no such file {p}")
         if s.count("```") % 2 or prose.count("$$") % 2:

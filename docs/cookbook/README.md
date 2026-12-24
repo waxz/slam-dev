@@ -6,13 +6,13 @@ From "what is a pose?" to open research problems, in 32 chapters: lidar and came
 - **Everything runs.** Each result quoted from the book's own code is printed by a program in [`code/`](code/), using only NumPy, SciPy and Matplotlib.
 - **Real data.** A complete 2-D SLAM (200 lines) maps the Intel lab to 1.8 cm. A 3-D lidar-inertial odometry (170 lines) follows a person up a staircase to 7 cm.
 - **Papers against code.** For the well-known systems we read both, and list where they differ.
-- **Failures.** [Chapter 25](25-case-studies.md): fifteen of ours, with what we wrongly believed first.
+- **Failures.** [Chapter 25](25-case-studies.md): twenty of ours, with what we wrongly believed first.
 
 ## The book and the project mirror each other
 
 ```
         theory, guidance                       experiments, benchmarks
-   cookbook/  ─────────────────────►  slam-dev code, web UI, recordings
+   docs/cookbook/ ─────────────────────►  slam-dev code, web UI, recordings
       ▲                                                 │
       └────────── results correct the text ◄────────────┘
 ```
@@ -74,7 +74,7 @@ Every chapter ends with a **Mirror** table: the project code that implements it,
 ## Run the code
 
 ```bash
-cd cookbook/code
+cd docs/cookbook/code
 python run_all.py                                  # the self-contained demos, about a minute; each checks itself
 python ch10_slam2d.py DATA/intel --fig intel.png   # real robot, 2-D
 python ch13_lio3d.py REC.lid --gt GT.csv --adaptive 1500   # real handheld lidar + IMU, 3-D (minutes)

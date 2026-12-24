@@ -1,4 +1,4 @@
-# 25. Case studies: fifteen failures and what found them
+# 25. Case studies: twenty failures and what found them
 
 *Level: all. Every case is from this project, with its numbers and its report.*
 
@@ -98,16 +98,52 @@ Read each as a detective story: symptom, what we believed, the test, the truth.
 - **After the cure** (own refinement, started from the prediction) the pose exploded in another way: a rotation matrix that was never made a rotation again.
 - **Lesson:** a check that fires must say *what* it saw. "Lost" is not a diagnosis. And before saying "scatter", run the same thing twice. ([Chapter 31](31-visual-slam-in-practice.md))
 
+### 16. The map that grew
+- **Symptom:** stereo and IMU, and still distances grew from 1.00 to 1.08 of the truth in 180 s, on the *easiest* recording.
+- **What we believed:** points of earlier rounds pull; stereo matches are dropped once they disagree; the cameras bend. All refuted, one run each.
+- **Test:** compare every new stereo match with the map's own distance: up to 0.3 px apart, more and more. The map overruled the sensor.
+- **Truth:** in the local bundle adjustment the older keyframes were *fixed*, that is, called exact. Each window handed its scale to the next. Held softly, and with points of more old keyframes reused, the creep is gone.
+- **Lesson:** "fixed" is a statement about uncertainty. Say it only of what you know exactly. ([Chapter 31](31-visual-slam-in-practice.md), step 5)
+
+### 17. The right run with the wrong reason
+- **Symptom:** none: after patches were made to lie on slanted surfaces, the creep of case 16 had vanished. A good cause was at hand, and was written down.
+- **Test:** the control: the same run with the old, flat patches. No creep either. Another change had come in with it, more reuse of the old map.
+- **Truth:** the slant halves an error in simulation and shows no clear gain on the recordings. The reuse did the work.
+- **Lesson:** a gain needs a control before it gets an explanation, above all when the explanation is pretty. ([Chapter 31](31-visual-slam-in-practice.md), step 6)
+
+### 18. The five per cent that were one accident
+- **Symptom:** distances 5 % short on one recording, whatever the calibration.
+- **What we believed:** a bias of the front end.
+- **Test:** the same number in pieces of 16 s: 0.97 to 1.01 everywhere, 0.71 in one piece.
+- **Truth:** one failure, where the camera looks across a lawn and every good corner is 40 m away.
+- **Lesson:** a mean over a run turns an accident into a bias. Pieces first. ([Chapter 31](31-visual-slam-in-practice.md), step 5)
+
+### 19. The corridor that shrank on every lap
+- **Symptom:** a simulated ring of corridors, 177 cm of error. More loops, and only *correct* ones: 175 cm.
+- **Test:** perfect loops, taken from the truth: 1.7 cm once the forward distance was right as well.
+- **Truth:** between two bare walls the scan matcher reads too little forward motion, the same on every lap: 4.2 % too short. All loops between laps agree with the shrunken map.
+- **Second trap:** a robust kernel took correct loops for outliers, since they began 30 to 60 sigmas off. It has to be tightened step by step (chapter 22).
+- **Lesson:** loops remove drift that differs between visits, not an error that repeats. (`docs/gpu_loop_search.md`)
+
+### 20. The run that would not repeat
+- **Symptom:** the same program on the same recording, 2.7 cm apart.
+- **What we believed:** scratch maps with a history (`unordered_map::clear()` keeps its buckets, and so the order of sums). True in principle, *not* the cause here.
+- **Truth:** the compiler fused `a*b + c` in one of two copies of the same formula. The last bit differed; SLAM amplified it.
+- **Cure:** `-ffp-contract=off`, one copy of each formula, and background work merged at a fixed moment of the *recording*. Since then two runs are equal to the last bit, and a difference means something.
+- **Lesson:** repeatability is a tool for finding errors, not a luxury. (`docs/odometry_sync_and_threads.md`)
+
 ## The pattern
 
 | what found it | cases |
 |---|---|
 | physical plausibility, or a health number out of range | 1, 9, 11 |
-| localise in time and component | 3, 8, 12 |
-| repeat with small changes, or exactly | 5, 15 |
+| compare the estimator's belief with each new measurement | 16 |
+| a control run: undo the change that gets the praise | 17 |
+| localise in time and component | 3, 8, 12, 18 |
+| repeat with small changes, or exactly | 5, 15, 20 |
 | run two versions in step | 15 |
 | break the input on purpose | 13 |
-| swap one part, or make it perfect | 8, 12 |
+| swap one part, or make it perfect | 8, 12, 19 |
 | compare sensors with each other | 7, 14 |
 | read the source, not the summary | 2, 4, 6, 10 |
 

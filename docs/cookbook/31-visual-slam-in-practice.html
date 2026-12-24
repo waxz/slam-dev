@@ -1,0 +1,755 @@
+<!doctype html>
+<html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+<title>31. Visual SLAM in practice: from a bag to a baseline · The SLAM cookbook</title>
+<!-- made by code/build_html.py from 31-visual-slam-in-practice.md: edit that -->
+<link rel="stylesheet" href="book.css">
+<link rel="stylesheet" href="https://cdn.jsdelivr.net/npm/katex@0.16.11/dist/katex.min.css">
+<script defer src="https://cdn.jsdelivr.net/npm/katex@0.16.11/dist/katex.min.js"></script>
+<script defer src="book.js"></script>
+</head><body>
+<details class="menu"><summary>The SLAM cookbook</summary></details>
+<nav class="book" aria-label="Chapters"><p><a href="../index.html">slam-dev</a></p>
+<a href="index.html">Contents</a>
+<b>I · Foundations</b>
+<a href="01-what-is-slam.html"><i>1</i>What SLAM is</a>
+<a href="02-frames-and-poses.html"><i>2</i>Frames and poses</a>
+<a href="03-probability-and-filters.html"><i>3</i>Uncertainty and filters</a>
+<a href="04-least-squares.html"><i>4</i>Least squares</a>
+<a href="05-lie-groups.html"><i>5</i>SO(3) and SE(3)</a>
+<a href="06-ekf-slam.html"><i>6</i>EKF-SLAM and consistency</a>
+<b>II · A working system</b>
+<a href="07-scan-matching.html"><i>7</i>Scan matching</a>
+<a href="08-sensors.html"><i>8</i>Sensors and clocks</a>
+<a href="09-pose-graphs.html"><i>9</i>Pose graphs and factor graphs</a>
+<a href="10-2d-slam.html"><i>10</i>A complete 2-D SLAM</a>
+<b>III · Lidar in 3-D</b>
+<a href="11-lidar-odometry.html"><i>11</i>Lidar odometry</a>
+<a href="12-imu.html"><i>12</i>IMU: error states, preintegration</a>
+<a href="13-lidar-inertial.html"><i>13</i>Lidar-inertial odometry</a>
+<a href="14-loops-and-global-maps.html"><i>14</i>Loop closure, global mapping</a>
+<b>IV · Cameras</b>
+<a href="15-camera-geometry.html"><i>15</i>Camera geometry</a>
+<a href="16-visual-odometry-and-ba.html"><i>16</i>Visual odometry, bundle adjustment</a>
+<a href="17-direct-methods.html"><i>17</i>Direct methods</a>
+<a href="18-feature-slam.html"><i>18</i>Feature-based SLAM</a>
+<a href="19-visual-inertial.html"><i>19</i>Visual-inertial odometry</a>
+<a href="20-learned-slam.html"><i>20</i>Learned SLAM</a>
+<a href="21-neural-and-gaussian-maps.html"><i>21</i>Neural and Gaussian maps</a>
+<b>V · Research</b>
+<a href="22-robust-and-certifiable.html"><i>22</i>Robust and certifiable estimation</a>
+<a href="23-observability-and-degeneracy.html"><i>23</i>Observability and degeneracy</a>
+<a href="24-evaluation.html"><i>24</i>Evaluation</a>
+<a href="25-case-studies.html"><i>25</i>Case studies</a>
+<a href="26-research.html"><i>26</i>Doing research</a>
+<a href="27-diagnosing-a-gap.html"><i>27</i>Diagnosing a gap to the baseline</a>
+<a href="28-anatomy-of-the-frameworks.html"><i>28</i>Anatomy of the frameworks</a>
+<a href="29-benchmarks-and-datasets.html"><i>29</i>Benchmarks, datasets, challenges</a>
+<a href="30-troubleshooting.html"><i>30</i>Troubleshooting: the complete guide</a>
+<a href="31-visual-slam-in-practice.html" class=here><i>31</i>Visual SLAM in practice</a>
+<a href="32-camera-calibration.html"><i>32</i>Camera calibration</a>
+<b>More</b>
+<a href="MIRROR.html">Keeping book and project in step</a>
+<a href="READING.html">Reading list, and how it was read</a>
+</nav>
+<main>
+<h1 id="31-visual-slam-in-practice-from-a-bag-to-a-baseline">31. Visual SLAM in practice: from a bag to a baseline</h1>
+<details class="toc"><summary>On this page</summary><ul><li><a href="#step-1-are-the-images-fit">Step 1. Are the images fit?</a></li><li><a href="#step-2-is-the-calibration-right-do-not-believe-the-report">Step 2. Is the calibration right? Do not believe the report</a></li><li><a href="#step-3-something-small-that-runs">Step 3. Something small that runs</a></li><li><a href="#step-4-the-baseline-set-up-fairly">Step 4. The baseline, set up fairly</a></li><li><a href="#step-5-a-local-map-and-a-scale-that-crept">Step 5. A local map, and a scale that crept</a></li><li><a href="#step-6-the-imu-carries-the-pose">Step 6. The IMU carries the pose</a></li><li><a href="#step-7-loops-and-the-whole-map-at-once">Step 7. Loops, and the whole map at once</a></li><li><a href="#step-8-what-this-says-about-a-design">Step 8. What this says about a design</a></li><li><a href="#a-checklist">A checklist</a></li><li><a href="#exercises">Exercises</a></li><li><a href="#mirror">Mirror</a></li></ul></details>
+<p><em>Level: advanced. Needs: chapters 15, 16, 18. Code: <a href="https://github.com/waxz/slam-dev/blob/main/docs/cookbook/code/ch31_stereo_calib.py"><code>code/ch31_stereo_calib.py</code></a> (simulation), <a href="https://github.com/waxz/slam-dev/blob/main/docs/cookbook/code/ch31_stereo_vo.py"><code>code/ch31_stereo_vo.py</code></a> (real data, needs OpenCV).</em></p>
+<p>Chapters 15 to 19 give the theory. This one is the week before your first good trajectory: check the images, check the calibration, make something small run, and make the famous system run <em>fairly</em> next to it. Everything here
+happened to us on 24 December 2026, with the Newer College handheld rig: two fisheye cameras 11 cm apart, 720×540, 30 Hz, an IMU at 200 Hz, five recordings.</p>
+<h2 id="step-1-are-the-images-fit">Step 1. Are the images fit?</h2>
+<div class="table"><table>
+<thead>
+<tr>
+<th>test</th>
+<th>ours</th>
+<th>bad sign</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td>frame period, largest gap</td>
+<td>33.3 ms, no gap</td>
+<td>drops: tracking has to jump</td>
+</tr>
+<tr>
+<td>do both cameras fire together?</td>
+<td>stamps equal</td>
+<td>10 ms at 1 rad/s and <span class="math">$f=353$</span>: 3.5 px of false disparity</td>
+</tr>
+<tr>
+<td>brightness, saturated share</td>
+<td>73–81 of 255; 3–8 % (sky)</td>
+<td>above 20 %, or jumping</td>
+</tr>
+<tr>
+<td>cells of a 10×8 grid with corners</td>
+<td>0.62 outdoors, <strong>0.34 on the stairs</strong>, worst 0.07</td>
+<td>few cells: pose from one side of the image</td>
+</tr>
+<tr>
+<td>sharpness (variance of the Laplacian)</td>
+<td>440 outdoors, 140 stairs, worst 20</td>
+<td>blur</td>
+</tr>
+<tr>
+<td><strong>look at twenty of them</strong></td>
+<td>a hand on a door, white walls, a lamp</td>
+<td></td>
+</tr>
+</tbody>
+</table></div>
+<p>Two numbers already predicted the result below: the stairs would be hard.</p>
+<h2 id="step-2-is-the-calibration-right-do-not-believe-the-report">Step 2. Is the calibration right? Do not believe the report</h2>
+<p>The dataset's file promises 0.13 px. We matched corners between left and right and measured how far each lies from its epipolar line (chapter 15):</p>
+<div class="table"><table>
+<thead>
+<tr>
+<th></th>
+<th>median distance</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td>quad-easy, quad-medium, quad-hard, stairs, with <em>their</em> file</td>
+<td><strong>2.1 px</strong></td>
+</tr>
+<tr>
+<td>the same, with only the rotation corrected</td>
+<td>0.10–0.22 px (on matches not used for the fit)</td>
+</tr>
+<tr>
+<td>math-hard, with its own file</td>
+<td>0.2 px</td>
+</tr>
+</tbody>
+</table></div>
+<p>The correction is −0.30° about the horizontal axis, the same within 0.003° on four recordings: a fact about the rig, not noise. (The dataset's own calibration of 30 July confirms it: −0.33° between the cameras; our corrected 1 July −0.34°; the published 1 July −0.04°.) What it costs, same program, same images, quad-hard:</p>
+<div class="table"><table>
+<thead>
+<tr>
+<th></th>
+<th>ATE</th>
+<th>frames without a pose</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td>calibration as published</td>
+<td>9.84 m</td>
+<td>70 %</td>
+</tr>
+<tr>
+<td>corrected</td>
+<td><strong>0.96 m</strong></td>
+<td>0.4 %</td>
+</tr>
+</tbody>
+</table></div>
+<p><em>No parameter in a visual SLAM is worth a factor of ten. A calibration is.</em></p>
+<h3 id="which-angles-can-you-see">Which angles can you see?</h3>
+<p>One of the three angles between the cameras is wrong. From the simulation:</p>
+<div class="table"><table>
+<thead>
+<tr>
+<th>wrong by</th>
+<th>epipolar error at 0.30°</th>
+<th>depth error at 10 m, for only 0.06°</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td>x: one camera looks higher</td>
+<td>2.2 px: obvious</td>
+<td>−2 %</td>
+</tr>
+<tr>
+<td>z: one is rolled</td>
+<td>0.9 px</td>
+<td>−1 %</td>
+</tr>
+<tr>
+<td><strong>y: they squint</strong></td>
+<td><strong>0.36 px</strong>: nearly hidden</td>
+<td><strong>−12 %</strong></td>
+</tr>
+</tbody>
+</table></div>
+<p>The reason in one line. A turn <span class="math">$\delta$</span> about the vertical axis moves a pixel <span class="math">$(x,y)$</span> (in units of <span class="math">$f$</span>) by</p>
+<p><span class="math">$$\Delta u=f\,\delta\,(1+x^2),\qquad \Delta v=f\,\delta\,xy .$$</span></p>
+<p>The large part goes <em>along</em> the epipolar line, where a match may lie anywhere: it looks like depth. Only the small part <span class="math">$xy$</span> can be seen, and other errors have the same shape: a lens tilted by a hair, 0.3 px in the image corner, moves the estimate by 0.06°. On our
+data the matches alone were wrong by 0.05 and 0.15° about this axis.</p>
+<p><strong>So the squint needs another witness.</strong> We compared stereo depth with the lidar at 17 000 to 117 000 corners per recording, using only lidar points measured within 12 ms of the image, so that no motion correction is needed. In disparity:</p>
+<div class="table"><table>
+<thead>
+<tr>
+<th>quad-easy</th>
+<th>quad-medium</th>
+<th>quad-hard</th>
+<th>stairs</th>
+<th>math-hard</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td>−0.04 px</td>
+<td>−0.03</td>
+<td>−0.07</td>
+<td>−0.06</td>
+<td><strong>+0.47</strong></td>
+</tr>
+</tbody>
+</table></div>
+<p>The July file is right about this axis, the April file is 0.076° off: depths 10 % short. No lidar? A wall at a measured distance, or the scale of a path you know.</p>
+<p>The same table says something for later: lidar and camera agree to a tenth of a pixel. Their mutual calibration is good enough for chapter 13's filter with images added.</p>
+<p>The tool that came out of this step, for checking, repairing and making calibrations: <a href="32-camera-calibration.html">chapter 32</a>.</p>
+<h2 id="step-3-something-small-that-runs">Step 3. Something small that runs</h2>
+<p><code>ch31_stereo_vo.py</code> is the pipeline of chapter 16 without its second half: track, PnP, new keyframe when fewer than 120 corners are left. No map, no bundle adjustment, no loops.</p>
+<pre><code class="language-bash">python ch31_stereo_vo.py quad-hard.cam --calib camchain-imucam.yaml --fix -0.302 -0.007 0.009 --gyro --gt gt-nc-quad-hard.csv
+</code></pre>
+<div class="table"><table>
+<thead>
+<tr>
+<th></th>
+<th>path</th>
+<th>ATE, no IMU</th>
+<th>ATE, rotation predicted by the gyro</th>
+<th>within 10 m pieces</th>
+<th>frames lost</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td>quad-easy</td>
+<td>246 m</td>
+<td>2.4 m</td>
+<td>2.3 m</td>
+<td>0.05 m</td>
+<td>0</td>
+</tr>
+<tr>
+<td>quad-medium</td>
+<td>259 m</td>
+<td>2.4 m</td>
+<td>2.5 m</td>
+<td>0.05 m</td>
+<td>0</td>
+</tr>
+<tr>
+<td>quad-hard</td>
+<td>233 m</td>
+<td>3.5 m</td>
+<td>1.0 m</td>
+<td>0.05 m</td>
+<td>0.4 %</td>
+</tr>
+<tr>
+<td>math-hard</td>
+<td>319 m</td>
+<td>13.4 m</td>
+<td>8.0 m</td>
+<td>0.12 m</td>
+<td>2.2 %</td>
+</tr>
+<tr>
+<td>stairs</td>
+<td>56 m</td>
+<td>1.5 m</td>
+<td>0.9 m</td>
+<td>0.23 m</td>
+<td>4.6 %</td>
+</tr>
+</tbody>
+</table></div>
+<p>Read it like this:</p>
+<ul>
+<li><strong>Locally good, globally bent.</strong> 5 cm in 10 m, metres in 250: small heading errors add up. That is <em>drift</em>, and shows what each missing part is for: mid-term association and bundle adjustment against slow drift, loops for the rest.</li>
+<li><strong>The gyro changes nothing on the two calm quads and helps on the three hard recordings.</strong> It only predicts here; the image still decides.</li>
+<li><strong>Stairs: a new keyframe at nearly every image.</strong> Too few corners survive. That is where features end and an IMU with velocity must carry.</li>
+<li>14 to 29 ms per frame in Python. Speed is not the problem.</li>
+</ul>
+<p><strong>A trap inside a library.</strong> The first clean version lost 16 % of the frames on the stairs, a rougher draft 4.5 %, with <em>the same</em> points. Frame by frame: <code>solvePnPRansac</code> (OpenCV 5.1) found 78 correct inliers of 81, and returned a position <span class="math">$10^9$</span> m away. Our check on the step threw the frame out and blamed the image.
+Now only its <em>inliers</em> are used, and our own refinement starts from the prediction. That uncovered the next one: poses chained from frame to frame, and rounding errors in <span class="math">$R$</span> grew until they exploded. Cure: make <span class="math">$R$</span> a rotation again after each update (chapter 5). <em>A solver's answer is a proposal: check it, and say which check refused it.</em></p>
+<p>Why write it, when better programs exist? In one evening it found the wrong calibration, the swapped cameras of step 4, and the scale of what is possible. A big system would only have said &quot;Fail to track local map!&quot;.</p>
+<h2 id="step-4-the-baseline-set-up-fairly">Step 4. The baseline, set up fairly</h2>
+<p>ORB-SLAM3 (chapter 18), in <a href="https://github.com/waxz/orbslam3-dev">orbslam3-dev</a>: headless, no ROS, its SLAM code unchanged, live in our web UI's Visual tab next to the program of step 3. Three hours, and each trap is worth knowing:</p>
+<div class="table"><table>
+<thead>
+<tr>
+<th>what we saw</th>
+<th>cause</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td>35 stereo points, track lost at once</td>
+<td><em>our</em> mistake: this rig's <code>cam0</code> is the <strong>right</strong> camera</td>
+</tr>
+<tr>
+<td>still 24 points</td>
+<td>its fisheye stereo mode drops points with less than 1.15° between the rays (<code>cosParallaxRays &gt; 0.9998</code>). With 11 cm that is everything beyond <strong>5.5 m</strong></td>
+</tr>
+<tr>
+<td>crash while printing the settings</td>
+<td>in rectified mode the second camera is never set, but is printed</td>
+</tr>
+<tr>
+<td>533 points, the whole path tracked</td>
+<td>rectified images</td>
+</tr>
+</tbody>
+</table></div>
+<p><span class="math">$$Z_{max}=\frac{b}{\alpha}=\frac{0.11}{0.02}=5.5\ \text{m}.$$</span></p>
+<p>A constant that is right for one rig (small, indoors) silently removes the world for another. Look for such numbers in every system, and in your own.</p>
+<p><strong>The result.</strong> Three runs each, played at real time; settings of its TUM-VI example, not tuned. ATE in metres, median (smallest to largest); path length as in step 3.</p>
+<div class="table"><table>
+<thead>
+<tr>
+<th></th>
+<th>stereo: final</th>
+<th>covers</th>
+<th>live</th>
+<th>stereo + IMU: final</th>
+<th>covers</th>
+<th>live</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td>quad-easy</td>
+<td>0.21 (0.20–0.23)</td>
+<td>100 %</td>
+<td>0.41</td>
+<td><strong>0.17</strong> (0.12–0.23)</td>
+<td>98 %</td>
+<td>1.34</td>
+</tr>
+<tr>
+<td>quad-medium</td>
+<td>0.86 (0.82–1.06)</td>
+<td>100 %</td>
+<td>1.41</td>
+<td><strong>0.32</strong> (0.25–0.38)</td>
+<td>99 %</td>
+<td>5.60</td>
+</tr>
+<tr>
+<td>quad-hard</td>
+<td><strong>0.29</strong> (0.22–0.31)</td>
+<td>100 %</td>
+<td>0.31</td>
+<td>0.47 (0.45–0.49)</td>
+<td>99 %</td>
+<td>1.09</td>
+</tr>
+<tr>
+<td>math-hard</td>
+<td><em>0.27</em></td>
+<td><strong>29 %</strong></td>
+<td>19.6</td>
+<td><strong>0.92</strong> (0.88–1.21)</td>
+<td>98 %</td>
+<td>1.40</td>
+</tr>
+<tr>
+<td>stairs</td>
+<td><em>0.06</em></td>
+<td><strong>27 %</strong></td>
+<td>4.7</td>
+<td>0.08, <strong>one run; two crashed</strong></td>
+<td>90 %</td>
+<td>1.40</td>
+</tr>
+</tbody>
+</table></div>
+<p>For comparison, lidar and gyro (<code>slam3d</code>): 0.07, 0.06, 0.05, 0.05, 0.07 m, all of the path.</p>
+<ul>
+<li>Outdoors the better of the two is two to six times less accurate than the lidar.</li>
+<li>The IMU helps where vision breaks, not everywhere: on quad-hard it is worse. Its noise settings are the example's, not this sensor's.</li>
+<li>Its large live errors come from the first 15 s, when the map is turned (chapter 19).</li>
+<li><em>These are the numbers to beat:</em> same images, same calibration, three runs, coverage above 95 %, no crash.</li>
+</ul>
+<p><strong>What &quot;final&quot; and &quot;live&quot; mean.</strong> A SLAM rewrites its past. The <em>final</em> file is the path after all corrections; <em>live</em> is what the robot was told at each moment. A planner drives on the second. Most papers print the first.</p>
+<p><strong>Coverage.</strong> When tracking breaks, ORB-SLAM3 starts a new map, and its trajectory file holds only the largest one. A small error over a quarter of the path is a failure, not a success (chapter 29).</p>
+<p><strong>Is our baseline fair?</strong> Check against somebody else's: VILENS-MC reports for ORB-SLAM3 on this rig 0.23 m over 10 m on the quad, lost tracking on the stairs, and failure at the maths institute. We see the same picture, with somewhat smaller errors on the quads: a slightly different measure,
+and a corrected calibration.</p>
+<h2 id="step-5-a-local-map-and-a-scale-that-crept">Step 5. A local map, and a scale that crept</h2>
+<p>The next version (C++, <code>vslam/cpp</code>) keeps points. Each carries a 10 × 10 <strong>patch</strong> of the keyframe that first saw it, and is a direction there with an inverse distance (chapter 16). Per image:</p>
+<ol>
+<li>predict the pose: gyro for the turn, constant velocity for the place;</li>
+<li>bend each patch to the predicted view and slide it until it fits (small images first), a hundred points, then up to 300; accept above a correlation of 0.8;</li>
+<li>solve the pose: Huber, outliers out, uncertain distances count less along the line on which they move the pixel;</li>
+<li>when points run low or the view has changed: a keyframe with new corners, stereo by a search along the epipolar line, and a bundle adjustment over the last 8 keyframes.</li>
+</ol>
+<p><strong>The first complete run</strong> was good on two quads (0.46 and 0.29 m) and bad on the easiest (1.05 m). Distances over the true ones, in quad-easy, every 32 s:</p>
+<div class="table"><table>
+<thead>
+<tr>
+<th>from second</th>
+<th>0</th>
+<th>32</th>
+<th>64</th>
+<th>96</th>
+<th>128</th>
+<th>160</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td>older keyframes fixed</td>
+<td>1.00</td>
+<td>1.00</td>
+<td>1.02</td>
+<td>1.04</td>
+<td>1.06</td>
+<td>1.07</td>
+</tr>
+<tr>
+<td>ORB-SLAM3 stereo</td>
+<td>0.98</td>
+<td>0.99</td>
+<td>0.99</td>
+<td>0.99</td>
+<td>1.00</td>
+<td>0.99</td>
+</tr>
+<tr>
+<td>step 3's program, stereo only</td>
+<td>0.99</td>
+<td>0.98</td>
+<td>1.00</td>
+<td>0.99</td>
+<td>0.98</td>
+<td>0.99</td>
+</tr>
+</tbody>
+</table></div>
+<p>A stereo pair measures scale in every image, and still the map grew. How it was found:</p>
+<div class="table"><table>
+<thead>
+<tr>
+<th>suspicion</th>
+<th>test</th>
+<th>result</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td>points of earlier rounds pull</td>
+<td>use none</td>
+<td>same drift: no</td>
+</tr>
+<tr>
+<td>stereo matches are thrown away once they disagree</td>
+<td>keep them</td>
+<td>same drift: no</td>
+</tr>
+<tr>
+<td>the cameras really move against each other</td>
+<td>two programs that share no code</td>
+<td>both flat: no</td>
+</tr>
+<tr>
+<td>the map overrules stereo</td>
+<td>compare each new stereo match with the map's distance</td>
+<td>near points disagree by up to <strong>0.3 px</strong>, more and more</td>
+</tr>
+<tr>
+<td>who holds the map?</td>
+<td>16 or 30 free keyframes instead of 8</td>
+<td>6.8 % and 5.3 % at the worst instead of 7.8 %: less, not cured</td>
+</tr>
+</tbody>
+</table></div>
+<p><strong>Cause: the fixed keyframes</strong> of PTAM's recipe (chapter 16). Fixed means &quot;known exactly&quot;. If the last keyframes are 5 % too far apart, the new ones must fit them, to the pixel, and a few tenths of a pixel of stereo cannot win. Each window hands its error to the next.</p>
+<p><strong>Remedy: hold them softly.</strong> The older keyframes that share points (up to 20) may move too, tied to their place with 5 cm and 0.005 rad. In a made-up world, 5 % too large, after <em>one</em> adjustment (<code>tests/test_odometry.cc</code>): held firmly 3.9 % are left, softly 0.2 %. On quad-easy the creep is about halved, not gone: the distances still range from 0.98 to 1.02 over the run (before: 0.99 to 1.08). ORB-SLAM3 stays flat because it goes on using the map of its first round, and closes loops.</p>
+<p>ATE in metres of the live path, median (smallest to largest) of three runs that differ a little in the number of points; <code>L</code>: images without a pose:</p>
+<div class="table"><table>
+<thead>
+<tr>
+<th></th>
+<th>step 3, with gyro</th>
+<th>fixed</th>
+<th>soft</th>
+<th>soft, and the search along the epipolar line (now)</th>
+<th>ORB-SLAM3 stereo, live</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td>quad-easy</td>
+<td>2.3</td>
+<td>1.08 (1.05–1.11)</td>
+<td>0.71 (0.60–0.75)</td>
+<td><strong>0.61</strong> (0.55–0.71)</td>
+<td>0.41</td>
+</tr>
+<tr>
+<td>quad-medium</td>
+<td>2.5</td>
+<td>0.49 (0.46–0.50)</td>
+<td>0.39 (0.34–0.69)</td>
+<td><strong>0.48</strong> (0.32–0.68)</td>
+<td>1.41</td>
+</tr>
+<tr>
+<td>quad-hard</td>
+<td>1.0</td>
+<td>0.29 (0.25–0.40)</td>
+<td>0.27 (0.17–0.32)</td>
+<td><strong>0.46</strong> (0.31–0.50)</td>
+<td>0.31</td>
+</tr>
+<tr>
+<td>math-hard</td>
+<td>8.0</td>
+<td>1.36 (1.35–1.38), L 13</td>
+<td>1.05 (1.01–1.13), L 13</td>
+<td><strong>1.02</strong> (1.01–1.11), L 14</td>
+<td>19.6</td>
+</tr>
+<tr>
+<td>stairs</td>
+<td>0.9</td>
+<td>0.54 (0.50–0.56), L 32</td>
+<td>0.43 (0.42–0.54), L 34</td>
+<td><strong>0.94</strong> (0.47–0.95), L 25</td>
+<td>4.7</td>
+</tr>
+</tbody>
+</table></div>
+<p>Time: 6 ms per image on average, 95 % within about 20 ms, at most 37 (the keyframes).</p>
+<ul>
+<li>The gain of the soft hold is certain on quad-easy and math-hard (the ranges do not touch), not on the others: there the runs of one setting differ as much as the settings do.</li>
+<li>The search was made for math-hard and did not help there. It stays because it is cheaper.</li>
+<li><strong>Stairs is not better than step 3.</strong> Two different reasons to get lost, seen by <em>looking at the images</em>: on the stairs, bare walls without a corner; in math-hard, a wall so near that the two cameras see different pieces of it (a search over the full width finds nothing above a correlation of 0.5). Neither is
+a matter of matching better. Something else must carry the pose: the IMU.</li>
+<li>Tried and not better: refusing patches seen much larger or smaller than in their keyframe (more images lost), a stricter correlation (0.9: worse on all five).</li>
+<li>Also explained: step 3's distances on quad-medium looked 5 % short, whatever the calibration. In pieces of 16 s it is <strong>one</strong> failure (0.71 from second 64 to 80), and 0.97 to 1.01 elsewhere. A mean over a run invents a bias out of an accident. Look at pieces first.</li>
+</ul>
+<h2 id="step-6-the-imu-carries-the-pose">Step 6. The IMU carries the pose</h2>
+<p>Step 5 lost the pose where there is nothing to match. Now each image <em>corrects an inertial state</em> (place, turn, velocity, two biases; <code>vslam/cpp/include/vs/imu.hpp</code>) instead of solving a pose from nothing:</p>
+<ul>
+<li>between images the IMU moves the state, and its covariance grows;</li>
+<li>the matched points are measurements on it: five points cannot give a pose, but they still correct one;</li>
+<li>without points it goes on, and says how uncertain its place is. Over 0.3 m it reports the image as lost;</li>
+<li>the bundle adjustment gets the IMU's turn, velocity and way between keyframes, the biases, and the direction of gravity as one more unknown of the map.</li>
+</ul>
+<p><strong>Starting is easy with stereo.</strong> Scale is known, so one second of vision is enough: a parabola through the places gives the acceleration; what the accelerometer shows beyond it is gravity. The map is not turned afterwards: no jump as in chapter 19.</p>
+<p><strong>Tested alone first.</strong> Derivatives against finite differences; 300 simulated seconds blind: error over predicted error (NEES) 0.99, honest is 1. In a made-up room, 1.3 s of darkness: 66 mm off at most, gravity within 0.3°. On the real sensor it finds an accelerometer bias of 0.2 m/s² upwards, which the raw data show too (9.6 at rest).</p>
+<p>ATE of the live path in metres, median (smallest to largest) of three runs:</p>
+<div class="table"><table>
+<thead>
+<tr>
+<th></th>
+<th>step 5</th>
+<th>with the IMU</th>
+<th>now</th>
+<th>ORB-SLAM3 stereo + IMU: live</th>
+<th>final</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td>quad-easy</td>
+<td>0.61</td>
+<td>0.57</td>
+<td><strong>0.42</strong> (0.39–0.43)</td>
+<td>1.34</td>
+<td>0.17</td>
+</tr>
+<tr>
+<td>quad-medium</td>
+<td>0.48</td>
+<td>0.36</td>
+<td><strong>0.46</strong> (0.26–0.68)</td>
+<td>5.60</td>
+<td>0.32</td>
+</tr>
+<tr>
+<td>quad-hard</td>
+<td>0.46</td>
+<td>0.39</td>
+<td><strong>0.38</strong> (0.31–0.45)</td>
+<td>1.09</td>
+<td>0.47</td>
+</tr>
+<tr>
+<td>math-hard</td>
+<td>1.02, 14 lost</td>
+<td>0.67</td>
+<td><strong>0.66</strong> (0.49–0.87)</td>
+<td>1.40</td>
+<td>0.92</td>
+</tr>
+<tr>
+<td>stairs</td>
+<td>0.94, 25 lost</td>
+<td>0.12</td>
+<td><strong>0.09</strong> (0.08–0.09)</td>
+<td>1.40</td>
+<td>0.08, two of three crashed</td>
+</tr>
+</tbody>
+</table></div>
+<p>No image without a pose in any run; 17 and 49 were bridged by the IMU alone. 6 ms per image, keyframes up to 52.</p>
+<p>&quot;Now&quot; adds three things. What each did:</p>
+<p><strong>1. More of the old map: the one that counts.</strong> Points of 0, 10, 30 earlier keyframes near the camera: quad-easy 0.66, 0.57, 0.40 m; the other two follow the same order. Every point seen again is a small loop closure. The creep of step 5 is gone with it: on quad-easy distances stay between 0.98 and 1.01 of the truth for the
+whole run, around the level that stereo alone gives. ORB-SLAM3 was flat for the same reason.</p>
+<p><strong>2. Patches that lie on their surface.</strong> A patch was bent as if its surface <em>faced</em> the camera that first saw it. In the made-up room, where the right pixel is known, points were off by 0.07 px after one keyframe and <strong>0.47 px</strong> after eight: not noise, the images there have none, but geometry. On a plane
+<span class="math">$n\cdot x=1$</span> the inverse distance along a ray <span class="math">$r$</span> is <span class="math">$n\cdot r$</span>, linear: the neighbours in the image give <span class="math">$n$</span> by least squares; where they disagree, the patch stays as it was. The error fell to 0.25 px. On the recordings no gain can be told from chance (quad-easy 0.40 → 0.36, quad-medium 0.34 → 0.47,
+quad-hard 0.33 → 0.29, math-hard 0.84 → 1.05). Kept because it is right where the truth is known, not because of these numbers.</p>
+<p><strong>3. The gyro's noise as measured</strong> (3·10⁻⁴ instead of a cautious 10⁻³): helps math-hard perhaps, the others not.</p>
+<ul>
+<li><em>The soft hold is still needed.</em> With all of this, but the older keyframes held firmly again, quad-easy is back at 0.99 m, distances 3.5 % too long.</li>
+<li><em>A wrong story, almost printed:</em> the first run with slanted patches showed the creep gone, and a cause was at hand. But the same run also reused more old keyframes. The control, flat patches <em>with</em> that reuse, had no creep either. Change one thing at a time, or run the control before explaining.</li>
+<li><em>Tried, no difference beyond chance:</em> trusting the accelerometer more, a longer window, a firmer hold, twice the weight for the right image.</li>
+<li><strong>What is left on the quads</strong> is heading, about 1° now and then, and it is mostly chance: quad-medium gives 0.26 to 0.68 m with 280, 300 and 320 points. The worst stretch (64 to 75 s) is the one where step 3 failed: the camera looks across a lawn, every good corner is 40 m away, and only grass is near.
+A better front end does not cure that. Recognising the place on the next round does: loops.</li>
+</ul>
+<h2 id="step-7-loops-and-the-whole-map-at-once">Step 7. Loops, and the whole map at once</h2>
+<p><strong>Finding an old place</strong> (<code>vslam/cpp/include/vs/place.hpp</code>). Each keyframe gets 800 ORB descriptors. They are turned to <em>gravity</em> instead of to the corner's own brightness: a tilted head does not matter, and lying and standing structures stay different. Six 16-bit pieces of each descriptor are keys of hash tables; whoever shares a piece and differs in at most 45 of 256 bits gives a vote. No vocabulary to train or to ship.</p>
+<p><strong>Three tests before the map is touched</strong> (chapter 14: a false loop is worse than none):</p>
+<ol>
+<li>corners alike in both images, with depth from the pair, give one pose (P3P, RANSAC, at least 10 and 30 %);</li>
+<li>the <em>old map's patches</em> are aligned in the <em>new image</em> from that pose, as in tracking: at least 40 must fit, and half of those found;</li>
+<li>the camera would have to stand upright as the accelerometer says, within 2°.</li>
+</ol>
+<p>On four recordings, three runs each: 630 loops accepted, compared with the ground truth afterwards: <strong>none false</strong> (relative place off by 0.1 m typically, 0.5 m at most).</p>
+<p><strong>Correcting.</strong> A pose graph in place and heading only; roll and pitch are measured (<code>graph.hpp</code>, chapter 9). Points hang on their keyframes as direction and distance, so they come along by themselves. Then the old points seen now are entered as observations of the new keyframe: from here on bundle adjustment holds the two visits together.</p>
+<p><strong>Is a global bundle adjustment worth it?</strong> Asked cheaply first: by brute force, once, after the last image.</p>
+<div class="table"><table>
+<thead>
+<tr>
+<th>final path, m (within 10 m, cm)</th>
+<th>pose graph only</th>
+<th>+ whole map adjusted</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td>quad-easy</td>
+<td>0.24 (5.1)</td>
+<td><strong>0.08</strong> (1.4)</td>
+</tr>
+<tr>
+<td>quad-hard</td>
+<td>0.20 (7.3)</td>
+<td><strong>0.12</strong> (2.6)</td>
+</tr>
+</tbody>
+</table></div>
+<p>The pose graph spreads an error over the path; the pixels say where it belongs. So it was built properly: on a copy of the map, in the background, 1.7 s for 400 keyframes, 7 s for 640 while the tracking runs. The result is merged at a moment of the <em>recording</em> that is fixed when it starts, and waited for if need be. So the same recording gives the same path, bit for bit, on a slow or a fast computer. (ORB-SLAM3 merges when it happens to be ready: no two of our runs of it were alike.)</p>
+<p><strong>Result.</strong> ATE in metres, median (smallest to largest) of three runs, all of the path covered:</p>
+<div class="table"><table>
+<thead>
+<tr>
+<th></th>
+<th>step 6, live</th>
+<th>now, live</th>
+<th>now, <strong>final</strong></th>
+<th>ORB-SLAM3, final, better variant</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td>quad-easy</td>
+<td>0.42</td>
+<td>0.32 (0.26–0.36)</td>
+<td><strong>0.09</strong> (0.08–0.09)</td>
+<td>0.17</td>
+</tr>
+<tr>
+<td>quad-medium</td>
+<td>0.46</td>
+<td>0.17 (0.17–0.20)</td>
+<td><strong>0.11</strong> (0.10–0.11)</td>
+<td>0.32</td>
+</tr>
+<tr>
+<td>quad-hard</td>
+<td>0.38</td>
+<td>0.16 (0.15–0.21)</td>
+<td><strong>0.12</strong> (0.10–0.12)</td>
+<td>0.29</td>
+</tr>
+<tr>
+<td>math-hard</td>
+<td>0.66</td>
+<td>0.58 (0.57–0.68)</td>
+<td><strong>0.48</strong> (0.47–0.53)</td>
+<td>0.92</td>
+</tr>
+<tr>
+<td>stairs</td>
+<td>0.09</td>
+<td>0.07 (0.07–0.10)</td>
+<td>0.08 (0.07–0.10)</td>
+<td>0.08 (two of three crashed)</td>
+</tr>
+</tbody>
+</table></div>
+<p>The lidar (<code>slam3d</code>) has 0.05 to 0.07. About 9 ms per image, 95 % within about 40 ms, single images up to 90; once, at the start, 0.2 s. Played faster than real time, it may also wait for the background.</p>
+<ul>
+<li><strong>These settings were chosen on these five recordings.</strong> What they are worth elsewhere, a recording never used must show.</li>
+<li><em>Live and final are different promises.</em> On quad-easy the live path is up to 1.7 m from the final one before second 100. That is the first time the camera comes back to an old view, and the loop is found then. No program can close a loop before there is one.</li>
+<li><em>Tried and dropped:</em> the <em>oldest</em> place that looks right instead of the best looking (less drift in it, one would think): quads the same, math-hard live 1.10 instead of 0.58 m.</li>
+<li><em>Keep the old map's shape.</em> Until here each older keyframe could move by itself in the local bundle adjustment, and corrected paths were rougher than live ones (7 to 10 cm within 10 m against 4 to 6). Neighbours are now tied to each other (3 mm + 1 % of the way, 1 mrad).</li>
+<li><strong>Lost and found:</strong> in the made-up room the camera is carried on in the dark, no accelerometer: 2.60 m off without loops, 0.01 m with one (<code>tests/test_loop.cc</code>). There is no separate relocalisation: the odometry goes on, and the first place it knows pulls it back.</li>
+<li>Math-hard's distances stay 2 % too long. Every version shows it, there and only there: a hint at that day's calibration, not yet followed.</li>
+</ul>
+<h2 id="step-8-what-this-says-about-a-design">Step 8. What this says about a design</h2>
+<ul>
+<li><strong>Outdoors, stereo with 11 cm is a compass with a poor range finder:</strong> <span class="math">$\sigma_Z=Z^2\sigma_d/(fb)$</span> is 0.5 m at 10 m for 0.2 px. Far points give rotation, near points translation. Keep both, weigh them by their uncertainty, throw none away by a fixed angle.</li>
+<li><strong>Failure is the main opponent, not precision:</strong> stairs and shaking. An IMU state with velocity bridges seconds, and must be honest about it.</li>
+<li><strong>The map matters more than the front end.</strong> Our 170 lines drift by 2.4 m where ORB-SLAM3 with its map, bundle adjustment and one loop has 0.2.</li>
+<li><strong>With a lidar in the rig, depth is free:</strong> no triangulation, no scale, no squint. That is FAST-LIVO2's idea: lidar points carry image patches, and the image corrects the pose by brightness (chapter 17). It needs exactly what steps 1 and 2 checked: common triggering, and lidar and camera
+aligned to a fraction of a pixel.</li>
+</ul>
+<h2 id="a-checklist">A checklist</h2>
+<ul>
+<li>[ ] Which camera is left? Sign of the baseline in the calibration.</li>
+<li>[ ] Epipolar error of real matches, per recording, below 0.3 px.</li>
+<li>[ ] Depth against an independent measure, near and far.</li>
+<li>[ ] Images: gaps, common trigger, exposure, corners per cell; look.</li>
+<li>[ ] A small odometry of your own runs on all recordings.</li>
+<li>[ ] The baseline: its example first, then your data; count the stereo points of the first image.</li>
+<li>[ ] Final <em>and</em> live, with coverage, three runs.</li>
+<li>[ ] Distances against the truth <em>in pieces of the run</em>: flat, creeping, or one accident?</li>
+<li>[ ] Follow points in a made-up scene without noise and compare with the <em>known</em> pixel, by age. What is left is a bug or a wrong assumption.</li>
+<li>[ ] Every accepted loop against the truth: count the false ones.</li>
+<li>[ ] A published number for the same sensor to compare the baseline with.</li>
+</ul>
+<h2 id="exercises">Exercises</h2>
+<ol>
+<li>In <code>ch31_stereo_calib.py</code>, give the pair a baseline of 50 cm. How much depth error does 0.06° of squint now cost at 10 m?</li>
+<li>Add a motion-only step to <code>ch31_stereo_vo.py</code>: match against the points of the <em>last three</em> keyframes. How much of the drift goes?</li>
+<li>Derive <span class="math">$\Delta u,\Delta v$</span> above from <span class="math">$\dot X=-\omega\times X$</span>. What do the same formulas say about a camera that rotates only?</li>
+<li>Weigh the points in <code>refine</code> by <span class="math">$\sigma_Z$</span>. Does it help more outdoors or on the stairs?</li>
+<li>In <code>vslam/cpp/tests/test_odometry.cc</code>, vary the softness (<code>soft_p</code>) from 1 mm to 1 m. What goes wrong at the loose end when stereo points are few?</li>
+</ol>
+<h2 id="mirror">Mirror</h2>
+<div class="table"><table>
+
+<tbody>
+<tr>
+<td>project code</td>
+<td><code>vslam/</code>: recordings, the live stream to the web UI, stereo-inertial SLAM (<code>cpp/</code>). The baseline is in <code>orbslam3-dev</code> (GPL-3, separate)</td>
+</tr>
+<tr>
+<td>experiments</td>
+<td>the tables above; stereo pair, lidar and ground truth of five recordings</td>
+</tr>
+<tr>
+<td>what it changed</td>
+<td>chapter 15: which calibration errors can be seen; chapter 18: the hidden 5.5 m limit; chapter 25, case 14</td>
+</tr>
+<tr>
+<td>next</td>
+<td>faults (dropped, dark, blurred images, one camera dead); a recording never used</td>
+</tr>
+</tbody>
+</table></div>
+<nav class="turn" aria-label="Previous and next"><a class="prev" href="30-troubleshooting.html"><small>Previous</small>30. Troubleshooting: the complete guide</a><a class="next" href="32-camera-calibration.html"><small>Next</small>32. Camera calibration: make it, check it, repair it</a></nav>
+<footer><a href="https://github.com/waxz/slam-dev/blob/main/docs/cookbook/31-visual-slam-in-practice.md">This page on GitHub</a> · text and code: MIT</footer>
+</main></body></html>

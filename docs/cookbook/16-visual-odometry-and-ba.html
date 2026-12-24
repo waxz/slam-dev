@@ -1,0 +1,150 @@
+<!doctype html>
+<html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+<title>16. Visual odometry and bundle adjustment · The SLAM cookbook</title>
+<!-- made by code/build_html.py from 16-visual-odometry-and-ba.md: edit that -->
+<link rel="stylesheet" href="book.css">
+<link rel="stylesheet" href="https://cdn.jsdelivr.net/npm/katex@0.16.11/dist/katex.min.css">
+<script defer src="https://cdn.jsdelivr.net/npm/katex@0.16.11/dist/katex.min.js"></script>
+<script defer src="book.js"></script>
+</head><body>
+<details class="menu"><summary>The SLAM cookbook</summary></details>
+<nav class="book" aria-label="Chapters"><p><a href="../index.html">slam-dev</a></p>
+<a href="index.html">Contents</a>
+<b>I · Foundations</b>
+<a href="01-what-is-slam.html"><i>1</i>What SLAM is</a>
+<a href="02-frames-and-poses.html"><i>2</i>Frames and poses</a>
+<a href="03-probability-and-filters.html"><i>3</i>Uncertainty and filters</a>
+<a href="04-least-squares.html"><i>4</i>Least squares</a>
+<a href="05-lie-groups.html"><i>5</i>SO(3) and SE(3)</a>
+<a href="06-ekf-slam.html"><i>6</i>EKF-SLAM and consistency</a>
+<b>II · A working system</b>
+<a href="07-scan-matching.html"><i>7</i>Scan matching</a>
+<a href="08-sensors.html"><i>8</i>Sensors and clocks</a>
+<a href="09-pose-graphs.html"><i>9</i>Pose graphs and factor graphs</a>
+<a href="10-2d-slam.html"><i>10</i>A complete 2-D SLAM</a>
+<b>III · Lidar in 3-D</b>
+<a href="11-lidar-odometry.html"><i>11</i>Lidar odometry</a>
+<a href="12-imu.html"><i>12</i>IMU: error states, preintegration</a>
+<a href="13-lidar-inertial.html"><i>13</i>Lidar-inertial odometry</a>
+<a href="14-loops-and-global-maps.html"><i>14</i>Loop closure, global mapping</a>
+<b>IV · Cameras</b>
+<a href="15-camera-geometry.html"><i>15</i>Camera geometry</a>
+<a href="16-visual-odometry-and-ba.html" class=here><i>16</i>Visual odometry, bundle adjustment</a>
+<a href="17-direct-methods.html"><i>17</i>Direct methods</a>
+<a href="18-feature-slam.html"><i>18</i>Feature-based SLAM</a>
+<a href="19-visual-inertial.html"><i>19</i>Visual-inertial odometry</a>
+<a href="20-learned-slam.html"><i>20</i>Learned SLAM</a>
+<a href="21-neural-and-gaussian-maps.html"><i>21</i>Neural and Gaussian maps</a>
+<b>V · Research</b>
+<a href="22-robust-and-certifiable.html"><i>22</i>Robust and certifiable estimation</a>
+<a href="23-observability-and-degeneracy.html"><i>23</i>Observability and degeneracy</a>
+<a href="24-evaluation.html"><i>24</i>Evaluation</a>
+<a href="25-case-studies.html"><i>25</i>Case studies</a>
+<a href="26-research.html"><i>26</i>Doing research</a>
+<a href="27-diagnosing-a-gap.html"><i>27</i>Diagnosing a gap to the baseline</a>
+<a href="28-anatomy-of-the-frameworks.html"><i>28</i>Anatomy of the frameworks</a>
+<a href="29-benchmarks-and-datasets.html"><i>29</i>Benchmarks, datasets, challenges</a>
+<a href="30-troubleshooting.html"><i>30</i>Troubleshooting: the complete guide</a>
+<a href="31-visual-slam-in-practice.html"><i>31</i>Visual SLAM in practice</a>
+<a href="32-camera-calibration.html"><i>32</i>Camera calibration</a>
+<b>More</b>
+<a href="MIRROR.html">Keeping book and project in step</a>
+<a href="READING.html">Reading list, and how it was read</a>
+</nav>
+<main>
+<h1 id="16-visual-odometry-and-bundle-adjustment">16. Visual odometry and bundle adjustment</h1>
+<details class="toc"><summary>On this page</summary><ul><li><a href="#the-classic-pipeline">The classic pipeline</a></li><li><a href="#bundle-adjustment">Bundle adjustment</a></li><li><a href="#local-bundle-adjustment">Local bundle adjustment</a></li><li><a href="#scale-drift">Scale drift</a></li><li><a href="#numbers-for-loop-strategies">Numbers for loop strategies</a></li><li><a href="#filter-or-keyframes">Filter or keyframes?</a></li><li><a href="#exercises">Exercises</a></li><li><a href="#mirror">Mirror</a></li></ul></details>
+<p><em>Level: advanced. Needs: chapters 4, 5, 15. Code: <code>bundle</code> and <code>pnp</code> in <a href="https://github.com/waxz/slam-dev/blob/main/docs/cookbook/code/ch15_camera.py"><code>code/ch15_camera.py</code></a>.</em></p>
+<h2 id="the-classic-pipeline">The classic pipeline</h2>
+<ol>
+<li>Detect corners, spread over the image (a grid; more where there are few).</li>
+<li>Track them (Lucas–Kanade) or describe and match them (ORB, SuperPoint).</li>
+<li><strong>Start:</strong> two views with enough parallax → <span class="math">$E$</span> → triangulate.</li>
+<li><strong>Track:</strong> predict, project the map's points, match nearby, PnP.</li>
+<li><strong>Keyframe?</strong> if the view changed enough. Triangulate new points.</li>
+<li>Refine recent keyframes and points together: <strong>local bundle adjustment</strong>.</li>
+</ol>
+<h2 id="bundle-adjustment">Bundle adjustment</h2>
+<p>Find the cameras and points that explain all pixels:</p>
+<p><span class="math">$$\min_{\{T_i\},\{X_j\}}\sum_{i,j}\rho\Big(\big\|\pi(T_iX_j)-u_{ij}\big\|^2_{\Sigma_{ij}}\Big).$$</span></p>
+<p><span class="math">$n$</span> cameras, <span class="math">$m$</span> points, <span class="math">$m\gg n$</span>. Order the unknowns cameras first:</p>
+<p><span class="math">$$H=\begin{bmatrix}B&amp;E\\E^\top&amp;C\end{bmatrix},\qquad C=\mathrm{diag}(C_1,\dots,C_m),\ C_j\in\mathbb R^{3\times3}.$$</span></p>
+<p>A measurement links one camera and one point, never two points: so <span class="math">$C$</span> is block diagonal and trivially inverted. Eliminate the points (chapter 4):</p>
+<p><span class="math">$$(B-EC^{-1}E^\top)\,\delta_c=-(g_c-EC^{-1}g_p),\qquad \delta_{p}=-C^{-1}(g_p+E^\top\delta_c).$$</span></p>
+<p>A system of <span class="math">$6n$</span> unknowns instead of <span class="math">$6n+3m$</span>. In the demo: 16 cameras and 367 points, a 96×96 system instead of 1197×1197. Residual 5.9 → 0.64 px, camera error 13.9 → <strong>1.4 cm</strong>. The code is 35 lines; compare each with the formulas.</p>
+<p><strong>What the final residual tells.</strong> Noise of 0.5 px in <span class="math">$u$</span> and in <span class="math">$v$</span> gives <span class="math">$0.5\sqrt2=0.71$</span> px in length. We got 0.64: a little less, because the parameters absorb some noise. Much more would mean outliers or a wrong model.</p>
+<p><strong>Gauge:</strong> 7 free directions with one camera (6 for the world's pose, 1 for scale). The demo fixes two cameras. Without that, <span class="math">$H$</span> is singular; Levenberg's damping hides it.</p>
+<p><strong>Robustness:</strong> Huber at 2 px, then remove points above <span class="math">$\chi^2_{2,95\%}=5.99$</span> and solve again.</p>
+<h2 id="local-bundle-adjustment">Local bundle adjustment</h2>
+<p>PTAM's recipe, still in use: optimise the newest keyframes and the points they see; <em>other keyframes that see those points take part but stay fixed</em>. The fixed ones hold the window in the world, with no marginalisation prior and none of its consistency trouble.</p>
+<p><strong>The price:</strong> fixed means <em>known exactly</em>. An error of the old keyframes, their scale above all, is handed to every new one, against the stereo pair's evidence. Our map grew by 7 % in 160 s that way. Holding the old keyframes with a soft prior (5 cm, 0.005 rad) instead halved it: chapter 31, step 5.</p>
+<h2 id="scale-drift">Scale drift</h2>
+<p>A monocular system measures each new piece relative to the last. Scale performs a random walk: ORB-SLAM on KITTI 08, a street without loops, is 46.6 m off; with stereo 3.6 m. At a loop, scale must be corrected too: the pose graph works on similarities, Sim(3) (7 numbers per node).</p>
+<h2 id="numbers-for-loop-strategies">Numbers for loop strategies</h2>
+<p>KITTI 09, ORB-SLAM paper, Table VI:</p>
+<div class="table"><table>
+<thead>
+<tr>
+<th></th>
+<th>error</th>
+<th>time</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td>no loop</td>
+<td>48.8 m</td>
+<td></td>
+</tr>
+<tr>
+<td>full BA, 20 iterations</td>
+<td>49.9 m</td>
+<td>14.6 s</td>
+</tr>
+<tr>
+<td>full BA, 100 iterations</td>
+<td>18.8 m</td>
+<td>72 s</td>
+</tr>
+<tr>
+<td>pose graph on the &quot;essential graph&quot;</td>
+<td>8.4–8.8 m</td>
+<td><strong>0.4 s</strong></td>
+</tr>
+<tr>
+<td>pose graph, then BA</td>
+<td>7.2 m</td>
+<td>13.4 s</td>
+</tr>
+</tbody>
+</table></div>
+<p>BA alone converges badly from a bent start: it moves things a little at a time. The pose graph moves everything at once. First the graph, then BA.</p>
+<h2 id="filter-or-keyframes">Filter or keyframes?</h2>
+<p>For the same computing time, more <em>points</em> help more than more <em>frames</em>. Skipping frames and optimising the kept ones wins. That is why visual SLAM left the EKF, except where an IMU arrives and computers are small (chapter 19).</p>
+<h2 id="exercises">Exercises</h2>
+<ol>
+<li>Count: how many non-zero <span class="math">$6\times3$</span> blocks has <span class="math">$E$</span> in the demo? (One per observation: 3 132.)</li>
+<li>Free camera 1 as well, then look at the smallest eigenvalues of <span class="math">$S$</span>.</li>
+<li>Replace <code>Hpi</code> by the inverse without damping. When does it fail? (A point seen once.)</li>
+</ol>
+<h2 id="mirror">Mirror</h2>
+<div class="table"><table>
+
+<tbody>
+<tr>
+<td>project code</td>
+<td><code>vslam/cpp/include/vs/map.hpp</code> (points by inverse distance, both cameras, softly held older keyframes); the first half of the pipeline in Python: <code>code/ch31_stereo_vo.py</code> (chapter 31)</td>
+</tr>
+<tr>
+<td>what the experiment showed</td>
+<td>without steps 5 and 6 done well: 5 cm error within 10 m, but metres after 250 m</td>
+</tr>
+<tr>
+<td>link to lidar</td>
+<td>GLIM's global mapping and BALM are bundle adjustment for lidar (chapter 14): poses against raw geometry instead of against frozen relative poses</td>
+</tr>
+</tbody>
+</table></div>
+<nav class="turn" aria-label="Previous and next"><a class="prev" href="15-camera-geometry.html"><small>Previous</small>15. Camera geometry</a><a class="next" href="17-direct-methods.html"><small>Next</small>17. Direct methods: use the pixels themselves</a></nav>
+<footer><a href="https://github.com/waxz/slam-dev/blob/main/docs/cookbook/16-visual-odometry-and-ba.md">This page on GitHub</a> · text and code: MIT</footer>
+</main></body></html>

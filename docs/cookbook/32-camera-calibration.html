@@ -1,0 +1,284 @@
+<!doctype html>
+<html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+<title>32. Camera calibration: make it, check it, repair it · The SLAM cookbook</title>
+<!-- made by code/build_html.py from 32-camera-calibration.md: edit that -->
+<link rel="stylesheet" href="book.css">
+<link rel="stylesheet" href="https://cdn.jsdelivr.net/npm/katex@0.16.11/dist/katex.min.css">
+<script defer src="https://cdn.jsdelivr.net/npm/katex@0.16.11/dist/katex.min.js"></script>
+<script defer src="book.js"></script>
+</head><body>
+<details class="menu"><summary>The SLAM cookbook</summary></details>
+<nav class="book" aria-label="Chapters"><p><a href="../index.html">slam-dev</a></p>
+<a href="index.html">Contents</a>
+<b>I · Foundations</b>
+<a href="01-what-is-slam.html"><i>1</i>What SLAM is</a>
+<a href="02-frames-and-poses.html"><i>2</i>Frames and poses</a>
+<a href="03-probability-and-filters.html"><i>3</i>Uncertainty and filters</a>
+<a href="04-least-squares.html"><i>4</i>Least squares</a>
+<a href="05-lie-groups.html"><i>5</i>SO(3) and SE(3)</a>
+<a href="06-ekf-slam.html"><i>6</i>EKF-SLAM and consistency</a>
+<b>II · A working system</b>
+<a href="07-scan-matching.html"><i>7</i>Scan matching</a>
+<a href="08-sensors.html"><i>8</i>Sensors and clocks</a>
+<a href="09-pose-graphs.html"><i>9</i>Pose graphs and factor graphs</a>
+<a href="10-2d-slam.html"><i>10</i>A complete 2-D SLAM</a>
+<b>III · Lidar in 3-D</b>
+<a href="11-lidar-odometry.html"><i>11</i>Lidar odometry</a>
+<a href="12-imu.html"><i>12</i>IMU: error states, preintegration</a>
+<a href="13-lidar-inertial.html"><i>13</i>Lidar-inertial odometry</a>
+<a href="14-loops-and-global-maps.html"><i>14</i>Loop closure, global mapping</a>
+<b>IV · Cameras</b>
+<a href="15-camera-geometry.html"><i>15</i>Camera geometry</a>
+<a href="16-visual-odometry-and-ba.html"><i>16</i>Visual odometry, bundle adjustment</a>
+<a href="17-direct-methods.html"><i>17</i>Direct methods</a>
+<a href="18-feature-slam.html"><i>18</i>Feature-based SLAM</a>
+<a href="19-visual-inertial.html"><i>19</i>Visual-inertial odometry</a>
+<a href="20-learned-slam.html"><i>20</i>Learned SLAM</a>
+<a href="21-neural-and-gaussian-maps.html"><i>21</i>Neural and Gaussian maps</a>
+<b>V · Research</b>
+<a href="22-robust-and-certifiable.html"><i>22</i>Robust and certifiable estimation</a>
+<a href="23-observability-and-degeneracy.html"><i>23</i>Observability and degeneracy</a>
+<a href="24-evaluation.html"><i>24</i>Evaluation</a>
+<a href="25-case-studies.html"><i>25</i>Case studies</a>
+<a href="26-research.html"><i>26</i>Doing research</a>
+<a href="27-diagnosing-a-gap.html"><i>27</i>Diagnosing a gap to the baseline</a>
+<a href="28-anatomy-of-the-frameworks.html"><i>28</i>Anatomy of the frameworks</a>
+<a href="29-benchmarks-and-datasets.html"><i>29</i>Benchmarks, datasets, challenges</a>
+<a href="30-troubleshooting.html"><i>30</i>Troubleshooting: the complete guide</a>
+<a href="31-visual-slam-in-practice.html"><i>31</i>Visual SLAM in practice</a>
+<a href="32-camera-calibration.html" class=here><i>32</i>Camera calibration</a>
+<b>More</b>
+<a href="MIRROR.html">Keeping book and project in step</a>
+<a href="READING.html">Reading list, and how it was read</a>
+</nav>
+<main>
+<h1 id="32-camera-calibration-make-it-check-it-repair-it">32. Camera calibration: make it, check it, repair it</h1>
+<details class="toc"><summary>On this page</summary><ul><li><a href="#1-what-there-is-to-know">1. What there is to know</a></li><li><a href="#2-one-solver">2. One solver</a></li><li><a href="#3-board-from-nothing">3. Board: from nothing</a></li><li><a href="#4-check-no-target">4. Check: no target</a></li><li><a href="#5-refine-what-it-can-and-cannot-do">5. Refine: what it can and cannot do</a></li><li><a href="#6-for-your-own-rig">6. For your own rig</a></li><li><a href="#traps-we-met">Traps we met</a></li><li><a href="#exercises">Exercises</a></li><li><a href="#mirror">Mirror</a></li></ul></details>
+<p><em>Level: advanced. Needs: chapters 4, 5, 15. Tool: <code>vslam/tools/calib.py</code>. Simulation: <code>code/ch31_stereo_calib.py</code>.</em></p>
+<p>Chapter 31 lost a day to a calibration file that promised 0.13 px and was 0.30° off. This chapter is what we built so that it does not happen again: one solver, three uses.</p>
+<div class="table"><table>
+<thead>
+<tr>
+<th></th>
+<th>needs</th>
+<th>gives</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td><strong>board</strong></td>
+<td>an AprilGrid, 60 s</td>
+<td>everything from nothing, but for <em>that day</em></td>
+</tr>
+<tr>
+<td><strong>check</strong></td>
+<td>any recording with some turns</td>
+<td>ok / warn / FAIL, or &quot;cannot tell&quot;, in a minute</td>
+</tr>
+<tr>
+<td><strong>refine</strong></td>
+<td>an ordinary recording; better with a lidar</td>
+<td>small repairs, without a target</td>
+</tr>
+</tbody>
+</table></div>
+<h2 id="1-what-there-is-to-know">1. What there is to know</h2>
+<p>Per camera 8 numbers (Kannala–Brandt: <span class="math">$f_x,f_y,c_x,c_y,k_1\dots k_4$</span>; chapter 15). Between the cameras: rotation (3), translation (3). To the IMU: rotation (3), translation (3), clock offset (1). And the IMU's own: bias, scale.</p>
+<p><strong>How much does each matter?</strong> For <span class="math">$f=352$</span> px, 11 cm baseline:</p>
+<div class="table"><table>
+<thead>
+<tr>
+<th>wrong by</th>
+<th>effect</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td>focal length 1 %</td>
+<td>depth and scale of the path 1 %</td>
+</tr>
+<tr>
+<td>image centre, <em>both</em> cameras 2.5 px sideways</td>
+<td>everything seen from a camera turned by 0.4°: harmless for stereo, <em>looks like a wrong rotation to the IMU</em></td>
+</tr>
+<tr>
+<td>image centre of <em>one</em> camera 0.4 px sideways</td>
+<td>depth at 10 m 10 %</td>
+</tr>
+<tr>
+<td>rotation between the cameras about x, 0.1°</td>
+<td>matches 0.6 px off their line</td>
+</tr>
+<tr>
+<td>... about y (squint), 0.05°</td>
+<td>depth at 10 m 8 to 10 %</td>
+</tr>
+<tr>
+<td>clock 5 ms, turning at 1 rad/s</td>
+<td>prediction 1.8 px off</td>
+</tr>
+</tbody>
+</table></div>
+<p>So: the <em>difference</em> between the two cameras must be known ten times better than each camera itself.</p>
+<h2 id="2-one-solver">2. One solver</h2>
+<p>All data are pixels predicted from unknowns:</p>
+<p><span class="math">$$\min_{c,\;\{\text{poses, points}\}}\ \sum\rho\Big(\big\|\pi(q;c)-u\big\|^2/\sigma^2\Big)+\sum_k\Big(\frac{c_k-c_k^0}{s_k}\Big)^2 .$$</span></p>
+<p><span class="math">$c$</span> are the calibration's 30 numbers, shared by all data. Poses and points belong to one <em>group</em> (a view of the board, a short window of tracks) and are eliminated from it (chapter 4's Schur complement), so any number of groups costs one 30×30 system.</p>
+<ul>
+<li><strong>Board:</strong> points known, one pose per view.</li>
+<li><strong>Window:</strong> corners followed over 0.8 s and matched between the cameras; poses and points unknown; between the frames the gyro says how far the rig turned:
+<span class="math">$$r=\mathrm{Log}\big(R_{gyro}(\text{clock, bias, scale})^\top R_{cam}\big)/0.03°.$$</span></li>
+<li><strong>Depth:</strong> a corner whose depth the lidar measured within 12 ms of the image.</li>
+</ul>
+<p><strong>The prior says what you believed before</strong> (<span class="math">$s_k$</span>: how far off the start may be). It has a second use: after solving, compare the precision with <span class="math">$s_k$</span>. If they are alike, <em>the data said nothing about this number</em>. The tool prints &quot;not measured&quot;. Without this line, refinement tools move what they cannot see.</p>
+<h2 id="3-board-from-nothing">3. Board: from nothing</h2>
+<p>Start with a round guess (<span class="math">$f=300$</span>, centre of the image, no distortion), solve one camera at a time, then the pair. From the dataset's calibration recording of 30 July (435 different views):</p>
+<div class="table"><table>
+<thead>
+<tr>
+<th></th>
+<th>our solver</th>
+<th>Kalibr's published result</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td>median error on 109 views <em>not used</em></td>
+<td><strong>0.104 px</strong></td>
+<td>0.113 px</td>
+</tr>
+<tr>
+<td>baseline</td>
+<td>110.7 mm</td>
+<td>110.4 mm</td>
+</tr>
+<tr>
+<td>rotation between the cameras</td>
+<td></td>
+<td>0.04° from ours</td>
+</tr>
+</tbody>
+</table></div>
+<p><em>Judge on views that were not used.</em> The error on the training views is what the report of any tool shows.</p>
+<p><strong>Taking the recording:</strong> fixed board, moving rig (or the reverse), slowly, in good light; the board in every corner of the image, near and far, tilted by 30° or more; a second after each move without motion. For the IMU: turn about all three axes, <em>speeding up and slowing down</em>: at a constant rate a clock offset cannot be seen.</p>
+<p><strong>A small trap:</strong> which corner of a tag comes first depends on the detector. A wrong order gives 38 px, and still a rotation between the cameras within 0.05°! Our tool tries the four possibilities: only one makes the board flat.</p>
+<h2 id="4-check-no-target">4. Check: no target</h2>
+<pre><code class="language-bash">python vslam/tools/calib.py check quad-medium.cam --lidar quad-medium.bag
+</code></pre>
+<pre><code>  ok          stereo: height of matches       0.12 px from the epipolar line (median of 32713), signed +0.05
+  ok          stereo: depth against the lidar +0.03 px of disparity (near +0.02, far +0.03): depth at 10 m -1 %
+  warn        camera to IMU: rotation         0.60 deg off [-0.02, -0.6, -0.01] (precision 0.06; spread per step 0.01)
+  ok          camera to IMU: clock            -0.0 ms off (precision 0.0)
+  ok          turn of images / gyro           -0.61 % : the focal length is +0.61 % off, or the gyro's scale -0.61 %
+</code></pre>
+<p><strong>Reading it.</strong> The turns of images and gyro agree to 0.01° per step: a very sharp instrument. It says 0.6° about the vertical axis, the same on five recordings. A badly mounted IMU? No: refining shows that the <em>image centre</em> is 2.5 to 4 px off, and a camera with a shifted centre looks turned. <strong>One number can hide in another</strong>; the measurement is right, its name may be wrong.
+The last line is honest for the same reason: images and gyro disagree by half a percent, and from one ratio nobody can say who is right.</p>
+<p><strong>Does the check work?</strong> We spoiled a good calibration by 0.3°, 0.1°, 0.1°, 1 % of focal length and 5 ms:</p>
+<div class="table"><table>
+<thead>
+<tr>
+<th></th>
+<th>before</th>
+<th>after <code>refine</code></th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td>height of matches</td>
+<td>1.72 px, FAIL</td>
+<td>0.08 px</td>
+</tr>
+<tr>
+<td>depth against the lidar</td>
+<td>−0.93 px, FAIL</td>
+<td>0.01 px</td>
+</tr>
+<tr>
+<td>clock</td>
+<td>−5.1 ms, warn</td>
+<td>−0.1 ms</td>
+</tr>
+</tbody>
+</table></div>
+<h2 id="5-refine-what-it-can-and-cannot-do">5. Refine: what it can and cannot do</h2>
+<p>From one ordinary walk, without a target, the focal length came out as 350.2 / 349.4. The board, on another day, says 350.4 / 350.1; the published file 352.8 / 354.6. Two methods agree against the file.</p>
+<p><em>Is the better calibration also better for SLAM?</em> The question that counts. Stereo odometry of chapter 31 on three recordings not used for refining, with and without gyro:</p>
+<div class="table"><table>
+<thead>
+<tr>
+<th>calibration</th>
+<th>quad-medium</th>
+<th>quad-hard</th>
+<th>stairs</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td>rotation corrected only</td>
+<td>2.4, 2.5 m</td>
+<td>3.5, 1.0</td>
+<td>1.5, 0.9</td>
+</tr>
+<tr>
+<td>intrinsics and rotation refined</td>
+<td>2.5, 2.6</td>
+<td>1.1, 1.8</td>
+<td>1.5, 1.0</td>
+</tr>
+<tr>
+<td>the board of 30 July</td>
+<td><strong>21.7, 21.7</strong></td>
+<td><strong>12.3, 12.4</strong></td>
+<td>–</td>
+</tr>
+</tbody>
+</table></div>
+<ul>
+<li><strong>More numbers, no gain:</strong> within the odometry's own scatter. We keep the simple correction. (<em>Not shown to be better</em> is not <em>shown to be equal</em>: a better odometry may tell them apart.)</li>
+<li><strong>An excellent calibration of the wrong day is useless:</strong> 0.10 px on its own recording, 20 times the error on ours. The two cameras moved against each other by hundredths of a degree within four weeks. <strong>A calibration belongs to a day.</strong> So check at every start, and refine the angles between the cameras online.</li>
+</ul>
+<h2 id="6-for-your-own-rig">6. For your own rig</h2>
+<ol>
+<li>Print an AprilGrid, <em>measure</em> it, glue it to something flat.</li>
+<li><code>board</code>, twice, two recordings. Compare the two results: that is the true precision.</li>
+<li><code>check</code> on the first real recording.</li>
+<li><code>check</code> again after every transport.</li>
+<li>When it warns: <code>refine</code>, and look at what changed. More than 1 mm between the cameras, or a number &quot;not measured&quot;, is not a repair.</li>
+</ol>
+<h2 id="traps-we-met">Traps we met</h2>
+<ul>
+<li>Times of points as 32-bit numbers, added to a Unix time: rounded to 128 s. No error message, only &quot;no lidar points&quot;.</li>
+<li>A step of <span class="math">$10^{-8}$</span> s for a numerical derivative by the clock, at <span class="math">$t=1.6\times10^9$</span> s: rounded away, singular matrix.</li>
+<li>An option &quot;hold t10&quot; that also matched &quot;ro<strong>t10</strong>&quot;: a comparison that did not compare what its label said. Found by a test on something else.</li>
+</ul>
+<h2 id="exercises">Exercises</h2>
+<ol>
+<li>Show that shifting the centre of both cameras by <span class="math">$\delta$</span> px is, near the axis, a turn by <span class="math">$\delta/f$</span>. Where in the image does it stop being the same?</li>
+<li>In <code>ch31_stereo_calib.py</code> let both focal lengths be 1 % too long. Which measure sees it?</li>
+<li>Why can a rig that only turns, without moving, calibrate its focal length, but one that only moves cannot?</li>
+</ol>
+<h2 id="mirror">Mirror</h2>
+<div class="table"><table>
+
+<tbody>
+<tr>
+<td>project code</td>
+<td><code>vslam/tools/calib.py</code>, <code>vslam/tools/make_json.py</code>, <code>vslam/cpp/include/vs/camera.hpp</code></td>
+</tr>
+<tr>
+<td>experiments</td>
+<td><code>vslam/tests/test_calib.py</code> (simulated rigs, planted errors), <code>vslam/cpp/tests/test_vslam.cc</code>; five recordings and one board</td>
+</tr>
+<tr>
+<td>what it changed</td>
+<td>the recordings' <code>NAME.json</code> keeps the rotation correction only; the odometry's 5 % short distances on quad-medium are <em>not</em> the calibration's fault (they are one failure of 16 s: chapter 31, step 5)</td>
+</tr>
+<tr>
+<td>open</td>
+<td>online refinement of the angles; the lever arm to the IMU (now from the drawing)</td>
+</tr>
+</tbody>
+</table></div>
+<nav class="turn" aria-label="Previous and next"><a class="prev" href="31-visual-slam-in-practice.html"><small>Previous</small>31. Visual SLAM in practice: from a bag to a baseline</a><a class="next" href="MIRROR.html"><small>Next</small>Keeping book and project in step</a></nav>
+<footer><a href="https://github.com/waxz/slam-dev/blob/main/docs/cookbook/32-camera-calibration.md">This page on GitHub</a> · text and code: MIT</footer>
+</main></body></html>

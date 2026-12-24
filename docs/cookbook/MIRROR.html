@@ -1,0 +1,263 @@
+<!doctype html>
+<html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Keeping book and project in step · The SLAM cookbook</title>
+<!-- made by code/build_html.py from MIRROR.md: edit that -->
+<link rel="stylesheet" href="book.css">
+<link rel="stylesheet" href="https://cdn.jsdelivr.net/npm/katex@0.16.11/dist/katex.min.css">
+<script defer src="https://cdn.jsdelivr.net/npm/katex@0.16.11/dist/katex.min.js"></script>
+<script defer src="book.js"></script>
+</head><body>
+<details class="menu"><summary>The SLAM cookbook</summary></details>
+<nav class="book" aria-label="Chapters"><p><a href="../index.html">slam-dev</a></p>
+<a href="index.html">Contents</a>
+<b>I · Foundations</b>
+<a href="01-what-is-slam.html"><i>1</i>What SLAM is</a>
+<a href="02-frames-and-poses.html"><i>2</i>Frames and poses</a>
+<a href="03-probability-and-filters.html"><i>3</i>Uncertainty and filters</a>
+<a href="04-least-squares.html"><i>4</i>Least squares</a>
+<a href="05-lie-groups.html"><i>5</i>SO(3) and SE(3)</a>
+<a href="06-ekf-slam.html"><i>6</i>EKF-SLAM and consistency</a>
+<b>II · A working system</b>
+<a href="07-scan-matching.html"><i>7</i>Scan matching</a>
+<a href="08-sensors.html"><i>8</i>Sensors and clocks</a>
+<a href="09-pose-graphs.html"><i>9</i>Pose graphs and factor graphs</a>
+<a href="10-2d-slam.html"><i>10</i>A complete 2-D SLAM</a>
+<b>III · Lidar in 3-D</b>
+<a href="11-lidar-odometry.html"><i>11</i>Lidar odometry</a>
+<a href="12-imu.html"><i>12</i>IMU: error states, preintegration</a>
+<a href="13-lidar-inertial.html"><i>13</i>Lidar-inertial odometry</a>
+<a href="14-loops-and-global-maps.html"><i>14</i>Loop closure, global mapping</a>
+<b>IV · Cameras</b>
+<a href="15-camera-geometry.html"><i>15</i>Camera geometry</a>
+<a href="16-visual-odometry-and-ba.html"><i>16</i>Visual odometry, bundle adjustment</a>
+<a href="17-direct-methods.html"><i>17</i>Direct methods</a>
+<a href="18-feature-slam.html"><i>18</i>Feature-based SLAM</a>
+<a href="19-visual-inertial.html"><i>19</i>Visual-inertial odometry</a>
+<a href="20-learned-slam.html"><i>20</i>Learned SLAM</a>
+<a href="21-neural-and-gaussian-maps.html"><i>21</i>Neural and Gaussian maps</a>
+<b>V · Research</b>
+<a href="22-robust-and-certifiable.html"><i>22</i>Robust and certifiable estimation</a>
+<a href="23-observability-and-degeneracy.html"><i>23</i>Observability and degeneracy</a>
+<a href="24-evaluation.html"><i>24</i>Evaluation</a>
+<a href="25-case-studies.html"><i>25</i>Case studies</a>
+<a href="26-research.html"><i>26</i>Doing research</a>
+<a href="27-diagnosing-a-gap.html"><i>27</i>Diagnosing a gap to the baseline</a>
+<a href="28-anatomy-of-the-frameworks.html"><i>28</i>Anatomy of the frameworks</a>
+<a href="29-benchmarks-and-datasets.html"><i>29</i>Benchmarks, datasets, challenges</a>
+<a href="30-troubleshooting.html"><i>30</i>Troubleshooting: the complete guide</a>
+<a href="31-visual-slam-in-practice.html"><i>31</i>Visual SLAM in practice</a>
+<a href="32-camera-calibration.html"><i>32</i>Camera calibration</a>
+<b>More</b>
+<a href="MIRROR.html" class=here>Keeping book and project in step</a>
+<a href="READING.html">Reading list, and how it was read</a>
+</nav>
+<main>
+<h1 id="keeping-book-and-project-in-step">Keeping book and project in step</h1>
+<p><strong>The rule:</strong> theory guides the experiment, the experiment corrects the theory. Neither changes alone.</p>
+<div class="table"><table>
+<thead>
+<tr>
+<th>when</th>
+<th>do</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td>starting work on a part</td>
+<td>read its chapter first; the plan names the chapter</td>
+</tr>
+<tr>
+<td>an experiment confirms or contradicts a chapter</td>
+<td>change the text and its Mirror table in the same commit</td>
+</tr>
+<tr>
+<td>a failure is explained</td>
+<td>add it to <a href="25-case-studies.html">chapter 25</a>: symptom, wrong turns, test, truth, lesson</td>
+</tr>
+<tr>
+<td>a number changes</td>
+<td>re-run the demo, change the number; never round a memory</td>
+</tr>
+<tr>
+<td>an idea is only theory</td>
+<td>say so in the Mirror table (&quot;none yet&quot;)</td>
+</tr>
+</tbody>
+</table></div>
+<p>Check: <code>python docs/cookbook/code/check_mirror.py</code> finds dead links, missing Mirror tables and project files that a chapter names but that no longer exist. <code>python docs/cookbook/code/run_all.py</code> runs the demos. After a change of the text, <code>python docs/cookbook/code/build_html.py</code> (needs <code>markdown-it-py</code>) makes the <a href="https://waxz.github.io/slam-dev/cookbook/">web pages</a> again; commit them with it.</p>
+<h2 id="map">Map</h2>
+<div class="table"><table>
+<thead>
+<tr>
+<th>chapter</th>
+<th>project code</th>
+<th>benchmark or experiment</th>
+<th>state</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td>2 frames</td>
+<td><code>lidar3d_slam/cpp/include/l3d/se3.hpp</code></td>
+<td><code>lio/tests/test_slam3d_live.py</code></td>
+<td>in use</td>
+</tr>
+<tr>
+<td>3, 6 filters</td>
+<td>–</td>
+<td>demos only</td>
+<td>theory ahead of code</td>
+</tr>
+<tr>
+<td>4 least squares</td>
+<td><code>lidar3d_slam/cpp/include/l3d/frontend.hpp</code></td>
+<td><code>lidar3d_slam/README.md</code></td>
+<td>in use</td>
+</tr>
+<tr>
+<td>5 Lie groups</td>
+<td><code>lidar3d_slam/cpp/include/l3d/se3.hpp</code></td>
+<td><code>lidar3d_slam/cpp/tests/test_l3d.cc</code></td>
+<td>in use</td>
+</tr>
+<tr>
+<td>7, 11 matching</td>
+<td><code>lidar3d_slam/cpp/include/l3d/frontend.hpp</code></td>
+<td><code>lio/tools/l3d_eval.py</code>, <code>lio/tools/l3d_grid.py</code></td>
+<td>in use</td>
+</tr>
+<tr>
+<td>8 sensors</td>
+<td><code>lio/tools/diagnose.py</code>, <code>scripts/freiburg_reader.py</code></td>
+<td><code>docs/diagnosis.md</code></td>
+<td>in use</td>
+</tr>
+<tr>
+<td>9, 14 graphs, loops</td>
+<td><code>lidar3d_slam/cpp/include/l3d/backend.hpp</code></td>
+<td><code>docs/cases/backend3d.md</code>, <code>lio/tools/l3d_backend_audit.py</code></td>
+<td>in use; no gain on short loops</td>
+</tr>
+<tr>
+<td>10 2-D SLAM</td>
+<td><code>cpp_frontend</code></td>
+<td><code>docs/benchmark.md</code></td>
+<td>in use</td>
+</tr>
+<tr>
+<td>12 IMU</td>
+<td><code>lidar3d_slam/cpp/include/l3d/frontend.hpp</code></td>
+<td><code>lidar3d_slam/README.md</code></td>
+<td>gyro only</td>
+</tr>
+<tr>
+<td>13 lidar-inertial</td>
+<td><code>lidar3d_slam/cpp/src/slam3d.cc</code>, <code>lidar3d_slam/cpp/src/slam3d_fastmq.cc</code></td>
+<td><code>docs/glim_lessons.md</code></td>
+<td>in use</td>
+</tr>
+<tr>
+<td>15–21 cameras</td>
+<td>–</td>
+<td>demos; real stereo data in chapter 31</td>
+<td>next stage of the project</td>
+</tr>
+<tr>
+<td>16, 31 visual SLAM in practice</td>
+<td><code>vslam/cpp/</code> (<code>patch.hpp</code>, <code>map.hpp</code>, <code>imu.hpp</code>, <code>place.hpp</code>, <code>graph.hpp</code>, <code>odometry.hpp</code>), <code>vslam/tools/score.py</code>, <code>vslam/vso.py</code> (baseline: <code>orbslam3-dev</code>)</td>
+<td><code>docs/cookbook/code/ch31_stereo_vo.py</code>, <code>docs/cookbook/code/ch31_stereo_calib.py</code></td>
+<td>stereo + IMU with loops and global adjustment runs, better than ORB-SLAM3 on the five recordings; faults and an unseen recording next</td>
+</tr>
+<tr>
+<td>32 calibration</td>
+<td><code>vslam/tools/calib.py</code>, <code>vslam/cpp/include/vs/camera.hpp</code></td>
+<td><code>vslam/tests/test_calib.py</code></td>
+<td>in use</td>
+</tr>
+<tr>
+<td>22 robust</td>
+<td><code>lidar3d_slam/cpp/include/l3d/backend.hpp</code></td>
+<td>–</td>
+<td>gates only</td>
+</tr>
+<tr>
+<td>23 degeneracy</td>
+<td><code>lio/tools/diagnose.py</code></td>
+<td><code>docs/glim_lessons.md</code></td>
+<td>in use</td>
+</tr>
+<tr>
+<td>27 gap diagnosis</td>
+<td><code>lio/tools/gap.py</code>, <code>lio/tests/test_gap.py</code></td>
+<td><code>docs/cases/gap_math_hard.md</code></td>
+<td>in use</td>
+</tr>
+<tr>
+<td>28 anatomy</td>
+<td><code>lidar3d_slam/cpp/include/l3d/pipeline.hpp</code>, <code>lidar3d_slam/cpp/include/l3d/io.hpp</code></td>
+<td><code>lio/tools/faults.py</code>, <code>docs/cases/lost_sweeps.md</code></td>
+<td>two of six gaps fixed, and bad matches refused</td>
+</tr>
+<tr>
+<td>29 benchmarks</td>
+<td><code>lio/tools/eval_ref.py</code>, <code>lio/tools/ate.py</code></td>
+<td><code>lidar3d_slam/README.md</code></td>
+<td>in use</td>
+</tr>
+<tr>
+<td>30 troubleshooting</td>
+<td><code>lio/tools/checkup.py</code>, <code>lio/tools/diagnose.py</code>, <code>lidar3d_slam/cpp/include/l3d/pipeline.hpp</code></td>
+<td><code>docs/cases/match_quality.md</code>, <code>lio/tests/test_checkup.py</code></td>
+<td>in use; start-up only from reading</td>
+</tr>
+<tr>
+<td>24 evaluation</td>
+<td><code>lio/tools/ate.py</code>, <code>lio/tools/eval_ref.py</code></td>
+<td><code>docs/research_workflow.md</code></td>
+<td>in use</td>
+</tr>
+</tbody>
+</table></div>
+<h2 id="open-questions-the-book-asks-the-project">Open questions the book asks the project</h2>
+<ol>
+<li>
+<p>Chapter 13: the book's 170 lines reach slam3d's accuracy on two of three recordings. Which options of slam3d still earn their place? And does a per-plane uncertainty beat its flatness threshold on both stairs and math-hard?</p>
+</li>
+<li>
+<p>Chapters 12, 13, 27: gravity inside the estimator. Measured so far: the accelerometer sees our tilt error; fitted offline it helps three recordings of four; as a simple causal filter it fails. Plan P1–P5 in <code>docs/cases/gap_math_hard.md</code>.</p>
+</li>
+<li>
+<p>Chapter 9: a loop weight from the matched points, tested where geometry is poor.</p>
+</li>
+<li>
+<p>Chapter 22: injected false loops: how many survive our gates?</p>
+</li>
+<li>
+<p>Chapters 15–19, 31: a visual-inertial SLAM on the Newer College cameras, against ORB-SLAM3. <em>Answered: better than ORB-SLAM3 on the quads and math-hard, level on the stairs (chapter 31). Open: a recording never used.</em></p>
+</li>
+<li>
+<p>Chapter 28: lost and missing sweeps are fixed, bad matches refused (chapter 30). Next: a dead IMU, a restarted clock, and finding the place again after 3 s or more.</p>
+</li>
+</ol>
+<h2 id="what-experiments-have-already-changed-in-the-book">What experiments have already changed in the book</h2>
+<ul>
+<li>Reference orientation is not to be trusted for relative poses (chapters 14, 24, 25).</li>
+<li>Textbook RANSAC counts are too small with noisy minimal samples (15).</li>
+<li>Free brightness parameters can swallow the image error (17).</li>
+<li>A stereo calibration report can be wrong by 0.3°, and matches alone cannot repair the squint (15, 25, 31).</li>
+<li>A calibration belongs to a day: an excellent one from four weeks later is useless (32).</li>
+<li>Old keyframes held <em>fixed</em> in a local bundle adjustment hand on their scale: 7 % in 160 s, against the stereo pair. Hold them softly (16, 31).</li>
+<li>A patch bent as if its surface faced the camera is off by half a pixel after eight keyframes, without any noise. The neighbours' distances give the slant and halve it (17, 31).</li>
+<li>Reusing points of 30 earlier keyframes instead of 10 removed the creeping scale (31).</li>
+<li>After a loop, adjusting the whole map cuts the final error by half to two thirds against the pose graph alone (14, 16, 31).</li>
+<li>ORB-SLAM3's fisheye mode ignores points beyond 5.5 m on an 11 cm pair (18, 31).</li>
+<li>The median residual against its own level tells a bad match; the RMS does not (30).</li>
+<li>A pose correction is not a motion; a wider search when lost does harm (25, 28).</li>
+<li>One wrong degree hurts an aligned ATE most in the <em>middle</em> of the path, not at the start (24, 29).</li>
+<li>Drift must not be expressed in the reference's orientation, and much of the error is shared by all systems (24, 27).</li>
+<li>Good geometry does not mean a well-held tilt (23, 27).</li>
+<li>The flatness threshold decides which walls may vote (13, 25).</li>
+</ul>
+<nav class="turn" aria-label="Previous and next"><a class="prev" href="32-camera-calibration.html"><small>Previous</small>32. Camera calibration: make it, check it, repair it</a><a class="next" href="READING.html"><small>Next</small>Reading list, and how it was read</a></nav>
+<footer><a href="https://github.com/waxz/slam-dev/blob/main/docs/cookbook/MIRROR.md">This page on GitHub</a> · text and code: MIT</footer>
+</main></body></html>
