@@ -1,0 +1,35 @@
+# Visual SLAM
+
+The next stage of the project ([plan](../docs/plan_visual_slam.md), theory: [cookbook chapters 15 to 19 and 31](../cookbook/31-visual-slam-in-practice.md)). So far: the recordings' format, the stream between a front end and the web UI's **Visual** tab, and a first front end.
+
+| file | what |
+|---|---|
+| `vso.py` | the stream (below): writer for front ends, reader for the web UI |
+| `stereo_vo_stream.py` | the cookbook's stereo odometry (`cookbook/code/ch31_stereo_vo.py`) as a live front end; needs OpenCV |
+| [orbslam3-dev](https://github.com/waxz/orbslam3-dev) `run_cam --stream` | ORB-SLAM3 as a live front end (GPL, separate repository) |
+
+## A recording
+`NAME.cam`: the stereo pair as recorded (JPEG) and the camera's IMU, made from a bag by orbslam3-dev's `tools/make_cam.py`. "CAM1" + 4 zero bytes, then records in time order: `u8 kind, u8 camera, u16 0, u32 size, f64 stamp`, payload. Kind 1: an image; 2: gyro and accelerometer, 6 f64.
+
+`NAME.json` beside it: what a front end must know. Paths are relative to the file.
+
+```json
+{"calib": "calib/camchain-imucam.yaml", "fix_deg": [-0.302, -0.007, 0.009], "left": 1,
+ "T_base_imu": [1, 0, 0, 0.038, 0, -1, 0, -0.008, 0, 0, -1, 0.065, 0, 0, 0, 1],
+ "gt": "gt.csv", "gt_shift": 0.0, "orbslam3": "ncd_collection1_rect.yaml"}
+```
+
+`fix_deg`: a correction of the rotation between the cameras. `T_base_imu`: the ground truth's body from the camera's IMU. `gt_shift`: seconds to add to the ground truth's stamps.
+
+## The stream (VSO1)
+A front end plays the recording itself and writes records to its standard output, with the same 16-byte head as above (stamp: the image's):
+
+| kind | payload |
+|---|---|
+| 10 start | JSON: `label`, `cam` (the camera whose corners are sent), `gravity` (true: the world's z is up; false: the UI levels the first pose) |
+| 11 frame | f64 × 7: position, quaternion (x y z w) of the **camera's IMU** in the world; i32 state (1 tracked, 0 lost); f32 ms; u32 n; n × f32 × 3: corner u, v in the raw image, frames it has been followed |
+| 12 points | n × (f32 × 3, u32): map points in the same world, and each one's number. Sent again with the same number, a point has moved: a map keeps the newest |
+| 13 final | n × f64 × 8: stamp, position, quaternion: the path after all corrections |
+| 14 end | JSON: a summary |
+
+It reads lines from its standard input: `pause`, `resume`, `speed X` (0: as fast as possible), `stop`. Everything else it prints goes to standard error.

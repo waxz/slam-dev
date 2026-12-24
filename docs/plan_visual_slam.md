@@ -1,0 +1,55 @@
+# Evaluation of 2-D and 3-D SLAM, and the plan for visual SLAM (24 December 2026)
+
+Follows [research_workflow.md](research_workflow.md). **State: audit, baseline and proof of concept done; production code not started, plan to be approved.**
+
+## 1. Are the 2-D and 3-D systems ready to be built on?
+
+| | 2-D (`cpp_frontend`) | 3-D (`lidar3d_slam`) |
+|---|---|---|
+| accuracy, rerun or checked today | intel 1.5, aces 3.4, mit-killian 2.6, mit-csail 3.0, fr079 4.3 cm: the published numbers | 7.0, 6.2, 5.0, 5.4, 7.4 cm on five recordings: level with FAST-LIO2, close to GLIM |
+| tests | 22 pass, 2 skipped (they need `shapely`, `pyyaml` and ir-sim, which `requirements.txt` does not install) | 40 in `lio/tests`, `test_l3d` |
+| robustness | tuned on the logs it is scored on | lost, missing and bad sweeps handled; blind for 3 s or more is not |
+| open | loop search in the tracking thread; 1 to 6 times real time | **no gravity, no velocity, no accelerometer**; one lidar type; loops in the tracking thread |
+
+**Verdict.** Both are good enough to stop working on them. One gap matters for the road ahead: a FAST-LIVO2-like system is an IMU filter that lidar *and* image correct. `slam3d` has no such filter. Visual-inertial SLAM needs the same state. *Build it once.*
+
+## 2. What is ready for visual SLAM
+
+| | |
+|---|---|
+| data | five recordings with synchronised stereo (30 Hz) and IMU (200 Hz) on disk, 0.24–0.6 GB each as `.cam` |
+| calibration | checked and corrected ([chapter 31](../cookbook/31-visual-slam-in-practice.md)); lidar and camera agree to 0.1 px |
+| baseline | ORB-SLAM3, three runs each: [orbslam3-dev](https://github.com/waxz/orbslam3-dev); live in the web UI's Visual tab |
+| proof of concept | 170 lines: 5 cm error in 10 m, tracking never lost on two quads |
+
+## 3. Design
+
+- **Own code, MIT.** ORB-SLAM3, FAST-LIVO2, VINS-Mono and OpenVINS are GPL: read, run, compare, do not copy.
+- **Front end:** corners tracked by Lucas–Kanade with gyro prediction, matched to the points of a *local map*. No fixed parallax limit: points are weighted by their depth uncertainty.
+- **State:** pose, velocity, both biases, gravity. A module of its own, with preintegration, used by visual SLAM first and by `slam3d` and the lidar-visual filter later.
+- **Back end:** keyframes, local bundle adjustment with IMU terms, loops through our pose graph.
+- **Same frame as the rest:** topics over fastmq, runs in the web UI, one thread gives the same result twice.
+
+## 4. Milestones
+
+Every number: median of three runs (or of small input changes), calibration as above, all frames counted.
+
+| | build | pass | if missed |
+|---|---|---|---|
+| V0 | `.cam` input, camera models in C++, calibration check as a tool, web UI view with the image and its tracks. *Done: the recordings' format, the live stream ([vslam/](../vslam/README.md)) and the web UI's Visual tab, with our stereo odometry and ORB-SLAM3* | the same poses twice; checks find planted calibration errors | |
+| V1 | stereo odometry in C++ with a local map | quads: better than the proof of concept by 3 times (under 0.8 m), under 20 ms per frame | look at association before anything else |
+| V2 | IMU state; local bundle adjustment | quads ≤ 0.35 m; **math-hard and stairs: at least 95 % covered, no crash, under 1 m and 0.3 m** | test the state alone on simulated data, NEES |
+| V3 | loops, relocalisation | **not worse than ORB-SLAM3's better variant on any quad (0.17, 0.32, 0.29 m)**, live error after start-up under 0.5 m | report the gap with `gap.py` |
+| V4 | faults: dropped, dark, blurred images, one camera dead | no crash; finds its place again | |
+| **gate** | held-out: a recording never used (cloister; 16 GB, ask first) | V2 and V3 hold | stop, find out why |
+| L1 | the IMU state in `slam3d` (plan P1–P5 of [gap_math_hard.md](cases/gap_math_hard.md)) | math-hard ≤ 4.8 cm, quads not worse | |
+| L2 | FAST-LIVO2 as a baseline, own repository | its published level on its own data | |
+| L3 | image patches on lidar points, one filter | better than `slam3d` where the lidar is weak, not worse elsewhere | off by default |
+
+**Where L3 can be judged.** On these five recordings the lidar alone reaches 5–7 cm, near the ground truth's own limit: images cannot show their worth there. It needs places where the lidar fails (tunnel, one wall, narrow view): cut the lidar's field of view, or another dataset.
+
+## 5. Risks
+- Stairs: few corners, dark. The IMU has to carry; may stay the hardest case.
+- One rig, 11 cm baseline. Settings may not travel.
+- The ground truth's stamps and orientation (known, handled).
+- Disk: 23 GB free on `/mnt/disk-1`.
