@@ -76,6 +76,7 @@ ORB-SLAM3 with IMU on the Newer College rig (chapter 31): the *live* pose jumps 
 ## Mirror
 | | |
 |---|---|
-| project code | none yet; `slam3d` is lidar + gyro. The IMU state this chapter needs (velocity, both biases, gravity) is the one `slam3d` lacks (chapter 27): build it once, for both |
+| project code | `vslam/cpp/include/vs/imu.hpp` (state, preintegration, derivatives), used by `odometry.hpp` (per image) and `map.hpp` (bundle adjustment). `slam3d` still lacks it (chapter 27) and can take the same file |
+| experiments | `vslam/cpp/tests/test_imu.cc` (NEES), chapter 31 step 6 |
 | baseline and data | chapter 31: five recordings, calibration checked, ORB-SLAM3 as baseline |
 | warning from chapter 25 | first check that reference's orientation |

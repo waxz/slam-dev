@@ -3,9 +3,10 @@
 #pragma once
 #include <algorithm>
 #include <deque>
+#include <functional>
 #include <map>
+#include "imu.hpp"
 #include "patch.hpp"
-#include "recording.hpp"
 namespace vs {
 struct Obs {
   int pt = -1;        // -1: removed
@@ -19,12 +20,18 @@ struct Keyframe {
   Pose T;  // of camera 0 in the world
   Pyramid im;
   std::vector<Obs> obs;
+  Vec3 v = Vec3::Zero(), bg = Vec3::Zero(), ba = Vec3::Zero();  // of the IMU, in the world
+  Vec9 nav_var = Vec9::Zero();                                  // their variances after the last adjustment
+  std::vector<Imu> imu;                                         // from the keyframe before to this one
 };
 struct Point {
   int id = 0, kf = 0;  // the keyframe it is a direction of
   Vec2 u;              // its pixel there
   Vec3 ray;
   double rho = 0.1, var = 1;  // inverse distance (1/m) and its variance
+  Vec3 n = Vec3::Zero();      // the plane around it in the first keyframe: n . x = 1, up to a factor (rho moves on); zero: facing the camera
+  // Inverse distance of the surface in a direction near the point's.
+  double surface(const Vec3 &r) const { return n.isZero() ? rho * r.dot(ray) : rho * r.dot(n) / ray.dot(n); }
   std::vector<std::pair<int, int>> seen;  // (keyframe, index in its obs)
   int hits = 0, misses = 0, last = -1;    // frames in which it was matched / should have been; the last one
   int age = 0;                            // frames in a row
@@ -35,8 +42,24 @@ struct Map {
   std::deque<Keyframe> kfs;
   std::deque<Point> pts;
   double soft_p = 0.05, soft_r = 0.005;  // m, rad: how far an older keyframe may be off, seen from the newest ones; 0: not at all
-  int soft_max = 20;
+  int soft_max = 40;
   double stereo_s = 1;  // standard deviation of a pixel in the right camera, relative to one in the left
+
+  // with an IMU: gravity's direction is part of the map
+  bool inertial = false;
+  Mat3 Rg = Mat3::Identity();  // gravity is Rg (0, 0, -9.81); two of its angles are estimated
+  double g_var[2] = {0, 0};
+  ImuNoise noise;
+  double keep = 8;             // variances are passed on so many times larger: the window has used its data more than once
+  Mat15 last_P = Mat15::Identity();  // covariance of the newest keyframe's inertial state
+  Vec3 gravity() const { return -9.81 * Rg.col(2); }
+  Nav nav(int k) const { return {kfs[k].T * rig.T0i, kfs[k].v, kfs[k].bg, kfs[k].ba}; }
+  // the IMU's error (turn, place) by the camera's
+  Eigen::Matrix<double, 6, 6> lever(const Pose &T) const {
+    Eigen::Matrix<double, 6, 6> M = Eigen::Matrix<double, 6, 6>::Identity();
+    M.block<3, 3>(0, 0) = rig.T0i.R.transpose(), M.block<3, 3>(3, 0) = -T.R * hat(rig.T0i.p);
+    return M;
+  }
 
   // The point's direction in a camera at T, times its inverse distance (so nothing is divided by a distance).
   Vec3 at(const Point &p, const Pose &T) const {
@@ -52,6 +75,45 @@ struct Map {
     p.seen.erase(std::remove(p.seen.begin(), p.seen.end(), std::make_pair(kf, i)), p.seen.end());
     if (p.kf == kf || p.seen.empty()) p.bad = true;
     o.pt = -1;
+  }
+
+  // The slant of the surface around each point that keyframe k was the first to see. On a plane n . x = 1, so the inverse distance along a
+  // direction r is n . r: linear, and the neighbours in the image give n. Where they disagree (an edge in depth) it stays facing the camera.
+  void slants(int k, double radius = 70) {
+    const Keyframe &K = kfs[k];
+    struct Nb { Vec2 u; Vec3 r; double rho, w; };
+    std::vector<Nb> nb;
+    for (const Obs &o : K.obs) {
+      if (o.pt < 0 || !(o.stereo || pts[o.pt].seen.size() > 2)) continue;
+      const Point &p = pts[o.pt];
+      const Vec3 q = at(p, K.T);
+      const double d = q.norm(), rho = p.rho / d;  // inverse distance from here
+      nb.push_back({o.u, q / d, rho, 1 / (p.var + 1e-4 * rho * rho + 1e-8)});
+    }
+    for (const Obs &o : K.obs) {
+      if (o.pt < 0 || pts[o.pt].kf != k) continue;
+      Point &p = pts[o.pt];
+      const Vec3 flat = p.rho * p.ray;
+      Vec3 n = flat;
+      double misfit = 0, sum = 0;
+      int near = 0;
+      for (int it = 0; it < 4; ++it) {
+        // before any neighbour: facing the camera, give or take 45 degrees; and through the point itself
+        Mat3 H = Mat3::Identity() / (p.rho * p.rho) + 100 / (p.rho * p.rho) * p.ray * p.ray.transpose();
+        Vec3 g = H * flat;
+        misfit = sum = near = 0;
+        for (const Nb &b : nb) {
+          const double d2 = (b.u - o.u).squaredNorm();
+          if (d2 > radius * radius || d2 < 1) continue;
+          const double e = b.r.dot(n) - b.rho, c = std::abs(e) * std::sqrt(b.w), h = (it == 0 || c < 2 ? 1 : 2 / c), w = b.w * h;
+          H += w * b.r * b.r.transpose(), g += w * b.rho * b.r;
+          misfit += std::min(c, 5.0), sum += 1, ++near;
+        }
+        n = H.ldlt().solve(g);
+      }
+      const double c = n.normalized().dot(p.ray);
+      p.n = near >= 4 && misfit < 2 * sum && c > 0.15 ? n : Vec3(Vec3::Zero());
+    }
   }
 
   struct BaReport { int poses = 0, points = 0, residuals = 0, removed = 0, iterations = 0; double cost0 = 0, cost = 0; };
@@ -70,7 +132,7 @@ struct Map {
           if (o.pt >= 0 && !in[o.pt] && !pts[o.pt].bad) in[o.pt] = 1, ids.push_back(o.pt);
     }
     rep.points = (int)ids.size();
-    if (rep.points < 10) return rep;
+    if (rep.points < 10 && !inertial) return rep;
     std::vector<int> slots(K, -1), order;  // keyframe -> place in the equations; and back
     {
       std::vector<int> shared(K, 0);
@@ -79,7 +141,7 @@ struct Map {
       std::vector<std::pair<int, int>> older;
       if (soft_p > 0)
         for (int k = 1; k < first; ++k)
-          if (shared[k] >= 5) older.emplace_back(-shared[k], k);
+          if (shared[k] >= 5 || (inertial && k == first - 1)) older.emplace_back(inertial && k == first - 1 ? -1000000 : -shared[k], k);  // the IMU ties the window to the one before it
       std::sort(older.begin(), older.end());
       if ((int)older.size() > soft_max) older.resize(soft_max);
       for (auto &q : older) order.push_back(q.second);
@@ -88,7 +150,22 @@ struct Map {
       for (size_t i = 0; i < order.size(); ++i) slots[order[i]] = (int)i;
     }
     rep.poses = (int)order.size();
-    const int np = 6 * rep.poses, soft = rep.poses - (K - first);
+    const int soft = rep.poses - (K - first), nav0 = first - 1, navs = inertial ? K - nav0 : 0, at_nav = 6 * rep.poses, at_g = at_nav + 9 * navs;
+    const int np = at_g + (inertial ? 2 : 0);
+    std::vector<Preint> pre;  // from keyframe nav0 + i to the next
+    for (int i = 0; i + 1 < navs; ++i) pre.emplace_back(kfs[nav0 + i + 1].imu, kfs[nav0 + i].bg, kfs[nav0 + i].ba, noise);
+    std::vector<Eigen::Matrix<double, 9, 9>> weight;
+    for (const Preint &p : pre) {
+      Mat9 C = p.C;
+      C.diagonal().array() += 1e-12;
+      weight.push_back(C.ldlt().solve(Mat9::Identity()));
+    }
+    Vec9 nav_prior, nav_info;
+    Mat3 Rg_prior = Rg;
+    if (navs) {
+      nav_prior << kfs[nav0].v, kfs[nav0].bg, kfs[nav0].ba;
+      nav_info = (keep * kfs[nav0].nav_var).cwiseMax(1e-12).cwiseInverse();
+    }
     std::vector<Pose> prior;
     for (int i = 0; i < soft; ++i) prior.push_back(kfs[order[i]].T);
     const double huber = 1.5;  // sigmas
@@ -101,11 +178,44 @@ struct Map {
     Eigen::VectorXd g(np);
     auto slot = [&](int k) { return slots[k]; };
 
+    // Sums over the points, in parts that do not depend on the number of threads: the same result on every machine and every time.
+    const int parts = 6, np6 = 6 * rep.poses;  // points only touch poses
+    struct Part { Eigen::MatrixXd H; Eigen::VectorXd g; double cost; int residuals; };
+    std::vector<Part> part(parts);
+    auto split = [&](const std::function<void(Part &, size_t)> &one) {
+      cv::parallel_for_(cv::Range(0, parts), [&](const cv::Range &q) {
+        for (int i = q.start; i < q.end; ++i) {
+          Part &P = part[i];
+          P.H.setZero(np6, np6), P.g.setZero(np6), P.cost = 0, P.residuals = 0;
+          for (size_t n = ids.size() * i / parts; n < ids.size() * (i + 1) / parts; ++n) one(P, n);
+        }
+      }, parts);
+    };
+    auto eliminate = [&](Eigen::MatrixXd &S, Eigen::VectorXd *r, double lam) {  // the points' distances, out of the lower half of S
+      split([&](Part &P, size_t n) {
+        const Lin &l = lin[n];
+        const double hi = 1 / (l.h * (1 + lam) + 1e-9);
+        for (auto &a : l.w) {
+          const V6 ah = a.second * hi;
+          P.g.segment<6>(6 * a.first) -= ah * l.b;
+          for (auto &b : l.w)
+            if (b.first <= a.first) P.H.block<6, 6>(6 * a.first, 6 * b.first).noalias() -= ah * b.second.transpose();
+        }
+      });
+      for (Part &P : part) {
+        S.topLeftCorner(np6, np6) += P.H;
+        if (r) r->head(np6) += P.g;
+      }
+    };
+
     auto run = [&] {  // the cost, and the equations at the current values
       double cost = 0;
       rep.residuals = 0;
       H.setZero(), g.setZero();
-      for (size_t n = 0; n < ids.size(); ++n) {
+      split([&](Part &sum, size_t n) {
+        Eigen::MatrixXd &H = sum.H;
+        Eigen::VectorXd &g = sum.g;
+        double &cost = sum.cost;
         const Point &p = pts[ids[n]];
         const Pose &A = kfs[p.kf].T;
         const int sa = slot(p.kf);
@@ -130,7 +240,7 @@ struct Map {
             const Vec2 e = (rig.cam[c].project(y, &J) - (c ? o.ur : o.u)) / (c ? o.s * stereo_s : o.s);
             const double m = e.norm(), w = m <= huber ? 1 : huber / m;
             cost += m <= huber ? m * m : 2 * huber * m - huber * huber;
-            ++rep.residuals;
+            ++sum.residuals;
             if (c) J = J * rig.T10.R;
             J /= c ? o.s * stereo_s : o.s;
             // derivatives by: rotation (right: R Exp(x)) and place of keyframe k, the same of the point's own keyframe, the inverse distance
@@ -156,7 +266,8 @@ struct Map {
             }
           }
         }
-      }
+      });
+      for (Part &P : part) H.topLeftCorner(np6, np6) += P.H, g.head(np6) += P.g, cost += P.cost, rep.residuals += P.residuals;
       for (int i = 0; i < soft; ++i) {
         const Pose &T = kfs[order[i]].T;
         const Eigen::AngleAxisd a(prior[i].R.transpose() * T.R);
@@ -165,6 +276,51 @@ struct Map {
         cost += wr * er.squaredNorm() + wp * ep.squaredNorm();
         H.diagonal().segment<3>(6 * i).array() += wr, H.diagonal().segment<3>(6 * i + 3).array() += wp;
         g.segment<3>(6 * i) += wr * er, g.segment<3>(6 * i + 3) += wp * ep;
+      }
+      for (int i = 0; i < navs; ++i) {
+        const int s = at_nav + 9 * i;
+        const Keyframe &a = kfs[nav0 + i];
+        if (i == 0) {
+          Vec9 e;
+          e << a.v, a.bg, a.ba;
+          e -= nav_prior;
+          cost += e.dot(nav_info.cwiseProduct(e));
+          H.diagonal().segment<9>(s) += nav_info, g.segment<9>(s) += nav_info.cwiseProduct(e);
+        }
+        if (i + 1 == navs) break;
+        const Keyframe &b = kfs[nav0 + i + 1];
+        const Preint &p = pre[i];
+        Mat9x15 Ja, Jb;
+        Eigen::Matrix<double, 9, 3> Jg;
+        const Vec9 e = p.residual(nav(nav0 + i), nav(nav0 + i + 1), gravity(), &Ja, &Jb, &Jg);
+        const Mat9 &W = weight[i];
+        cost += e.dot(W * e);
+        // in terms of: pose of a, pose of b, rest of a, rest of b, gravity
+        Eigen::Matrix<double, 9, 32> J;
+        J << Ja.leftCols<6>() * lever(a.T), Jb.leftCols<6>() * lever(b.T), Ja.rightCols<9>(), Jb.rightCols<9>(), Jg * (9.81 * Rg * hat(Vec3::UnitZ())).leftCols<2>();
+        const int at[5] = {slot(nav0 + i) < 0 ? -1 : 6 * slot(nav0 + i), 6 * slot(nav0 + i + 1), s, s + 9, at_g}, from[5] = {0, 6, 12, 21, 30}, len[5] = {6, 6, 9, 9, 2};
+        const Eigen::Matrix<double, 9, 32> WJ = W * J;
+        for (int x = 0; x < 5; ++x) {
+          if (at[x] < 0) continue;
+          g.segment(at[x], len[x]) += WJ.middleCols(from[x], len[x]).transpose() * e;
+          for (int y = 0; y < 5; ++y)
+            if (at[y] >= 0) H.block(at[x], at[y], len[x], len[y]) += J.middleCols(from[x], len[x]).transpose() * WJ.middleCols(from[y], len[y]);
+        }
+        const Vec3 db = b.bg - a.bg, da = b.ba - a.ba;  // the biases wander slowly
+        const double wg = 1 / (noise.gyro_walk * noise.gyro_walk * std::max(p.dt, 1e-3)), wa = 1 / (noise.acc_walk * noise.acc_walk * std::max(p.dt, 1e-3));
+        cost += wg * db.squaredNorm() + wa * da.squaredNorm();
+        for (int c = 0; c < 6; ++c) {
+          const int m = s + 3 + c, n = m + 9;
+          const double w = c < 3 ? wg : wa, q = w * (c < 3 ? db[c] : da[c - 3]);
+          H(m, m) += w, H(n, n) += w, H(m, n) -= w, H(n, m) -= w, g(m) -= q, g(n) += q;
+        }
+      }
+      if (navs) {
+        const Vec3 e = Log(Rg_prior.transpose() * Rg);
+        for (int c = 0; c < 2; ++c) {
+          const double w = 1 / std::max(1e-10, keep * g_var[c]);
+          cost += w * e[c] * e[c], H(at_g + c, at_g + c) += w, g(at_g + c) += w * e[c];
+        }
       }
       return cost;
     };
@@ -175,16 +331,12 @@ struct Map {
       Eigen::MatrixXd S = H;
       Eigen::VectorXd r = g;
       S.diagonal() += lam * H.diagonal() + Eigen::VectorXd::Constant(np, 1e-6);
-      for (Lin &l : lin) {
-        const double hi = 1 / (l.h * (1 + lam) + 1e-9);
-        for (auto &a : l.w) {
-          r.segment<6>(6 * a.first) -= a.second * (hi * l.b);
-          for (auto &b : l.w) S.block<6, 6>(6 * a.first, 6 * b.first) -= a.second * hi * b.second.transpose();
-        }
-      }
+      eliminate(S, &r, lam);
       const Eigen::VectorXd x = -S.ldlt().solve(r);
       if (!x.allFinite()) break;
       std::vector<Pose> oldT;
+      std::vector<Vec9> oldn;
+      const Mat3 oldg = Rg;
       std::vector<double> oldr;
       for (int i = 0; i < rep.poses; ++i) {
         Pose &T = kfs[order[i]].T;
@@ -192,6 +344,15 @@ struct Map {
         const int s = 6 * i;
         T.R = orthonormal(T.R * Exp(x.segment<3>(s))), T.p += x.segment<3>(s + 3);
       }
+      for (int i = 0; i < navs; ++i) {
+        Keyframe &k = kfs[nav0 + i];
+        Vec9 n;
+        n << k.v, k.bg, k.ba;
+        oldn.push_back(n);
+        const int s = at_nav + 9 * i;
+        k.v += x.segment<3>(s), k.bg += x.segment<3>(s + 3), k.ba += x.segment<3>(s + 6);
+      }
+      if (navs) Rg = orthonormal(Rg * Exp(Vec3(x(at_g), x(at_g + 1), 0)));
       double biggest = x.cwiseAbs().maxCoeff();
       for (size_t n = 0; n < ids.size(); ++n) {
         double b = lin[n].b;
@@ -208,6 +369,8 @@ struct Map {
         if (done) break;
       } else {
         for (int i = 0; i < rep.poses; ++i) kfs[order[i]].T = oldT[i];
+        for (int i = 0; i < navs; ++i) kfs[nav0 + i].v = oldn[i].head<3>(), kfs[nav0 + i].bg = oldn[i].segment<3>(3), kfs[nav0 + i].ba = oldn[i].tail<3>();
+        Rg = oldg;
         for (size_t n = 0; n < ids.size(); ++n) pts[ids[n]].rho = oldr[n];
         lam *= 100;
         run();
@@ -215,6 +378,21 @@ struct Map {
       }
     }
     rep.cost = cost;
+    if (navs) {  // how well the inertial states are known now
+      Eigen::MatrixXd S = H;
+      eliminate(S, nullptr, 0);
+      S.diagonal().array() += 1e-9;
+      const int a = 6 * slot(K - 1), cols = np - a;  // the newest pose, the inertial states and gravity: the last ones
+      Eigen::MatrixXd P = Eigen::MatrixXd::Zero(np, np);
+      P.rightCols(cols) = S.ldlt().solve(Eigen::MatrixXd(Eigen::MatrixXd::Identity(np, np).rightCols(cols)));
+      for (int i = 0; i < navs; ++i) kfs[nav0 + i].nav_var = P.diagonal().segment<9>(at_nav + 9 * i).cwiseMax(0);
+      for (int c = 0; c < 2; ++c) g_var[c] = std::max(0.0, P(at_g + c, at_g + c));
+      const int b = at_nav + 9 * (navs - 1);
+      last_P << P.block<6, 6>(a, a), P.block<6, 9>(a, b), P.block<9, 6>(b, a), P.block<9, 9>(b, b);
+      Mat15 L = Mat15::Identity();
+      L.block<6, 6>(0, 0) = lever(kfs[K - 1].T);
+      last_P = L * last_P * L.transpose();
+    }
     // what does not fit goes; the variance of each inverse distance is kept for the tracking
     for (size_t n = 0; n < ids.size(); ++n) {
       Point &p = pts[ids[n]];

@@ -146,6 +146,7 @@ static void test_adjust() {
   std::printf("map 5 %% too large, after one adjustment: older keyframes held firmly %+.1f %%, softly %+.1f %%\n", 100 * spacing[0], 100 * spacing[1]);
 }
 
+static const Vec3 G(0, 9.81, 0);  // the path's y axis points down
 static Record shot(const Rig &r, int k, double dt) {
   Record q;
   q.t = k * dt;
@@ -156,7 +157,9 @@ static Record shot(const Rig &r, int k, double dt) {
     Imu s;
     s.t = t + r.t_imu_minus_cam;
     const Eigen::AngleAxisd a((path(t - 5e-4).R * r.T0i.R).transpose() * path(t + 5e-4).R * r.T0i.R);
-    s.gyro = a.angle() / 1e-3 * a.axis(), s.acc = Vec3::Zero();
+    s.gyro = a.angle() / 1e-3 * a.axis() + Vec3(0.004, -0.003, 0.002);
+    const Pose B0 = path(t - 1e-3) * r.T0i, B = path(t) * r.T0i, B1 = path(t + 1e-3) * r.T0i;
+    s.acc = B.R.transpose() * ((B1.p - 2 * B.p + B0.p) / 1e-6 - G) + Vec3(0.05, 0.1, -0.2);
     q.imu.push_back(s);
   }
   return q;
@@ -181,7 +184,8 @@ static void test_odometry() {
     if (run == 0) std::printf("a walk of %.1f m in a room: at most %.1f mm and %.2f degrees off, %zu keyframes\n", 1.5 * 0.5 * 74 * dt, 1e3 * worst, 57.3 * turn, vo.map.kfs.size());
     CHECK(worst < 0.03 && turn < 0.01);
   }
-  StereoOdometry vo(r);  // five dark frames: says so, and goes on
+  StereoOdometry vo(r);  // without the inertial state: five dark frames: says so, and goes on
+  vo.opt.imu = false;
   int lost = 0;
   for (int k = 0; k < 60; ++k) {
     const bool dark = k >= 30 && k < 35;
@@ -196,10 +200,32 @@ static void test_odometry() {
   std::printf("dark for %d frames: %.1f mm off at the end\n", lost, 1e3 * e);
   CHECK(e < 0.06);
 }
+static void test_inertial() {
+  const Rig r = rig();
+  const double dt = 1 / 15.0;
+  StereoOdometry vo(r);
+  double worst = 0, dark = 0;
+  int blind = 0;
+  for (int k = 0; k < 150; ++k) {
+    Record q = shot(r, k, dt);
+    if (k >= 100 && k < 120)
+      for (cv::Mat &m : q.im) m = cv::Mat(m.size(), m.type(), cv::Scalar(5));
+    const FrameResult f = vo.process(q);
+    CHECK(f.ok);
+    const double e = ((path(0).inverse() * path(q.t)).inverse() * vo.T).p.norm();
+    (f.blind ? dark : worst) = std::max(f.blind ? dark : worst, e), blind += f.blind;
+  }
+  CHECK(vo.map.inertial && blind >= 20 && blind < 24);
+  const double tilt = std::acos(std::min(1.0, vo.map.gravity().normalized().dot((path(0).R.transpose() * G).normalized())));
+  const Vec3 eg = vo.nav.bg - Vec3(0.004, -0.003, 0.002), ea = vo.nav.ba - Vec3(0.05, 0.1, -0.2);
+  std::printf("with the IMU: at most %.0f mm off with light, %.0f mm in %d dark images; gravity %.2f degrees, biases %.4f rad/s and %.3f m/s2 off\n", 1e3 * worst, 1e3 * dark, blind, 57.3 * tilt, eg.norm(), ea.norm());
+  CHECK(worst < 0.08 && dark < 0.15 && tilt < 0.01 && eg.norm() < 0.004 && ea.norm() < 0.1);
+}
 int main() {
   test_patch();
   test_adjust();
   test_odometry();
+  test_inertial();
   std::printf(failures ? "FAILED\n" : "all tests passed\n");
   return failures != 0;
 }

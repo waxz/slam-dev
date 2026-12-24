@@ -181,7 +181,49 @@ Time: 6 ms per image on average, 95 % within about 20 ms, at most 37 (the keyfra
 - Tried and not better: refusing patches seen much larger or smaller than in their keyframe (more images lost), a stricter correlation (0.9: worse on all five).
 - Also explained: step 3's distances on quad-medium looked 5 % short, whatever the calibration. In pieces of 16 s it is **one** failure (0.71 from second 64 to 80), and 0.97 to 1.01 elsewhere. A mean over a run invents a bias out of an accident. Look at pieces first.
 
-## Step 6. What this says about a design
+## Step 6. The IMU carries the pose
+
+Step 5 lost the pose where there is nothing to match. Now each image *corrects an inertial state* (place, turn, velocity, two biases; `vslam/cpp/include/vs/imu.hpp`) instead of solving a pose from nothing:
+
+- between images the IMU moves the state, and its covariance grows;
+- the matched points are measurements on it: five points cannot give a pose, but they still correct one;
+- without points it goes on, and says how uncertain its place is. Over 0.3 m it reports the image as lost;
+- the bundle adjustment gets the IMU's turn, velocity and way between keyframes, the biases, and the direction of gravity as one more unknown of the map.
+
+**Starting is easy with stereo.** Scale is known, so one second of vision is enough: a parabola through the places gives the acceleration; what the accelerometer shows beyond it is gravity. The map is not turned afterwards: no jump as in chapter 19.
+
+**Tested alone first.** Derivatives against finite differences; 300 simulated seconds blind: error over predicted error (NEES) 0.99, honest is 1. In a made-up room, 1.3 s of darkness: 66 mm off at most, gravity within 0.3°. On the real sensor it finds an accelerometer bias of 0.2 m/s² upwards, which the raw data show too (9.6 at rest).
+
+ATE of the live path in metres, median (smallest to largest) of three runs:
+
+| | step 5 | with the IMU | now | ORB-SLAM3 stereo + IMU: live | final |
+|---|---|---|---|---|---|
+| quad-easy | 0.61 | 0.57 | **0.42** (0.39–0.43) | 1.34 | 0.17 |
+| quad-medium | 0.48 | 0.36 | **0.46** (0.26–0.68) | 5.60 | 0.32 |
+| quad-hard | 0.46 | 0.39 | **0.38** (0.31–0.45) | 1.09 | 0.47 |
+| math-hard | 1.02, 14 lost | 0.67 | **0.66** (0.49–0.87) | 1.40 | 0.92 |
+| stairs | 0.94, 25 lost | 0.12 | **0.09** (0.08–0.09) | 1.40 | 0.08, two of three crashed |
+
+No image without a pose in any run; 17 and 49 were bridged by the IMU alone. 6 ms per image, keyframes up to 52.
+
+"Now" adds three things. What each did:
+
+**1. More of the old map: the one that counts.** Points of 0, 10, 30 earlier keyframes near the camera: quad-easy 0.66, 0.57, 0.40 m; the other two follow the same order. Every point seen again is a small loop closure. The creep of step 5 is gone with it: on quad-easy distances stay between 0.98 and 1.01 of the truth for the
+whole run, around the level that stereo alone gives. ORB-SLAM3 was flat for the same reason.
+
+**2. Patches that lie on their surface.** A patch was bent as if its surface *faced* the camera that first saw it. In the made-up room, where the right pixel is known, points were off by 0.07 px after one keyframe and **0.47 px** after eight: not noise, the images there have none, but geometry. On a plane
+$n\cdot x=1$ the inverse distance along a ray $r$ is $n\cdot r$, linear: the neighbours in the image give $n$ by least squares; where they disagree, the patch stays as it was. The error fell to 0.25 px. On the recordings no gain can be told from chance (quad-easy 0.40 → 0.36, quad-medium 0.34 → 0.47,
+quad-hard 0.33 → 0.29, math-hard 0.84 → 1.05). Kept because it is right where the truth is known, not because of these numbers.
+
+**3. The gyro's noise as measured** (3·10⁻⁴ instead of a cautious 10⁻³): helps math-hard perhaps, the others not.
+
+- *The soft hold is still needed.* With all of this, but the older keyframes held firmly again, quad-easy is back at 0.99 m, distances 3.5 % too long.
+- *A wrong story, almost printed:* the first run with slanted patches showed the creep gone, and a cause was at hand. But the same run also reused more old keyframes. The control, flat patches *with* that reuse, had no creep either. Change one thing at a time, or run the control before explaining.
+- *Tried, no difference beyond chance:* trusting the accelerometer more, a longer window, a firmer hold, twice the weight for the right image.
+- **What is left on the quads** is heading, about 1° now and then, and it is mostly chance: quad-medium gives 0.26 to 0.68 m with 280, 300 and 320 points. The worst stretch (64 to 75 s) is the one where step 3 failed: the camera looks across a lawn, every good corner is 40 m away, and only grass is near.
+  A better front end does not cure that. Recognising the place on the next round does: loops.
+
+## Step 7. What this says about a design
 
 - **Outdoors, stereo with 11 cm is a compass with a poor range finder:** $\sigma_Z=Z^2\sigma_d/(fb)$ is 0.5 m at 10 m for 0.2 px. Far points give rotation, near points translation. Keep both, weigh them by their uncertainty, throw none away by a fixed angle.
 - **Failure is the main opponent, not precision:** stairs and shaking. An IMU state with velocity bridges seconds, and must be honest about it.
@@ -198,6 +240,7 @@ Time: 6 ms per image on average, 95 % within about 20 ms, at most 37 (the keyfra
 - [ ] The baseline: its example first, then your data; count the stereo points of the first image.
 - [ ] Final *and* live, with coverage, three runs.
 - [ ] Distances against the truth *in pieces of the run*: flat, creeping, or one accident?
+- [ ] Follow points in a made-up scene without noise and compare with the *known* pixel, by age. What is left is a bug or a wrong assumption.
 - [ ] A published number for the same sensor to compare the baseline with.
 
 ## Exercises
@@ -210,7 +253,7 @@ Time: 6 ms per image on average, 95 % within about 20 ms, at most 37 (the keyfra
 ## Mirror
 | | |
 |---|---|
-| project code | `vslam/`: recordings, the live stream to the web UI, stereo odometry with a local map (`cpp/`). The baseline is in `orbslam3-dev` (GPL-3, separate) |
+| project code | `vslam/`: recordings, the live stream to the web UI, stereo and IMU odometry with a local map (`cpp/`). The baseline is in `orbslam3-dev` (GPL-3, separate) |
 | experiments | the tables above; stereo pair, lidar and ground truth of five recordings |
 | what it changed | chapter 15: which calibration errors can be seen; chapter 18: the hidden 5.5 m limit; chapter 25, case 14 |
-| next | the IMU state, so that a pose exists without corners; then loops; targets from the baseline table |
+| next | loops and relocalisation; targets from the baseline table |

@@ -67,5 +67,5 @@ The same trick returns in chapters 20 and 21: SfMLearner trains networks with th
 ## Mirror
 | | |
 |---|---|
-| project code | none yet |
+| project code | `vslam/cpp/include/vs/patch.hpp`: patches of map points, warped by the plane around the point and aligned (chapter 31, steps 5 and 6) |
 | experiment | `code/ch17_direct.py`: the exposure trap was found by our own demo failing |

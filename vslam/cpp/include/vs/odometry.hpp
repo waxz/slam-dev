@@ -6,15 +6,21 @@ namespace vs {
 struct Options {
   int max_points = 300;        // aligned per frame
   int cell = 60, per_cell = 3; // new corners: so many per square of this size
+  double corner = 1e-4;        // weakest corner taken (smaller eigenvalue, OpenCV's scale)
   int window = 8;              // keyframes whose poses the bundle adjustment moves
-  int old_keyframes = 10;      // older ones near the camera whose points are tried again
+  int old_keyframes = 30;      // older ones near the camera whose points are tried again
   double sigma = 0.6;          // pixels, of an alignment at full size
   float zncc = 0.8f;
   int min_inliers = 12;
+  bool slant = true;           // patches lie on the surface their neighbours show; false: they face the camera
+  bool imu = true;             // the inertial state; false: gyro for the prediction only
+  double blind = 0.3;          // m: without points the pose counts as known until its place is this uncertain
+  double start = 1.0;          // s of vision before the inertial state starts
+  double kf_pause = 0.4;       // s between keyframes when points are few
   double max_warp = 20;        // a patch is not used where it looks so many times larger or smaller (area)
 };
 struct FrameResult {
-  bool ok = false, keyframe = false;
+  bool ok = false, keyframe = false, blind = false;  // blind: known by the IMU alone
   int candidates = 0, matched = 0, inliers = 0, old = 0;  // old: inliers from keyframes outside the window
   double rms = 0;
   std::vector<std::array<float, 3>> tracks;
@@ -26,6 +32,8 @@ public:
   Options opt;
   Pose T;               // of camera 0 in the world, at the last frame
   Vec3 vel = Vec3::Zero();
+  Nav nav;              // with an IMU: the inertial state, and its covariance
+  Mat15 P = Mat15::Identity();
   int frame = 0;
 
   explicit StereoOdometry(const Rig &rig) { map.rig = rig; }
@@ -35,14 +43,36 @@ public:
     const Pyramid im = pyramid(r.im[0]);
     for (const Imu &s : r.imu) imu.push_back(s);
     if (map.kfs.empty()) {
+      t_first = r.t;
       add_keyframe(r, im, {}, out);
       out.ok = out.keyframe = true;
       return finish(r, out);
     }
     const double dt = r.t - t_last;
     const Pose T0 = T;
-    T.R = T.R * turn(t_last, r.t);
-    T.p += vel * dt;
+    if (map.inertial) {
+      const double s = map.rig.t_imu_minus_cam;
+      const Preint q(cut(imu, t_last + s, r.t + s), nav.bg, nav.ba, map.noise);
+      Mat15 F, Q;
+      q.jacobian(nav, map.noise, F, Q);
+      nav = q.forward(nav, map.gravity()), P = F * P * F.transpose() + Q;
+      T = nav.T * map.rig.T0i.inverse();
+    } else {
+      T.R = T.R * turn(t_last, r.t);
+      T.p += vel * dt;
+    }
+    const Nav seen0 = nav;
+    const Mat15 info = map.inertial ? Mat15(P.ldlt().solve(Mat15::Identity())) : Mat15::Zero();
+    Nav x = nav, x2;
+    Mat15 P1 = P, P2 = P;
+    auto pose = [&](std::vector<Match> &q, Pose &to, Nav &n, Mat15 &cov, double loose) {
+      if (!map.inertial) return solve(q, to, loose);
+      n = seen0;  // always from the prediction: the coarse matches are the same images
+      n.T = to * map.rig.T0i;
+      const int k = solve(q, n, seen0, info, cov, loose);
+      to = n.T * map.rig.T0i.inverse();
+      return k;
+    };
     std::vector<Match> m = candidates();
     out.candidates = (int)m.size();
     // coarse: the points of the last frame, from small images to larger ones
@@ -53,40 +83,60 @@ public:
     thin(c, 100);
     for (const int L : {3, 2}) {
       align(im, c, L, L - 1);
-      if (count(c) >= opt.min_inliers) solve(c, T, 4.0);
+      if (count(c) >= (map.inertial ? 4 : opt.min_inliers)) pose(c, T, x, P1, 4.0);
     }
     // fine: all
     thin(m, opt.max_points);
     align(im, m, 1, 0);
     out.matched = count(m);
-    out.inliers = solve(m, T, 1.0);
+    out.inliers = pose(m, T, x, P1, 1.0);
     if (out.inliers < 60) {  // blurred: what the full size does not show, the half size may
       std::vector<Match> w = m;
       align(im, w, 2, 1);
       Pose T2 = T;
-      const int n = solve(w, T2, 1.0);
-      if (n > 1.3 * out.inliers) m = w, T = T2, out.inliers = n, out.matched = count(m);
+      const int n = pose(w, T2, x2, P2, 1.0);
+      if (n > 1.3 * out.inliers) m = w, T = T2, x = x2, P1 = P2, out.inliers = n, out.matched = count(m);
     }
-    const double step = (T.p - T0.p).norm();
-    out.ok = out.inliers >= opt.min_inliers && step < std::max(0.3, 10 * dt);
-    if (!out.ok) T.p = T0.p + vel * dt, T.R = T0.R * turn(t_last, r.t);
+    if (map.inertial) {
+      if (out.inliers >= 4) {
+        nav = x, P = P1;
+      } else {
+        nav = seen0, T = nav.T * map.rig.T0i.inverse(), out.inliers = 0;
+        for (Match &q : m) q.in = false;
+      }
+      out.blind = out.inliers < opt.min_inliers;
+      out.ok = !out.blind || std::sqrt(P.block<3, 3>(3, 3).trace()) < opt.blind;
+    } else {
+      const double step = (T.p - T0.p).norm();
+      out.ok = out.inliers >= opt.min_inliers && step < std::max(0.3, 10 * dt);
+      if (!out.ok) T.p = T0.p + vel * dt, T.R = T0.R * turn(t_last, r.t);
+    }
     double e2 = 0;
+    const bool used = map.inertial ? out.inliers > 0 : out.ok;
     for (Match &q : m) {
       Point &p = map.pts[q.pt];
-      if (out.ok && q.in) {
+      if (used && q.in) {
         ++p.hits, p.age = p.last == frame - 1 ? p.age + 1 : 1, p.last = frame, e2 += q.e2;
         out.tracks.push_back({(float)q.u.x(), (float)q.u.y(), (float)p.age});
         out.old += p.kf < (int)map.kfs.size() - opt.window;
-      } else if (out.ok) {
+      } else if (used) {
         ++p.misses;
         if (p.misses > 20 && p.misses > 3 * p.hits) p.bad = true;
       }
     }
     if (out.inliers) out.rms = std::sqrt(e2 / out.inliers);
-    if (out.ok) vel = (T.p - T0.p) / dt;
+    if (map.inertial) vel = nav.v;
+    else if (out.ok) vel = (T.p - T0.p) / dt;
     else vel *= 0.95;
-    if (want_keyframe(out, r.t)) {
-      if (!out.ok) m.clear();
+    bool begin = false;
+    if (opt.imu && !map.inertial) {
+      if (!out.ok) past.clear();
+      else past.emplace_back(r.t, T * map.rig.T0i);
+      while (!past.empty() && past.front().first < r.t - 1.5 * opt.start) past.pop_front();
+      begin = !past.empty() && r.t - past.front().first >= opt.start && start_inertial(r.t);
+    }
+    if (begin || want_keyframe(out, r.t)) {
+      if (!used) m.clear();
       add_keyframe(r, im, m, out);
       out.keyframe = true;
     }
@@ -115,11 +165,13 @@ private:
   std::deque<Imu> imu;
   double t_last = 0;
   int kf_inliers = 0, kf_frame = 0;
+  double kf_t = 0, t_first = 0;
+  std::deque<std::pair<double, Pose>> past;  // of the IMU, before its state starts
   Pose kf_T;
 
   FrameResult &finish(const Record &r, FrameResult &out) {
     t_last = r.t, ++frame;
-    while (imu.size() > 2 && imu[1].t < r.t + map.rig.t_imu_minus_cam) imu.pop_front();
+    while (imu.size() > 2 && imu[1].t < std::min(kf_t, opt.imu && !map.inertial ? r.t - 1.5 * opt.start : r.t) + map.rig.t_imu_minus_cam - 0.02) imu.pop_front();
     return out;
   }
   static int count(const std::vector<Match> &m) { return (int)std::count_if(m.begin(), m.end(), [](const Match &q) { return q.s > 0; }); }
@@ -178,7 +230,7 @@ private:
     m.swap(q);
   }
 
-  // Pixels of the point's keyframe per pixel of a camera at Tc (level 0): the plane through the point that faces its keyframe.
+  // Pixels of the point's keyframe per pixel of a camera at Tc (level 0), by the plane around the point.
   bool warp(const Point &p, const Pose &Tc, Mat2 &A, int cam = 0) const {
     const Keyframe &K = map.kfs[p.kf];
     const Camera &c0 = map.rig.cam[0], &c1 = map.rig.cam[cam];
@@ -188,7 +240,7 @@ private:
     for (int i = -1; i < 2; ++i) {
       const Vec2 u = p.u + (i < 0 ? Vec2(0, 0) : Vec2(d * Vec2::Unit(i)));
       const Vec3 ray = c0.ray(u);
-      Vec3 q = Tc.R.transpose() * (K.T.R * (ray / ray.dot(p.ray)) + p.rho * (K.T.p - Tc.p));
+      Vec3 q = Tc.R.transpose() * (K.T.R * ray * (p.rho / std::max(1e-9, p.surface(ray))) + p.rho * (K.T.p - Tc.p));
       if (cam) q = map.right(q, p.rho);
       if (q.z() <= 0) return false;
       const Vec2 v = c1.project(q);
@@ -267,6 +319,82 @@ private:
     }
     return n;
   }
+  // The same with an inertial state: what the IMU predicts (hat, inverse covariance I) counts like one more measurement.
+  int solve(std::vector<Match> &m, Nav &x, const Nav &hat_, const Mat15 &I, Mat15 &cov, double loose) const {
+    const Camera &cam = map.rig.cam[0];
+    const Pose Ti0 = map.rig.T0i.inverse();
+    int n = 0;
+    for (int round = 0; round < 3; ++round) {
+      for (int it = 0; it < 8; ++it) {
+        const Pose C = x.T * Ti0;
+        const Vec15 d0 = x.minus(hat_);
+        Mat15 Jp = Mat15::Identity();
+        Jp.block<3, 3>(0, 0) = right_jacobian(d0.head<3>()).inverse();
+        Mat15 H = Jp.transpose() * I * Jp;
+        Vec15 g = Jp.transpose() * I * d0;
+        const Eigen::Matrix<double, 6, 6> L = map.lever(C).inverse();
+        for (Match &q : m) {
+          if (q.s <= 0 || (round && !q.in)) continue;
+          const Point &p = map.pts[q.pt];
+          Mat23 J;
+          Vec2 e;
+          Mat2 W;
+          residual(p, q, C, cam, J, e, W, loose);
+          const double c = std::sqrt(e.dot(W * e)), w = c < 1.5 ? 1 : 1.5 / c;
+          Eigen::Matrix<double, 2, 6> D;
+          D << J * hat(map.at(p, C)), -p.rho * J * C.R.transpose();
+          D = D * L;
+          H.block<6, 6>(0, 0) += w * D.transpose() * W * D, g.head<6>() += w * D.transpose() * W * e;
+        }
+        const auto f = H.ldlt();
+        const Vec15 d = -f.solve(g);
+        if (!d.allFinite()) return 0;
+        x = x.plus(d);
+        cov = f.solve(Mat15::Identity());
+        if (d.head<9>().norm() < 1e-6) break;
+      }
+      n = 0;
+      const Pose C = x.T * Ti0;
+      for (Match &q : m) {
+        if (q.s <= 0) continue;
+        const Point &p = map.pts[q.pt];
+        Mat23 J;
+        Vec2 e;
+        Mat2 W;
+        residual(p, q, C, cam, J, e, W, loose);
+        q.e2 = e.dot(W * e), q.in = q.e2 < 9.21 && map.at(p, C).z() > 0, n += q.in;
+      }
+    }
+    return n;
+  }
+  // The inertial state from the last second of vision. Stereo gives the scale, so a parabola through the places is enough: its curvature
+  // is the acceleration, and what the accelerometer shows beyond that is gravity. The bundle adjustment does the rest.
+  bool start_inertial(double t) {
+    const double a = past.front().first, s = map.rig.t_imu_minus_cam;
+    Eigen::MatrixXd A(past.size(), 3), Y(past.size(), 3);
+    Vec3 f = Vec3::Zero();
+    int n = 0;
+    for (size_t i = 0; i < past.size(); ++i) {
+      const double x = past[i].first - t;
+      A.row(i) << 1, x, 0.5 * x * x;
+      Y.row(i) = past[i].second.p.transpose();
+      for (const Imu &q : cut(imu, past[i].first + s, past[i].first + s + 1e-6)) f += past[i].second.R * q.acc, ++n;
+    }
+    if (n < 10 || imu.empty() || imu.front().t > a + s) return false;
+    const Eigen::Matrix3d X = A.colPivHouseholderQr().solve(Y);
+    const Vec3 up = (f / n - Vec3(X.row(2).transpose()));
+    if (std::abs(up.norm() - 9.81) > 2) return false;
+    map.Rg = Eigen::Quaterniond::FromTwoVectors(Vec3::UnitZ(), up.normalized()).toRotationMatrix();
+    map.g_var[0] = map.g_var[1] = 0.05 * 0.05 / map.keep;
+    map.inertial = true;
+    Vec9 var;
+    var << Vec3::Constant(0.25), Vec3::Constant(4e-4), Vec3::Constant(0.09);
+    for (Keyframe &k : map.kfs) k.v = X.row(1).transpose() + (std::max(k.t, a) - t) * X.row(2).transpose(), k.nav_var = var / map.keep;
+    nav = Nav();
+    nav.T = T * map.rig.T0i, nav.v = X.row(1).transpose();
+    past.clear();
+    return true;
+  }
   void residual(const Point &p, const Match &q, const Pose &P, const Camera &cam, Mat23 &J, Vec2 &e, Mat2 &W, double loose) const {
     e = cam.project(map.at(p, P), &J) - q.u;
     const Vec2 a = J * (P.R.transpose() * (map.kfs[p.kf].T.p - P.p));  // how the pixel moves with the inverse distance
@@ -274,8 +402,14 @@ private:
     W = (Mat2::Identity() * s * s + p.var * a * a.transpose()).inverse();
   }
 
-  bool want_keyframe(const FrameResult &out, double) const {
-    if (!out.ok || out.inliers < 80) return true;
+  bool want_keyframe(const FrameResult &out, double t) const {
+    if (map.inertial) {
+      if (t - kf_t > 1) return true;  // the IMU's share grows with the time between keyframes
+      if (out.inliers < 80 && t - kf_t > opt.kf_pause) return true;
+      if (out.inliers < 80 && kf_inliers < 100) return false;  // the last one found little: no better a moment later
+    } else if (!out.ok || out.inliers < 80) {
+      return true;
+    }
     if (frame - kf_frame < 3) return false;
     const Pose D = kf_T.inverse() * T;
     const double angle = Eigen::AngleAxisd(D.R).angle();
@@ -355,6 +489,8 @@ private:
     map.kfs.emplace_back();
     Keyframe &K = map.kfs.back();
     K.id = (int)map.kfs.size() - 1, K.t = r.t, K.T = T, K.im = im;
+    K.v = nav.v, K.bg = nav.bg, K.ba = nav.ba;
+    if (K.id) K.imu = cut(imu, kf_t + map.rig.t_imu_minus_cam, r.t + map.rig.t_imu_minus_cam);
     const Camera &c0 = map.rig.cam[0];
     const int nx = c0.w / opt.cell, ny = c0.h / opt.cell;
     cv::Mat taken(c0.h, c0.w, CV_8U, cv::Scalar(0));
@@ -381,7 +517,7 @@ private:
     corners.get();
     double top;
     cv::minMaxLoc(score, nullptr, &top);
-    const double low = std::max(1e-4, 0.002 * top);
+    const double low = std::max(opt.corner, 20 * opt.corner * top);
     for (int y = 0; y < ny; ++y)
       for (int x = 0; x < nx; ++x) {
         int &h = have[y * nx + x];
@@ -410,8 +546,11 @@ private:
         }
       }
     if (map.kfs.size() > 1) map.adjust(opt.window);
+    if (opt.slant)
+      for (int k = std::max(0, K.id - 1); k <= K.id; ++k) map.slants(k);
     T = map.kfs.back().T;
-    kf_T = T, kf_frame = frame;
+    if (map.inertial) nav = map.nav(K.id), P = map.last_P;
+    kf_T = T, kf_frame = frame, kf_t = r.t;
     kf_inliers = (int)K.obs.size();
   }
 };

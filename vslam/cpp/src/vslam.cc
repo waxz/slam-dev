@@ -29,14 +29,14 @@ int main(int c, char **v) {
     const Pose start = rig.T0i.inverse();  // the world: the IMU at the first image
     auto pick = [&](const char *n, auto &x) { if (set.count(n)) x = set[n], set.erase(n); };
     pick("max_points", vo.opt.max_points), pick("cell", vo.opt.cell), pick("per_cell", vo.opt.per_cell), pick("window", vo.opt.window), pick("old_keyframes", vo.opt.old_keyframes);
-    pick("sigma", vo.opt.sigma), pick("zncc", vo.opt.zncc), pick("max_warp", vo.opt.max_warp), pick("stereo_s", vo.map.stereo_s), pick("soft_p", vo.map.soft_p), pick("soft_r", vo.map.soft_r), pick("soft_max", vo.map.soft_max);
+    pick("sigma", vo.opt.sigma), pick("zncc", vo.opt.zncc), pick("imu", vo.opt.imu), pick("corner", vo.opt.corner), pick("slant", vo.opt.slant), pick("blind", vo.opt.blind), pick("start", vo.opt.start), pick("kf_pause", vo.opt.kf_pause), pick("keep", vo.map.keep), pick("n_gyro", vo.map.noise.gyro), pick("n_acc", vo.map.noise.acc), pick("w_gyro", vo.map.noise.gyro_walk), pick("w_acc", vo.map.noise.acc_walk), pick("max_warp", vo.opt.max_warp), pick("stereo_s", vo.map.stereo_s), pick("soft_p", vo.map.soft_p), pick("soft_r", vo.map.soft_r), pick("soft_max", vo.map.soft_max);
     if (!set.empty()) return std::cerr << "no option " << set.begin()->first << "\n", 2;
-    out.json(10, "{\"label\": \"vslam stereo (ours)\", \"cam\": 0, \"gravity\": false}");
+    out.json(10, "{\"label\": \"vslam stereo + IMU (ours)\", \"cam\": 0, \"gravity\": false}");
     CamReader in(rec);
     Record r;
     std::ofstream live, info;
     if (!prefix.empty()) live.open(prefix + ".live.txt"), info.open(prefix + ".info.txt"), live.precision(12), info.precision(12);
-    size_t n = 0, lost = 0;
+    size_t n = 0, lost = 0, blind = 0;
     double sum = 0, worst = 0, t0 = -1;
     std::vector<double> ms;
     while (in.next(r)) {
@@ -45,12 +45,12 @@ int main(int c, char **v) {
       const auto a = std::chrono::steady_clock::now();
       const FrameResult f = vo.process(r);
       const double m = std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - a).count();
-      ms.push_back(m), sum += m, worst = std::max(worst, m), ++n, lost += !f.ok;
+      ms.push_back(m), sum += m, worst = std::max(worst, m), ++n, lost += !f.ok, blind += f.blind;
       const Pose B = start * vo.T * rig.T0i;
       if (live.is_open()) {
         const Eigen::Quaterniond q(B.R);
         live << r.t + rig.t_imu_minus_cam << ' ' << B.p.transpose() << ' ' << q.x() << ' ' << q.y() << ' ' << q.z() << ' ' << q.w() << '\n';
-        info << r.t << ' ' << f.ok << ' ' << f.keyframe << ' ' << f.candidates << ' ' << f.matched << ' ' << f.inliers << ' ' << f.old << ' ' << f.rms << ' ' << m << '\n';
+        info << r.t << ' ' << f.ok << ' ' << f.keyframe << ' ' << f.candidates << ' ' << f.matched << ' ' << f.inliers << ' ' << f.old << ' ' << f.rms << ' ' << m << ' ' << f.blind << ' ' << vo.nav.v.transpose() << ' ' << vo.nav.bg.transpose() << ' ' << vo.nav.ba.transpose() << ' ' << vo.map.gravity().transpose() << ' ' << std::sqrt(vo.P.block<3, 3>(3, 3).trace()) << '\n';
       }
       if (out.f) {
         out.frame(r.t, B, f.ok, m, f.tracks);
@@ -79,7 +79,7 @@ int main(int c, char **v) {
     if (!rows.empty()) out.send(13, r.t, rows.data(), rows.size() * 8);
     std::sort(ms.begin(), ms.end());
     std::ostringstream j;
-    j << "{\"frames\": " << n << ", \"lost\": " << lost << ", \"keyframes\": " << vo.map.kfs.size() << ", \"points\": " << vo.map.pts.size() << ", \"ms_mean\": " << sum / std::max<size_t>(n, 1)
+    j << "{\"frames\": " << n << ", \"lost\": " << lost << ", \"blind\": " << blind << ", \"keyframes\": " << vo.map.kfs.size() << ", \"points\": " << vo.map.pts.size() << ", \"ms_mean\": " << sum / std::max<size_t>(n, 1)
       << ", \"ms_95\": " << (ms.empty() ? 0 : ms[ms.size() * 95 / 100]) << ", \"ms_max\": " << worst << ", \"stopped\": " << (clock.stopped ? "true" : "false") << "}";
     out.json(14, j.str());
     std::cout << j.str() << std::endl;
