@@ -1,0 +1,98 @@
+// Finding old places, the pose graph, and both together after a stretch in the dark.
+#include <cstdio>
+#include "room.hpp"
+
+static void test_graph() {
+  const Vec3 up = Vec3(0.05, -1, 0.1).normalized();
+  std::mt19937 g(3);
+  std::normal_distribution<double> N;
+  const int K = 200;
+  std::vector<Pose> truth, T;
+  for (int k = 0; k < K; ++k) {
+    const double a = 4 * M_PI * k / K;  // two rounds
+    truth.emplace_back(Exp(a * up) * Exp(Vec3(0.05 * std::sin(k), 0, 0.03 * std::cos(k))), Vec3(8 * std::cos(a), 0.3 * std::sin(a), 8 * std::sin(a)));
+  }
+  std::vector<Edge> e;
+  T.push_back(truth[0]);
+  for (int k = 1; k < K; ++k) {
+    Pose Z = truth[k - 1].inverse() * truth[k];
+    Z.p += Vec3(0.004, 0, 0.002) + 0.003 * Vec3(N(g), N(g), N(g));
+    const Mat3 R = Exp((0.002 + 0.001 * N(g)) * up) * (T.back().R * Z.R);  // the heading drifts, one way
+    Z.R = T.back().R.transpose() * R;
+    T.push_back(Pose(R, T.back() * Z.p));
+    e.push_back({k - 1, k, Z, 0.006, 0.0025, false});
+  }
+  auto worst = [&](const std::vector<Pose> &X) {
+    double w = 0;
+    for (int k = 0; k < K; ++k) w = std::max(w, (X[k].p - truth[k].p).norm());
+    return w;
+  };
+  std::vector<Pose> same = T;
+  CHECK(relax(same, e, up).after < 1e-12 && std::abs(worst(same) - worst(T)) < 1e-9);  // nothing to correct
+  for (int k = 100; k < K; k += 10) e.push_back({k - 100, k, truth[k - 100].inverse() * truth[k], 0.02, 0.002, true});
+  std::vector<Pose> A = T;
+  const GraphReport r = relax(A, e, up, 20);
+  Pose wrong = truth[20].inverse() * truth[160];
+  wrong.p += Vec3(3, 0, 2);
+  e.push_back({20, 160, wrong, 0.02, 0.002, true});
+  std::vector<Pose> B = T;
+  relax(B, e, up, 40);
+  std::printf("pose graph: drift %.2f m, with loops %.2f m, with a false one among them %.2f m\n", worst(T), worst(A), worst(B));
+  CHECK(worst(T) > 1 && worst(A) < 0.25 * worst(T) && worst(B) < 0.3 * worst(T) && r.after < 0.3 * r.before);
+  for (int k = 0; k < K; ++k) CHECK(std::abs((A[k].R.transpose() * up).dot(T[k].R.transpose() * up) - 1) < 1e-9);  // roll and pitch stay
+}
+
+static void test_places() {
+  const Rig r = rig();
+  Places P;
+  std::vector<Looks> L;
+  auto view = [&](double t, double roll) {
+    Pose T = path(t);
+    T.R = T.R * Exp(Vec3(0, 0, roll));
+    return look(see(r.cam[0], T), r.cam[0], T.R.transpose() * Vec3::UnitY());
+  };
+  for (int k = 0; k < 24; ++k) P.add(view(0.5 * k, 0));
+  int right = 0;
+  for (int k = 0; k < 24; k += 3) {
+    const auto f = P.find(view(0.5 * k + 0.08, 0.4), 24);  // a little further on, the head tilted by 23 degrees
+    right += !f.empty() && std::abs(f[0].second - k) <= 1 && f[0].first >= 12;
+  }
+  std::printf("places: %d of 8 found, with a tilted camera\n", right);
+  CHECK(right >= 7);
+}
+
+static void test_dark_walk() {
+  const Rig r = rig();
+  const double dt = 1 / 15.0;
+  double err[2];
+  for (const int with : {0, 1}) {
+    StereoOdometry vo(r);
+    vo.opt.imu = false;  // without accelerometer the dark costs metres
+    vo.opt.loops = with, vo.opt.loop_gap = 5;
+    for (int k = 0; k < 245; ++k) {  // a round takes 12.6 s
+      Record q = shot(r, k < 205 ? k : k + 25, dt);  // in the dark the camera is moved on by 1.7 s
+      q.t = k * dt;
+      for (Imu &i : q.imu) i.t += k * dt - (k < 205 ? k : k + 25) * dt;
+      if (k >= 205 && k < 228)
+        for (cv::Mat &m : q.im) m = cv::Mat(m.size(), m.type(), cv::Scalar(5));
+      vo.process(q);
+    }
+    err[with] = ((path(0).inverse() * path((244 + 25) * dt)).inverse() * vo.T).p.norm();
+    CHECK(with ? !vo.loops.empty() : vo.loops.empty());
+    if (with) {
+      double w = 0;
+      for (auto &s : vo.trail)
+        if (s.ok) w = std::max(w, ((path(0).inverse() * path(s.t < 204.5 * dt ? s.t : s.t + 25 * dt)).inverse() * vo.corrected(s)).p.norm());
+      std::printf("carried away in the dark: %.2f m off without loops, %.3f m with %zu; corrected path at most %.3f m off\n", err[0], err[1], vo.loops.size(), w);
+      CHECK(w < 0.15);
+    }
+  }
+  CHECK(err[0] > 0.2 && err[1] < 0.08);
+}
+int main() {
+  test_graph();
+  test_places();
+  test_dark_walk();
+  std::printf(failures ? "FAILED\n" : "all tests passed\n");
+  return failures != 0;
+}

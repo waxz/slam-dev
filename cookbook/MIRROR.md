@@ -27,7 +27,7 @@ Check: `python cookbook/code/check_mirror.py` finds dead links, missing Mirror t
 | 12 IMU | `lidar3d_slam/cpp/include/l3d/frontend.hpp` | `lidar3d_slam/README.md` | gyro only |
 | 13 lidar-inertial | `lidar3d_slam/cpp/src/slam3d.cc`, `lidar3d_slam/cpp/src/slam3d_fastmq.cc` | `docs/glim_lessons.md` | in use |
 | 15–21 cameras | – | demos; real stereo data in chapter 31 | next stage of the project |
-| 16, 31 visual SLAM in practice | `vslam/cpp/` (`patch.hpp`, `map.hpp`, `imu.hpp`, `odometry.hpp`), `vslam/tools/score.py`, `vslam/vso.py` (baseline: `orbslam3-dev`) | `cookbook/code/ch31_stereo_vo.py`, `cookbook/code/ch31_stereo_calib.py` | stereo + IMU odometry with a local map runs; loops next |
+| 16, 31 visual SLAM in practice | `vslam/cpp/` (`patch.hpp`, `map.hpp`, `imu.hpp`, `place.hpp`, `graph.hpp`, `odometry.hpp`), `vslam/tools/score.py`, `vslam/vso.py` (baseline: `orbslam3-dev`) | `cookbook/code/ch31_stereo_vo.py`, `cookbook/code/ch31_stereo_calib.py` | stereo + IMU with loops and global adjustment runs, better than ORB-SLAM3 on the five recordings; faults and an unseen recording next |
 | 32 calibration | `vslam/tools/calib.py`, `vslam/cpp/include/vs/camera.hpp` | `vslam/tests/test_calib.py` | in use |
 | 22 robust | `lidar3d_slam/cpp/include/l3d/backend.hpp` | – | gates only |
 | 23 degeneracy | `lio/tools/diagnose.py` | `docs/glim_lessons.md` | in use |
@@ -55,6 +55,7 @@ Check: `python cookbook/code/check_mirror.py` finds dead links, missing Mirror t
 - Old keyframes held *fixed* in a local bundle adjustment hand on their scale: 7 % in 160 s, against the stereo pair. Hold them softly (16, 31).
 - A patch bent as if its surface faced the camera is off by half a pixel after eight keyframes, without any noise. The neighbours' distances give the slant and halve it (17, 31).
 - Reusing points of 30 earlier keyframes instead of 10 removed the creeping scale (31).
+- After a loop, adjusting the whole map cuts the final error by half to two thirds against the pose graph alone (14, 16, 31).
 - ORB-SLAM3's fisheye mode ignores points beyond 5.5 m on an 11 cm pair (18, 31).
 - The median residual against its own level tells a bad match; the RMS does not (30).
 - A pose correction is not a motion; a wider search when lost does harm (25, 28).

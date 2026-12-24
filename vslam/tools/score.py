@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""score.py REC.cam PREFIX [PREFIX ...]: runs of `vslam` (PREFIX.live.txt, .kf.txt) against the ground truth of REC.json.
+"""score.py REC.cam PREFIX [PREFIX ...]: runs of `vslam` (PREFIX.live.txt, .final.txt) against the ground truth of REC.json.
 
 ATE after a rigid alignment without scale, every frame counted; the error inside 10 m pieces; the scale a free alignment would choose (1: distances are right)."""
 import json
@@ -42,7 +42,7 @@ def score(rec, path):
 
 if __name__ == "__main__":
     for p in sys.argv[2:]:
-        for kind in ("live", "kf"):
+        for kind in ("live", "final"):
             f = Path(f"{p}.{kind}.txt")
             if f.exists():
                 r = score(sys.argv[1], f)

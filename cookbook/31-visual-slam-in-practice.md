@@ -223,7 +223,49 @@ quad-hard 0.33 → 0.29, math-hard 0.84 → 1.05). Kept because it is right wher
 - **What is left on the quads** is heading, about 1° now and then, and it is mostly chance: quad-medium gives 0.26 to 0.68 m with 280, 300 and 320 points. The worst stretch (64 to 75 s) is the one where step 3 failed: the camera looks across a lawn, every good corner is 40 m away, and only grass is near.
   A better front end does not cure that. Recognising the place on the next round does: loops.
 
-## Step 7. What this says about a design
+## Step 7. Loops, and the whole map at once
+
+**Finding an old place** (`vslam/cpp/include/vs/place.hpp`). Each keyframe gets 800 ORB descriptors. They are turned to *gravity* instead of to the corner's own brightness: a tilted head does not matter, and lying and standing structures stay different. Six 16-bit pieces of each descriptor are keys of hash tables; whoever shares a piece and differs in at most 45 of 256 bits gives a vote. No vocabulary to train or to ship.
+
+**Three tests before the map is touched** (chapter 14: a false loop is worse than none):
+
+1. corners alike in both images, with depth from the pair, give one pose (P3P, RANSAC, at least 10 and 30 %);
+2. the *old map's patches* are aligned in the *new image* from that pose, as in tracking: at least 40 must fit, and half of those found;
+3. the camera would have to stand upright as the accelerometer says, within 2°.
+
+On four recordings, three runs each: 630 loops accepted, compared with the ground truth afterwards: **none false** (relative place off by 0.1 m typically, 0.5 m at most).
+
+**Correcting.** A pose graph in place and heading only; roll and pitch are measured (`graph.hpp`, chapter 9). Points hang on their keyframes as direction and distance, so they come along by themselves. Then the old points seen now are entered as observations of the new keyframe: from here on bundle adjustment holds the two visits together.
+
+**Is a global bundle adjustment worth it?** Asked cheaply first: by brute force, once, after the last image.
+
+| final path, m (within 10 m, cm) | pose graph only | + whole map adjusted |
+|---|---|---|
+| quad-easy | 0.24 (5.1) | **0.08** (1.4) |
+| quad-hard | 0.20 (7.3) | **0.12** (2.6) |
+
+The pose graph spreads an error over the path; the pixels say where it belongs. So it was built properly: on a copy of the map, in the background, 1.7 s for 400 keyframes, 7 s for 640 while the tracking runs. The result is merged at a moment of the *recording* that is fixed when it starts, and waited for if need be. So the same recording gives the same path, bit for bit, on a slow or a fast computer. (ORB-SLAM3 merges when it happens to be ready: no two of our runs of it were alike.)
+
+**Result.** ATE in metres, median (smallest to largest) of three runs, all of the path covered:
+
+| | step 6, live | now, live | now, **final** | ORB-SLAM3, final, better variant |
+|---|---|---|---|---|
+| quad-easy | 0.42 | 0.32 (0.26–0.36) | **0.09** (0.08–0.09) | 0.17 |
+| quad-medium | 0.46 | 0.17 (0.17–0.20) | **0.11** (0.10–0.11) | 0.32 |
+| quad-hard | 0.38 | 0.16 (0.15–0.21) | **0.12** (0.10–0.12) | 0.29 |
+| math-hard | 0.66 | 0.58 (0.57–0.68) | **0.48** (0.47–0.53) | 0.92 |
+| stairs | 0.09 | 0.07 (0.07–0.10) | 0.08 (0.07–0.10) | 0.08 (two of three crashed) |
+
+The lidar (`slam3d`) has 0.05 to 0.07. About 9 ms per image, 95 % within about 40 ms, single images up to 90; once, at the start, 0.2 s. Played faster than real time, it may also wait for the background.
+
+- **These settings were chosen on these five recordings.** What they are worth elsewhere, a recording never used must show.
+- *Live and final are different promises.* On quad-easy the live path is up to 1.7 m from the final one before second 100. That is the first time the camera comes back to an old view, and the loop is found then. No program can close a loop before there is one.
+- *Tried and dropped:* the *oldest* place that looks right instead of the best looking (less drift in it, one would think): quads the same, math-hard live 1.10 instead of 0.58 m.
+- *Keep the old map's shape.* Until here each older keyframe could move by itself in the local bundle adjustment, and corrected paths were rougher than live ones (7 to 10 cm within 10 m against 4 to 6). Neighbours are now tied to each other (3 mm + 1 % of the way, 1 mrad).
+- **Lost and found:** in the made-up room the camera is carried on in the dark, no accelerometer: 2.60 m off without loops, 0.01 m with one (`tests/test_loop.cc`). There is no separate relocalisation: the odometry goes on, and the first place it knows pulls it back.
+- Math-hard's distances stay 2 % too long. Every version shows it, there and only there: a hint at that day's calibration, not yet followed.
+
+## Step 8. What this says about a design
 
 - **Outdoors, stereo with 11 cm is a compass with a poor range finder:** $\sigma_Z=Z^2\sigma_d/(fb)$ is 0.5 m at 10 m for 0.2 px. Far points give rotation, near points translation. Keep both, weigh them by their uncertainty, throw none away by a fixed angle.
 - **Failure is the main opponent, not precision:** stairs and shaking. An IMU state with velocity bridges seconds, and must be honest about it.
@@ -241,6 +283,7 @@ quad-hard 0.33 → 0.29, math-hard 0.84 → 1.05). Kept because it is right wher
 - [ ] Final *and* live, with coverage, three runs.
 - [ ] Distances against the truth *in pieces of the run*: flat, creeping, or one accident?
 - [ ] Follow points in a made-up scene without noise and compare with the *known* pixel, by age. What is left is a bug or a wrong assumption.
+- [ ] Every accepted loop against the truth: count the false ones.
 - [ ] A published number for the same sensor to compare the baseline with.
 
 ## Exercises
@@ -253,7 +296,7 @@ quad-hard 0.33 → 0.29, math-hard 0.84 → 1.05). Kept because it is right wher
 ## Mirror
 | | |
 |---|---|
-| project code | `vslam/`: recordings, the live stream to the web UI, stereo and IMU odometry with a local map (`cpp/`). The baseline is in `orbslam3-dev` (GPL-3, separate) |
+| project code | `vslam/`: recordings, the live stream to the web UI, stereo-inertial SLAM (`cpp/`). The baseline is in `orbslam3-dev` (GPL-3, separate) |
 | experiments | the tables above; stereo pair, lidar and ground truth of five recordings |
 | what it changed | chapter 15: which calibration errors can be seen; chapter 18: the hidden 5.5 m limit; chapter 25, case 14 |
-| next | loops and relocalisation; targets from the baseline table |
+| next | faults (dropped, dark, blurred images, one camera dead); a recording never used |

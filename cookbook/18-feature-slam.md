@@ -65,6 +65,6 @@ Blank walls, blur, darkness (TartanAir's hard sequences: 13–25 % success), pur
 | | |
 |---|---|
 | our baseline | [orbslam3-dev](https://github.com/waxz/orbslam3-dev): headless, no ROS; chapter 31 |
-| project code | the 2-D and 3-D front ends match against a *local* map: that is mid-term association; our loops are the long-term one |
+| project code | `vslam/cpp`: places by hashed descriptors, loops proven by patches, global adjustment (chapter 31, step 7). For the lidar, the 2-D and 3-D front ends match against a *local* map: that is mid-term association; our loops are the long-term one |
 | idea to test | covisibility instead of distance for choosing submap neighbours |
 | licence | GPLv3: read and learn, do not copy into slam-dev (MIT) |

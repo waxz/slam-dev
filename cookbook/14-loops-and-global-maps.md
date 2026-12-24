@@ -81,6 +81,6 @@ The advantage lies in GLIM's odometry, in one stretch of 100 s. One day of tests
 ## Mirror
 | | |
 |---|---|
-| project code | `CombinedDetector`, `ICPVerifier`, `chain_ok`, `consistent` in `l3d/backend.hpp` |
+| project code | camera: `vslam/cpp/include/vs/place.hpp`, `graph.hpp` (chapter 31, step 7). Lidar: `CombinedDetector`, `ICPVerifier`, `chain_ok`, `consistent` in `l3d/backend.hpp` |
 | experiments | `docs/cases/backend3d.md`; `lio/tools/l3d_backend_audit.py`; `lio/tools/l3d_backend_eval.py` |
 | state | case closed for Newer College; reopen it for longer runs, where drift exceeds registration error |
