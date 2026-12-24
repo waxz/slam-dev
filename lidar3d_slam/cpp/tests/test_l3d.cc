@@ -422,7 +422,120 @@ static void test_gyro_timing() {
     CHECK((q - ref).norm() < 1e-4);
 }
 
+// Sweeps are missing after a frame: the prediction covers the whole gap, the
+// frame's own points keep their times, and the learned velocity stays that of
+// one sweep.
+static void test_gap_prediction() {
+  const Vec3 w(0, 0, 0.8), v(1.5, 0.2, 0); // body rates and velocity
+  auto pose = [&](double t) { // integrates both over fine steps
+    Mat4 T = Mat4::Identity();
+    for (int i = 0; i < (int)std::lround(t * 1000); ++i)
+      T = T * makeT(expSO3(w * 0.001), v * 0.001);
+    return T;
+  };
+  auto frame = [&](int k, double next) {
+    Frame f;
+    f.index = k, f.stamp = 0.1 * k, f.span = 0.1;
+    for (int i = 0; i <= (int)std::lround(next * 100); ++i)
+      f.imu.push_back({0.01 * i, w, Vec3::Zero()});
+    return f;
+  };
+  ImuOdometry o{Params()};
+  const double ref = 0.5;
+  const Frame a = frame(0, 0.1), b = frame(1, 0.5), c = frame(6, 0.1); // 2..5 missing
+  o.predict(a, b, ref);
+  o.feedback(b, inv(pose(0.05)) * pose(0.15));
+  const Mat4 want = inv(pose(0.15)) * pose(0.65), got = o.predict(b, c, ref);
+  CHECK(rotAngle(inv(want) * got) < 1e-3);
+  CHECK((trans(got) - trans(want)).norm() < 0.2); // 0.75 m of motion; one sweep of it is 0.6 m off
+  std::vector<double> t;
+  std::vector<Mat3> R;
+  CHECK(o.rotation_curve(b, t, R) && std::abs(t.back() - 0.1) < 1e-9);
+  const double before = trans(o.last).norm();
+  o.feedback(c, want);
+  CHECK(std::abs(trans(o.last).norm() - before) < 0.02);
+  Frame d = frame(7, 0.1); // no points, no span: not a gap
+  d.span = 1e-6;
+  o.predict(c, d, ref);
+  o.feedback(d, inv(pose(0.65)) * pose(0.75));
+  CHECK(trans(o.predict(d, frame(8, 0.1), ref)).norm() < 0.2);
+  CHECK(o.rotation_curve(d, t, R) && std::abs(t.back() - 0.1) < 1e-9);
+}
+
+// A sweep without a match stays out of the map and is no keyframe; when the
+// loss lasts one is inserted; the correction afterwards is not a velocity.
+static void test_lost_sweeps() {
+  std::mt19937 g(7);
+  const Cloud world = voxel_centroid(room(g), 0.1);
+  auto run = [&](int skip, int n_lost, double rmax, std::vector<SweepInfo> &info, int &reseeded, size_t &kfs) {
+    Params p;
+    for (const char *q : {"odometry=constvel", "lost=coast", "lost_spread=1", "pre.voxel=0.1", "map.voxel=0.5",
+                          "kf.dist=0.01", "be.detector=radius"})
+      p.set(q);
+    p.num["lost_skip"] = skip, p.num["pre.rmax"] = rmax;
+    SlamPipeline pipe(p);
+    Mat4 last = Mat4::Identity();
+    for (int k = 0; k < 12 + n_lost; ++k) {
+      const Mat4 T = makeT(Mat3::Identity(), Vec3(0.02 * k, 0, 0));
+      Frame f;
+      f.index = k, f.stamp = 0.1 * k, f.span = 0.1;
+      const bool bad = k >= 6 && k < 6 + n_lost;
+      for (const Vec3 &q : world) // bad: far outside the room
+        f.points.push_back(apply(inv(T), q) + (bad ? Vec3(30, 5.0 * (k % 7), 0) : Vec3(Vec3::Zero()))), f.frac.push_back(0.5);
+      last = inv(T) * pipe.process(f);
+    }
+    info = pipe.info, reseeded = pipe.reseeded, kfs = pipe.backend->kfs.size();
+    return trans(last).norm();
+  };
+  std::vector<SweepInfo> i;
+  int seeds;
+  size_t kf_all, kf_skip;
+  run(0, 3, 100, i, seeds, kf_all);
+  CHECK(i[6].lost && i[6].mapped);
+  const double e = run(20, 3, 100, i, seeds, kf_skip);
+  for (int k = 6; k < 9; ++k)
+    CHECK(i[k].lost && !i[k].mapped);
+  CHECK(!i[9].lost && i[9].mapped && seeds == 0 && e < 0.04);
+  CHECK(kf_skip + 3 <= kf_all);
+  run(4, 6, 100, i, seeds, kf_skip);
+  CHECK(!i[9].mapped && i[10].mapped && seeds == 1);
+  run(2, 6, 20, i, seeds, kf_skip); // out of range: empty sweeps start no map
+  CHECK(seeds == 0 && !i[12].lost);
+}
+
+// A sweep of random points among the walls can converge. Its residual is far
+// above the usual level: refused with fit_ratio, taken without it.
+static void test_misfit() {
+  std::mt19937 g(11);
+  const Cloud world = voxel_centroid(room(g), 0.1);
+  auto run = [&](double ratio, SweepInfo &bad, SweepInfo &after) {
+    Params p;
+    for (const char *q : {"odometry=constvel", "lost=coast", "pre.voxel=0.1", "map.voxel=0.5", "match.planarity=0.5", "backend=0"})
+      p.set(q);
+    p.num["fit_ratio"] = ratio;
+    SlamPipeline pipe(p);
+    std::mt19937 h(3);
+    std::normal_distribution<double> n(0, 0.01), wild(0, 0.25);
+    for (int k = 0; k < 16; ++k) {
+      Frame f;
+      f.index = k, f.stamp = 0.1 * k, f.span = 0.1;
+      auto &d = k == 14 ? wild : n;
+      for (const Vec3 &q : world)
+        f.points.push_back(q + Vec3(d(h), d(h), d(h))), f.frac.push_back(0.5);
+      pipe.process(f);
+    }
+    bad = pipe.info[14], after = pipe.info[15];
+    return pipe.misfits;
+  };
+  SweepInfo bad, after;
+  CHECK(run(0, bad, after) == 0 && !bad.lost);
+  CHECK(run(2.4, bad, after) == 1 && bad.lost && !bad.mapped && !after.lost);
+}
+
 int main() {
+  test_misfit();
+  test_gap_prediction();
+  test_lost_sweeps();
   test_se3();
   test_kdtree();
   test_ivox();

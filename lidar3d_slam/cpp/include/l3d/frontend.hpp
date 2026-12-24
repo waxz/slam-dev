@@ -177,12 +177,21 @@ struct ImuOdometry : IOdometry {
     const Vec3 t = rot(last).transpose() * trans(last);
     return makeT(pr.R, t);
   }
-  // gyro integral of a sweep from the fraction a to the fraction b
-  Pred part(const Frame &f, double a, double b) const {
+  // A frame's samples run to the start of the next sweep that arrived. When
+  // sweeps are missing in between, that is not the end of its own points. The
+  // measure is the longest sweep seen: an empty or cut one has a short span.
+  double sweep = 0;
+  bool gap_after(const Frame &f) const {
+    return sweep > 0 && !f.imu.empty() && f.imu.back().t > 1.5 * sweep;
+  }
+  double sweep_end(const Frame &f) const {
+    return f.imu.empty() ? 0.0 : gap_after(f) ? sweep : f.imu.back().t;
+  }
+  // gyro integral of a frame from the time ta to tb after its stamp
+  Pred part(const Frame &f, double ta, double tb) const {
     Pred o;
     if (f.imu.size() < 2)
       return o;
-    const double T = f.imu.back().t, ta = a * T, tb = b * T;
     for (size_t i = 0; i + 1 < f.imu.size(); ++i) {
       const double t0 = std::max(ta, f.imu[i].t),
                    t1 = std::min(tb, f.imu[i + 1].t);
@@ -195,14 +204,21 @@ struct ImuOdometry : IOdometry {
     return o;
   }
   Pred between; // of the last predict(), for feedback()
+  double steps = 1; // sweeps that the last predict() covers
   Mat4 predict(const Frame &prev, const Frame &cur, double ref) override {
-    const Pred a = part(prev, ref, 1.0), b = part(cur, 0.0, ref);
+    sweep = std::max({sweep, prev.span, cur.span});
+    const Pred a = part(prev, ref * sweep_end(prev),
+                        prev.imu.empty() ? 0.0 : prev.imu.back().t),
+               b = part(cur, 0.0, ref * sweep_end(cur));
     between = Pred();
+    steps = 1;
     if (!a.ok || !b.ok)
       return last;
     between.R = a.R * b.R, between.dt = a.dt + b.dt;
     between.ok = between.dt > 0.02;
-    return makeT(between.R, rot(last).transpose() * trans(last));
+    if (gap_after(prev)) // the last velocity over the whole gap
+      steps = between.dt / sweep;
+    return makeT(between.R, steps * (rot(last).transpose() * trans(last)));
   }
   bool rotation_curve(const Frame &f, std::vector<double> &t,
                       std::vector<Mat3> &R) const override {
@@ -210,10 +226,11 @@ struct ImuOdometry : IOdometry {
       return false;
     t.assign(1, f.imu[0].t), R.assign(1, Mat3::Identity());
     for (size_t i = 0; i + 1 < f.imu.size(); ++i) {
-      const double dt = f.imu[i + 1].t - f.imu[i].t;
+      const double te = std::min(f.imu[i + 1].t, sweep_end(f)),
+                   dt = te - f.imu[i].t;
       if (dt <= 0)
         continue;
-      t.push_back(f.imu[i + 1].t);
+      t.push_back(te);
       R.push_back(R.back() * expSO3((f.imu[i].gyro - bias) * dt));
     }
     return t.size() > 1;
@@ -221,6 +238,8 @@ struct ImuOdometry : IOdometry {
   void feedback(const Frame &, const Mat4 &s) override {
     last = s;
     if (between.ok) { // predict() is in use: the same interval as `s`
+      if (steps != 1) // `last` is the motion of one sweep
+        last = makeT(expSO3(logSO3(rot(s)) / steps), trans(s) / steps);
       const Vec3 e = logSO3(between.R.transpose() * rot(s));
       bias -= gain * e / between.dt;
       for (int k = 0; k < 3; ++k)

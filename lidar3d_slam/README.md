@@ -109,8 +109,8 @@ cores** (OpenMP). The same binaries' first iVox version (commit `cc85884`) took 
 sweeps of about 100k raw points): 2.5 ms on one thread, 2.1 ms on four (the voxel filter of the raw cloud dominates
 there). On the simulator the matcher needs 2.7 ICP iterations and 1.03 neighbour searches per sweep (wheel odometry
 predicts well), so there is nothing left to merge there. Instruction counts (callgrind, 150 sweeps) fell from 1.89 G to
-1.26 G over the last two rounds. Fast-LIO reports about 1.2 ms per scan: the iVox front end is in the same range on this
-data with 4 threads, but the scans, point counts and hardware differ, so this is not a like-for-like comparison. KITTI is
+1.26 G over the last two rounds. (An earlier version compared this with "1.2 ms per scan" for FAST-LIO.
+That is the time of its Kalman gain alone; the paper gives 6.7-25 ms per scan, FAST-LIO2's 11.5-31.6 ms.) KITTI is
 on KITTI (about 5000 matched points per sweep) it takes 15-70 ms with the plane matcher, 4 threads (see the KITTI section). The C++ numbers are within a centimetre of the Python ones; they are not bit-identical
 (different k-d tree tie order, float32 points in the exported file).
 
@@ -354,7 +354,36 @@ same density as 1.0 / 60). ATE (m), median [min .. max], front end only, `map.re
 | + `pre.target_n=2000` | 0.0703 | 0.0543 | 0.094 [0.074 .. 0.125] |
 | + `pre.target_n=3000` | 0.0703 | 0.0543 | 0.083 [0.076 .. 0.104] |
 
-Off by default (`pre.target_n=0`). It was developed on this stairs recording: an unseen sequence has not been scored yet.
+Off by default (`pre.target_n=0`; `config/lidar_imu.conf` sets 1500). It was developed on this stairs recording; the next section scores
+unseen ones, but no unseen stairwell.
+
+## Against the published results, and on held-out recordings (24 December 2026)
+
+ATE RMSE (m), IMU against ground truth, `config/lidar_imu.conf`. Published: GLIM paper (arXiv 2407.10344), Table V; its authors ran FAST-LIO2.
+quad-medium and quad-hard were downloaded after the binary, the configuration and the test plan were frozen; nothing was changed afterwards.
+
+| | quad-medium (held out) | quad-hard (held out) | quad-easy | math-hard | stairs |
+|---|---|---|---|---|---|
+| **slam3d, odometry** | 0.062 | 0.050 | 0.070 | 0.054 | 0.074 (10 jittered runs: median 0.083) |
+| **slam3d + back end** | 0.061 | 0.050 | 0.070 | 0.056 | 0.077 |
+| FAST-LIO2, published | 0.059 | 0.050 | 0.068 | 0.058 | 1.320 |
+| GLIM odometry, published | 0.061 | 0.044 | 0.070 | 0.064 | 0.106 |
+| GLIM, published | 0.059 | 0.043 | 0.070 | 0.048 | 0.046 |
+| FAST-LIO2 stock, run here | 0.057 | 0.074 | 0.069 | 0.061 | diverged |
+| GLIM odometry stock, run here | 0.059 (3 runs) | 0.064 / 0.066 / 0.074 | 0.070 | 0.048 - 0.064 | 1.7 - 2.5 |
+| GLIM stock, run here | 0.058 (3 runs) | 0.047 / 0.048 / 0.048 | 0.069 | 0.048 | 1.8 - 2.3 |
+
+- No sweep was lost on either held-out sequence. Four small input changes (`pre.rmax` +- 0.3 m, `pre.rmin` +- 0.01 m) move ours by 0.3 mm at most.
+- The back end changes the held-out scores by about 1 mm or less.
+- Not reproduced: the published odometry scores of FAST-LIO2 and GLIM on quad-hard, with their stock settings. The cause is open.
+- The held-out sequences are in the same quad as quad-easy: new motion, not a new kind of place.
+
+## Lost and missing sweeps (24 December 2026)
+
+A sweep without a match has only a predicted pose: it stays out of the map and is no keyframe. `lost_skip` (30): after so many lost sweeps in a row one is inserted, so that the track can continue where the map is empty; 0 inserts every
+sweep, as before. `lost_spread` (1): when the match returns, the correction is spread over the lost sweeps instead of becoming the next velocity. Sweeps missing in the input are predicted over the real time.
+`fit_ratio` (3 in `lidar_imu.conf`, 0 = off in the code): a match whose median residual is over 3 times its running level is refused and the sweep is lost: noise and a covered sensor no longer pass as matches ([docs/cases/match_quality.md](../docs/cases/match_quality.md)).
+`slam3d --info` has four more columns: lost, inserted, points, median residual. Experiments with injected faults, and what still fails: [docs/cases/lost_sweeps.md](../docs/cases/lost_sweeps.md).
 
 ## Live, and in the web UI (`slam3d_fastmq`)
 

@@ -147,7 +147,8 @@ int main(int argc, char **argv) {
       std::ofstream fo(info_out);
       for (auto &s : pipe.info)
         fo << s.ms << ' ' << s.rms << ' ' << s.n << ' ' << s.iters << ' '
-           << s.med << '\n';
+           << s.med << ' ' << s.lost << ' ' << s.mapped << ' '
+           << s.points << ' ' << s.res << '\n';
     }
     double it = 0, qs = 0, nn = 0;
     for (auto &s : pipe.info)

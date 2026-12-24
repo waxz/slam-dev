@@ -11,12 +11,14 @@
 namespace l3d {
 struct SweepInfo {
   double ms = 0, rms = 0, med = 0;
+  double res = 0; // median distance to the matched planes
   int n = 0, iters = 0, queries = 0;
   bool degenerate = false;
   double patch_r = 0, thick = 0, planar = 0;
   // parts of ms: preprocessing + deskew, matching, map insertion, back end
   double ms_pre = 0, ms_match = 0, ms_map = 0, ms_back = 0;
   int points = 0;       // after the voxel filter
+  bool mapped = true;   // the sweep was inserted into the map
   bool lost = false;    // no acceptable match: the pose is the prediction (or the last pose)
   Mat6 H = Mat6::Zero(); // (rot, trans) information of the match, unscaled
 };
@@ -30,6 +32,8 @@ public:
   Cloud last_world; // the last sweep, deskewed and filtered, in the world frame of `poses`
   double map_refused() const { return lmap_->refused(); }
   std::unique_ptr<PoseGraphBackend> backend;
+  int misfits = 0;  // matches refused by fit_ratio
+  int reseeded = 0; // lost sweeps that were inserted because the loss lasted
   int rejected = 0, rescued = 0; // rejected matches; rejected ones recovered by a re-seed
 
   explicit SlamPipeline(const Params &p) {
@@ -87,6 +91,17 @@ public:
     coast_ = p.gets("lost", "stop") ==
              "coast"; // when the match is lost: "stop" (at rest) or "coast"
                       // (keep the prediction)
+    // A lost sweep has only a predicted pose. It stays out of the map and is no
+    // keyframe; after lost_skip lost sweeps in a row one is inserted, or the
+    // track could never continue in a place the map does not know.
+    // 0: every sweep is inserted.
+    lost_skip_ = (int)p.get("lost_skip", 30);
+    // A match can converge on a sweep of nonsense. It fits badly then: the median
+    // distance to the planes is several times its usual level. >0: a match above
+    // this multiple of the running level is refused (the sweep is lost).
+    fit_ratio_ = p.get("fit_ratio", 0.0);
+    lost_spread_ = p.get("lost_spread", 1) != 0;
+    reseed_pts_ = (int)p.get("reseed_pts", 200); // fewer points cannot start a map
   }
 
   Mat4 process(const Frame &f) {
@@ -108,6 +123,7 @@ public:
                                                 // feedback (velocity-based
                                                 // modules)
     }
+    const Mat4 T_start = T;
     Mat4 delta = odom_->delta(f);
     // predicted turn of this sweep -> how far the prediction may be off
     const double period = (have_stamp_ && f.stamp > prev_stamp_)
@@ -147,7 +163,9 @@ public:
       const Mat4 T_pred = T;
       matcher_->gate_scale(gscale_);
       out = matcher_->match(body, T, *lmap_);
-      const bool good = out.ok && plausible(T_pred, out.T);
+      const bool misfit = out.ok && !fits(out);
+      misfits += misfit;
+      const bool good = out.ok && !misfit && plausible(T_pred, out.T);
       const bool poor = good && rescue_q_ > 0 && rms_level_ > 0 &&
                         out.rms > rescue_q_ * rms_level_;
       if (good && !poor) {
@@ -186,7 +204,8 @@ public:
               seeds.push_back(T_pred * makeT(Mat3::Identity(), rescue_t_ * d));
           for (const Mat4 &Ts : seeds) {
             const MatchOut o = matcher_->match(body, Ts, *lmap_);
-            if (o.ok && plausible(T_pred, o.T, 2.0) && o.med < best.med)
+            if (o.ok && fits(o) && plausible(T_pred, o.T, 2.0) &&
+                o.med < best.med)
               best = o;
           }
           if (best.ok && best.med < 1e299) {
@@ -202,7 +221,7 @@ public:
            ++pass) { // re-deskew with the estimated motion, match again
         body = desk_->run(pts, frac, inv(T_) * T);
         MatchOut o2 = matcher_->match(body, T, *lmap_);
-        if (o2.ok && plausible(T_pred, o2.T)) {
+        if (o2.ok && fits(o2) && plausible(T_pred, o2.T)) {
           T = o2.T;
           out = o2;
         } else {
@@ -218,6 +237,13 @@ public:
     if (tried && !out.ok && !coast_)
       step = Mat4::Identity(); // lost the map: assume stopped rather than
                                // extrapolate
+    const bool lost = tried && !out.ok;
+    // Found again after n lost sweeps: the correction has built up over n + 1
+    // sweeps. As the motion of one it would be a jump of the velocity.
+    if (lost_spread_ && matched && since_match_ > 0)
+      step = inv(T_) * T_start *
+             interpDelta(inv(T_start) * T, 1.0 / (since_match_ + 1));
+    since_match_ = lost ? since_match_ + 1 : 0;
     odom_->feedback(f, step);
     T_ = T;
     const auto t2 = std::chrono::steady_clock::now();
@@ -237,10 +263,21 @@ public:
     }
     if (!map_pre_)
       lmap_->set_scale(pre_->scale());
-    lmap_->insert(world, T);
+    lost_run_ = lost ? lost_run_ + 1 : 0;
+    const bool reseed =
+        lost && lost_run_ > lost_skip_ && (int)body.size() >= reseed_pts_;
+    const bool use = !lost || lost_skip_ <= 0 || reseed;
+    if (use)
+      lmap_->insert(world, T);
+    if (reseed) // a new piece of map: its own level
+      lost_run_ = 0, ++reseeded, n_level_ = 0;
+    if (matched && !lost && out.med > 0) { // the mean of the first 20, then a slow average
+      n_level_ = std::min(n_level_ + 1, 20);
+      fit_level_ += (out.med - fit_level_) / n_level_;
+    }
     last_world = std::move(world);
     const auto t3 = std::chrono::steady_clock::now();
-    if (backend && policy_->want(T, have_kf_ ? &last_kf_T_ : nullptr)) {
+    if (use && backend && policy_->want(T, have_kf_ ? &last_kf_T_ : nullptr)) {
       backend->add_keyframe(f.index, f.stamp, T, voxel_centroid(body, 0.4),
                             f.gravity);
       last_kf_T_ = T;
@@ -255,10 +292,10 @@ public:
     si.ms_pre = part(t0, t1), si.ms_match = part(t1, t2), si.ms_map = part(t2, t3);
     si.ms_back = si.ms - part(t0, t3);
     si.points = (int)pts.size();
-    si.lost = tried && !out.ok;
+    si.lost = lost, si.mapped = use;
     si.H = out.H;
     si.rms = out.rms;
-    si.med = out.gate;
+    si.med = out.gate, si.res = out.med;
     si.n = out.n_eff;
     si.iters = out.iters;
     si.queries = out.queries;
@@ -313,6 +350,9 @@ public:
   }
 
 private:
+  bool fits(const MatchOut &o) const {
+    return fit_ratio_ <= 0 || n_level_ < 10 || o.med <= fit_ratio_ * fit_level_;
+  }
   bool plausible(const Mat4 &Tp, const Mat4 &T, double widen = 1.0) const {
     const Mat4 d = inv(Tp) * T;
     const double g = widen * gscale_;
@@ -327,6 +367,10 @@ private:
   Frame prev_frame_;
   Mat4 T_ = Mat4::Identity(), last_kf_T_ = Mat4::Identity();
   bool have_kf_ = false, coast_ = false;
+  int lost_skip_ = 0, reseed_pts_ = 200, lost_run_ = 0, since_match_ = 0;
+  bool lost_spread_ = false;
+  double fit_ratio_ = 0, fit_level_ = 0;
+  int n_level_ = 0; // matches in fit_level_, at most 20
   int passes_ = 1;
   double pose_ref_ = 0;
   bool gyro_mid_ = false, gyro_deskew_ = false;
