@@ -1,0 +1,162 @@
+# 31. Visual SLAM in practice: from a bag to a baseline
+
+*Level: advanced. Needs: chapters 15, 16, 18. Code: [`code/ch31_stereo_calib.py`](code/ch31_stereo_calib.py) (simulation), [`code/ch31_stereo_vo.py`](code/ch31_stereo_vo.py) (real data, needs OpenCV).*
+
+Chapters 15 to 19 give the theory. This one is the week before your first good trajectory: check the images, check the calibration, make something small run, and make the famous system run *fairly* next to it. Everything here
+happened to us on 24 December 2026, with the Newer College handheld rig: two fisheye cameras 11 cm apart, 720×540, 30 Hz, an IMU at 200 Hz, five recordings.
+
+## Step 1. Are the images fit?
+
+| test | ours | bad sign |
+|---|---|---|
+| frame period, largest gap | 33.3 ms, no gap | drops: tracking has to jump |
+| do both cameras fire together? | stamps equal | 10 ms at 1 rad/s and $f=353$: 3.5 px of false disparity |
+| brightness, saturated share | 73–81 of 255; 3–8 % (sky) | above 20 %, or jumping |
+| cells of a 10×8 grid with corners | 0.62 outdoors, **0.34 on the stairs**, worst 0.07 | few cells: pose from one side of the image |
+| sharpness (variance of the Laplacian) | 440 outdoors, 140 stairs, worst 20 | blur |
+| **look at twenty of them** | a hand on a door, white walls, a lamp | |
+
+Two numbers already predicted the result below: the stairs would be hard.
+
+## Step 2. Is the calibration right? Do not believe the report
+
+The dataset's file promises 0.13 px. We matched corners between left and right and measured how far each lies from its epipolar line (chapter 15):
+
+| | median distance |
+|---|---|
+| quad-easy, quad-medium, quad-hard, stairs, with *their* file | **2.1 px** |
+| the same, with only the rotation corrected | 0.10–0.22 px (on matches not used for the fit) |
+| math-hard, with its own file | 0.2 px |
+
+The correction is −0.30° about the horizontal axis, the same within 0.003° on four recordings: a fact about the rig, not noise. What it costs, same program, same images, quad-hard:
+
+| | ATE | frames without a pose |
+|---|---|---|
+| calibration as published | 9.84 m | 70 % |
+| corrected | **0.96 m** | 0.4 % |
+
+*No parameter in a visual SLAM is worth a factor of ten. A calibration is.*
+
+### Which angles can you see?
+One of the three angles between the cameras is wrong. From the simulation:
+
+| wrong by | epipolar error at 0.30° | depth error at 10 m, for only 0.06° |
+|---|---|---|
+| x: one camera looks higher | 2.2 px: obvious | −2 % |
+| z: one is rolled | 0.9 px | −1 % |
+| **y: they squint** | **0.36 px**: nearly hidden | **−12 %** |
+
+The reason in one line. A turn $\delta$ about the vertical axis moves a pixel $(x,y)$ (in units of $f$) by
+
+$$\Delta u=f\,\delta\,(1+x^2),\qquad \Delta v=f\,\delta\,xy .$$
+
+The large part goes *along* the epipolar line, where a match may lie anywhere: it looks like depth. Only the small part $xy$ can be seen, and other errors have the same shape: a lens tilted by a hair, 0.3 px in the image corner, moves the estimate by 0.06°. On our
+data the matches alone were wrong by 0.05 and 0.15° about this axis.
+
+**So the squint needs another witness.** We compared stereo depth with the lidar at 17 000 to 117 000 corners per recording, using only lidar points measured within 12 ms of the image, so that no motion correction is needed. In disparity:
+
+| quad-easy | quad-medium | quad-hard | stairs | math-hard |
+|---|---|---|---|---|
+| −0.04 px | −0.03 | −0.07 | −0.06 | **+0.47** |
+
+The July file is right about this axis, the April file is 0.076° off: depths 10 % short. No lidar? A wall at a measured distance, or the scale of a path you know.
+
+The same table says something for later: lidar and camera agree to a tenth of a pixel. Their mutual calibration is good enough for chapter 13's filter with images added.
+
+## Step 3. Something small that runs
+
+`ch31_stereo_vo.py` is the pipeline of chapter 16 without its second half: track, PnP, new keyframe when fewer than 120 corners are left. No map, no bundle adjustment, no loops.
+
+```bash
+python ch31_stereo_vo.py quad-hard.cam --calib camchain-imucam.yaml --fix -0.302 -0.007 0.009 --gyro --gt gt-nc-quad-hard.csv
+```
+
+| | path | ATE, no IMU | ATE, rotation predicted by the gyro | within 10 m pieces | frames lost |
+|---|---|---|---|---|---|
+| quad-easy | 246 m | 2.4 m | 2.3 m | 0.05 m | 0 |
+| quad-medium | 259 m | 2.4 m | 2.5 m | 0.05 m | 0 |
+| quad-hard | 233 m | 3.5 m | 1.0 m | 0.05 m | 0.4 % |
+| math-hard | 319 m | 13.4 m | 8.0 m | 0.12 m | 2.2 % |
+| stairs | 56 m | 1.5 m | 0.9 m | 0.23 m | 4.6 % |
+
+Read it like this:
+- **Locally good, globally bent.** 5 cm in 10 m, metres in 250: small heading errors add up. That is *drift*, and shows what each missing part is for: mid-term association and bundle adjustment against slow drift, loops for the rest.
+- **The gyro changes nothing on the two calm quads and helps on the three hard recordings.** It only predicts here; the image still decides.
+- **Stairs: a new keyframe at nearly every image.** Too few corners survive. That is where features end and an IMU with velocity must carry.
+- 14 to 29 ms per frame in Python. Speed is not the problem.
+
+**A trap inside a library.** The first clean version lost 16 % of the frames on the stairs, a rougher draft 4.5 %, with *the same* points. Frame by frame: `solvePnPRansac` (OpenCV 5.1) found 78 correct inliers of 81, and returned a position $10^9$ m away. Our check on the step threw the frame out and blamed the image.
+Now only its *inliers* are used, and our own refinement starts from the prediction. That uncovered the next one: poses chained from frame to frame, and rounding errors in $R$ grew until they exploded. Cure: make $R$ a rotation again after each update (chapter 5). *A solver's answer is a proposal: check it, and say which check refused it.*
+
+Why write it, when better programs exist? In one evening it found the wrong calibration, the swapped cameras of step 4, and the scale of what is possible. A big system would only have said "Fail to track local map!".
+
+## Step 4. The baseline, set up fairly
+
+ORB-SLAM3 (chapter 18), in [orbslam3-dev](https://github.com/waxz/orbslam3-dev): headless, no ROS, its SLAM code unchanged, live in our web UI's Visual tab next to the program of step 3. Three hours, and each trap is worth knowing:
+
+| what we saw | cause |
+|---|---|
+| 35 stereo points, track lost at once | *our* mistake: this rig's `cam0` is the **right** camera |
+| still 24 points | its fisheye stereo mode drops points with less than 1.15° between the rays (`cosParallaxRays > 0.9998`). With 11 cm that is everything beyond **5.5 m** |
+| crash while printing the settings | in rectified mode the second camera is never set, but is printed |
+| 533 points, the whole path tracked | rectified images |
+
+$$Z_{max}=\frac{b}{\alpha}=\frac{0.11}{0.02}=5.5\ \text{m}.$$
+
+A constant that is right for one rig (small, indoors) silently removes the world for another. Look for such numbers in every system, and in your own.
+
+**The result.** Three runs each, played at real time; settings of its TUM-VI example, not tuned. ATE in metres, median (smallest to largest); path length as in step 3.
+
+| | stereo: final | covers | live | stereo + IMU: final | covers | live |
+|---|---|---|---|---|---|---|
+| quad-easy | 0.21 (0.20–0.23) | 100 % | 0.41 | **0.17** (0.12–0.23) | 98 % | 1.34 |
+| quad-medium | 0.86 (0.82–1.06) | 100 % | 1.41 | **0.32** (0.25–0.38) | 99 % | 5.60 |
+| quad-hard | **0.29** (0.22–0.31) | 100 % | 0.31 | 0.47 (0.45–0.49) | 99 % | 1.09 |
+| math-hard | *0.27* | **29 %** | 19.6 | **0.92** (0.88–1.21) | 98 % | 1.40 |
+| stairs | *0.06* | **27 %** | 4.7 | 0.08, **one run; two crashed** | 90 % | 1.40 |
+
+For comparison, lidar and gyro (`slam3d`): 0.07, 0.06, 0.05, 0.05, 0.07 m, all of the path.
+
+- Outdoors the better of the two is two to six times less accurate than the lidar.
+- The IMU helps where vision breaks, not everywhere: on quad-hard it is worse. Its noise settings are the example's, not this sensor's.
+- Its large live errors come from the first 15 s, when the map is turned (chapter 19).
+- *These are the numbers to beat:* same images, same calibration, three runs, coverage above 95 %, no crash.
+
+**What "final" and "live" mean.** A SLAM rewrites its past. The *final* file is the path after all corrections; *live* is what the robot was told at each moment. A planner drives on the second. Most papers print the first.
+
+**Coverage.** When tracking breaks, ORB-SLAM3 starts a new map, and its trajectory file holds only the largest one. A small error over a quarter of the path is a failure, not a success (chapter 29).
+
+**Is our baseline fair?** Check against somebody else's: VILENS-MC reports for ORB-SLAM3 on this rig 0.23 m over 10 m on the quad, lost tracking on the stairs, and failure at the maths institute. We see the same picture, with somewhat smaller errors on the quads: a slightly different measure,
+and a corrected calibration.
+
+## Step 5. What this says about a design
+
+- **Outdoors, stereo with 11 cm is a compass with a poor range finder:** $\sigma_Z=Z^2\sigma_d/(fb)$ is 0.5 m at 10 m for 0.2 px. Far points give rotation, near points translation. Keep both, weigh them by their uncertainty, throw none away by a fixed angle.
+- **Failure is the main opponent, not precision:** stairs and shaking. An IMU state with velocity bridges seconds, and must be honest about it.
+- **The map matters more than the front end.** Our 170 lines drift by 2.4 m where ORB-SLAM3 with its map, bundle adjustment and one loop has 0.2.
+- **With a lidar in the rig, depth is free:** no triangulation, no scale, no squint. That is FAST-LIVO2's idea: lidar points carry image patches, and the image corrects the pose by brightness (chapter 17). It needs exactly what steps 1 and 2 checked: common triggering, and lidar and camera
+  aligned to a fraction of a pixel.
+
+## A checklist
+- [ ] Which camera is left? Sign of the baseline in the calibration.
+- [ ] Epipolar error of real matches, per recording, below 0.3 px.
+- [ ] Depth against an independent measure, near and far.
+- [ ] Images: gaps, common trigger, exposure, corners per cell; look.
+- [ ] A small odometry of your own runs on all recordings.
+- [ ] The baseline: its example first, then your data; count the stereo points of the first image.
+- [ ] Final *and* live, with coverage, three runs.
+- [ ] A published number for the same sensor to compare the baseline with.
+
+## Exercises
+1. In `ch31_stereo_calib.py`, give the pair a baseline of 50 cm. How much depth error does 0.06° of squint now cost at 10 m?
+2. Add a motion-only step to `ch31_stereo_vo.py`: match against the points of the *last three* keyframes. How much of the drift goes?
+3. Derive $\Delta u,\Delta v$ above from $\dot X=-\omega\times X$. What do the same formulas say about a camera that rotates only?
+4. Weigh the points in `refine` by $\sigma_Z$. Does it help more outdoors or on the stairs?
+
+## Mirror
+| | |
+|---|---|
+| project code | `vslam/`: recordings and the live stream to the web UI; the C++ system is the next stage. The baseline is in `orbslam3-dev` (GPL-3, separate) |
+| experiments | the tables above; stereo pair, lidar and ground truth of five recordings |
+| what it changed | chapter 15: which calibration errors can be seen; chapter 18: the hidden 5.5 m limit; chapter 25, case 14 |
+| next | keyframe map, local bundle adjustment, IMU state; targets from the baseline table |

@@ -2,6 +2,9 @@
 
 | document | contents |
 |---|---|
+| [../cookbook/](../cookbook/README.md) | **the SLAM cookbook**: theory and guidance, mirrored by this project's code and benchmarks |
+| [research_workflow.md](research_workflow.md) | **how we improve a method**: frame, audit, observe, attribute, survey, plan, prove, measure, conclude; gates and stop rules. Case files in [cases/](cases/) ([the 3-D back end](cases/backend3d.md), [the gap to GLIM on math-hard](cases/gap_math_hard.md), [lost sweeps](cases/lost_sweeps.md), [bad matches](cases/match_quality.md)) |
+| [plan_visual_slam.md](plan_visual_slam.md) | **the next stage**: evaluation of 2-D and 3-D, what is ready for visual SLAM, design, milestones against ORB-SLAM3, then lidar-visual |
 | [benchmark.md](benchmark.md) | the Freiburg benchmark: method, results against published work, our GMapping and Cartographer runs, mit-csail |
 | [simulator_and_walls.md](simulator_and_walls.md) | the file-driven simulator, wall extraction (CAD-style lines, scored on the floor plan), sources in the viewers |
 | [datasets.md](datasets.md) | the data in use and for future tests: Freiburg, OpenLORIS, the simulator, Cartographer's public bags (evaluated, first picks) |

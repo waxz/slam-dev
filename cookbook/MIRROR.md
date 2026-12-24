@@ -1,0 +1,59 @@
+# Keeping book and project in step
+
+**The rule:** theory guides the experiment, the experiment corrects the theory. Neither changes alone.
+
+| when | do |
+|---|---|
+| starting work on a part | read its chapter first; the plan names the chapter |
+| an experiment confirms or contradicts a chapter | change the text and its Mirror table in the same commit |
+| a failure is explained | add it to [chapter 25](25-case-studies.md): symptom, wrong turns, test, truth, lesson |
+| a number changes | re-run the demo, change the number; never round a memory |
+| an idea is only theory | say so in the Mirror table ("none yet") |
+
+Check: `python cookbook/code/check_mirror.py` finds dead links, missing Mirror tables and project files that a chapter names but that no longer exist. `python cookbook/code/run_all.py` runs the demos.
+
+## Map
+
+| chapter | project code | benchmark or experiment | state |
+|---|---|---|---|
+| 2 frames | `lidar3d_slam/cpp/include/l3d/se3.hpp` | `lio/tests/test_slam3d_live.py` | in use |
+| 3, 6 filters | – | demos only | theory ahead of code |
+| 4 least squares | `lidar3d_slam/cpp/include/l3d/frontend.hpp` | `lidar3d_slam/README.md` | in use |
+| 5 Lie groups | `lidar3d_slam/cpp/include/l3d/se3.hpp` | `lidar3d_slam/cpp/tests/test_l3d.cc` | in use |
+| 7, 11 matching | `lidar3d_slam/cpp/include/l3d/frontend.hpp` | `lio/tools/l3d_eval.py`, `lio/tools/l3d_grid.py` | in use |
+| 8 sensors | `lio/tools/diagnose.py`, `scripts/freiburg_reader.py` | `docs/diagnosis.md` | in use |
+| 9, 14 graphs, loops | `lidar3d_slam/cpp/include/l3d/backend.hpp` | `docs/cases/backend3d.md`, `lio/tools/l3d_backend_audit.py` | in use; no gain on short loops |
+| 10 2-D SLAM | `cpp_frontend` | `docs/benchmark.md` | in use |
+| 12 IMU | `lidar3d_slam/cpp/include/l3d/frontend.hpp` | `lidar3d_slam/README.md` | gyro only |
+| 13 lidar-inertial | `lidar3d_slam/cpp/src/slam3d.cc`, `lidar3d_slam/cpp/src/slam3d_fastmq.cc` | `docs/glim_lessons.md` | in use |
+| 15–21 cameras | – | demos; real stereo data in chapter 31 | next stage of the project |
+| 31 visual SLAM in practice | `vslam/vso.py`, `vslam/stereo_vo_stream.py` (baseline: `orbslam3-dev`) | `cookbook/code/ch31_stereo_vo.py`, `cookbook/code/ch31_stereo_calib.py` | data, calibration and baseline ready |
+| 22 robust | `lidar3d_slam/cpp/include/l3d/backend.hpp` | – | gates only |
+| 23 degeneracy | `lio/tools/diagnose.py` | `docs/glim_lessons.md` | in use |
+| 27 gap diagnosis | `lio/tools/gap.py`, `lio/tests/test_gap.py` | `docs/cases/gap_math_hard.md` | in use |
+| 28 anatomy | `lidar3d_slam/cpp/include/l3d/pipeline.hpp`, `lidar3d_slam/cpp/include/l3d/io.hpp` | `lio/tools/faults.py`, `docs/cases/lost_sweeps.md` | two of six gaps fixed, and bad matches refused |
+| 29 benchmarks | `lio/tools/eval_ref.py`, `lio/tools/ate.py` | `lidar3d_slam/README.md` | in use |
+| 30 troubleshooting | `lio/tools/checkup.py`, `lio/tools/diagnose.py`, `lidar3d_slam/cpp/include/l3d/pipeline.hpp` | `docs/cases/match_quality.md`, `lio/tests/test_checkup.py` | in use; cameras and start-up only from reading |
+| 24 evaluation | `lio/tools/ate.py`, `lio/tools/eval_ref.py` | `docs/research_workflow.md` | in use |
+
+## Open questions the book asks the project
+1. Chapter 13: the book's 170 lines reach slam3d's accuracy on two of three recordings. Which options of slam3d still earn their place? And does a per-plane uncertainty beat its flatness threshold on both stairs and math-hard?
+2. Chapters 12, 13, 27: gravity inside the estimator. Measured so far: the accelerometer sees our tilt error; fitted offline it helps three recordings of four; as a simple causal filter it fails. Plan P1–P5 in `docs/cases/gap_math_hard.md`.
+3. Chapter 9: a loop weight from the matched points, tested where geometry is poor.
+4. Chapter 22: injected false loops: how many survive our gates?
+5. Chapters 15–19, 31: a visual-inertial SLAM on the Newer College cameras, against ORB-SLAM3. Data, corrected calibration and baseline are ready.
+
+6. Chapter 28: lost and missing sweeps are fixed, bad matches refused (chapter 30). Next: a dead IMU, a restarted clock, and finding the place again after 3 s or more.
+
+## What experiments have already changed in the book
+- Reference orientation is not to be trusted for relative poses (chapters 14, 24, 25).
+- Textbook RANSAC counts are too small with noisy minimal samples (15).
+- Free brightness parameters can swallow the image error (17).
+- A stereo calibration report can be wrong by 0.3°, and matches alone cannot repair the squint (15, 25, 31).
+- ORB-SLAM3's fisheye mode ignores points beyond 5.5 m on an 11 cm pair (18, 31).
+- The median residual against its own level tells a bad match; the RMS does not (30).
+- A pose correction is not a motion; a wider search when lost does harm (25, 28).
+- One wrong degree hurts an aligned ATE most in the *middle* of the path, not at the start (24, 29).
+- Drift must not be expressed in the reference's orientation, and much of the error is shared by all systems (24, 27).
+- Good geometry does not mean a well-held tilt (23, 27).
+- The flatness threshold decides which walls may vote (13, 25).
