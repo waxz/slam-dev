@@ -1,0 +1,92 @@
+// vslam REC.cam [--out PREFIX] [--speed X] [--stream] [--seconds S] [--set name=value]...     (../../README.md)
+#include <chrono>
+#include "vs/odometry.hpp"
+using namespace vs;
+int main(int c, char **v) {
+  cv::setNumThreads(4);
+  if (c < 2) return std::cerr << "usage: vslam REC.cam [--out PREFIX] [--speed X (0: as fast as it can)] [--stream] [--seconds S] [--set name=value]\n", 2;
+  const std::string rec = v[1];
+  std::string prefix;
+  double seconds = 1e18;
+  bool stream = false;
+  std::map<std::string, double> set;
+  Clock clock;
+  for (int i = 2; i < c; ++i) {
+    const std::string a = v[i];
+    const auto val = [&] { return i + 1 < c ? std::string(v[++i]) : throw std::runtime_error(a + " needs a value"); };
+    if (a == "--out") prefix = val();
+    else if (a == "--speed") clock.speed = std::stod(val());
+    else if (a == "--seconds") seconds = std::stod(val());
+    else if (a == "--stream") stream = true;
+    else if (a == "--set") { const std::string s = val(); const size_t e = s.find('='); set[s.substr(0, e)] = std::stod(s.substr(e + 1)); }
+    else return std::cerr << "unknown: " << a << "\n", 2;
+  }
+  try {
+    Stream out;
+    if (stream) out.open(), std::thread([&] { clock.listen(); }).detach();
+    const Rig rig = load_rig(rec.substr(0, rec.size() - 4) + ".json");
+    StereoOdometry vo(rig);
+    const Pose start = rig.T0i.inverse();  // the world: the IMU at the first image
+    auto pick = [&](const char *n, auto &x) { if (set.count(n)) x = set[n], set.erase(n); };
+    pick("max_points", vo.opt.max_points), pick("cell", vo.opt.cell), pick("per_cell", vo.opt.per_cell), pick("window", vo.opt.window), pick("old_keyframes", vo.opt.old_keyframes);
+    pick("sigma", vo.opt.sigma), pick("zncc", vo.opt.zncc), pick("max_warp", vo.opt.max_warp), pick("stereo_s", vo.map.stereo_s), pick("soft_p", vo.map.soft_p), pick("soft_r", vo.map.soft_r), pick("soft_max", vo.map.soft_max);
+    if (!set.empty()) return std::cerr << "no option " << set.begin()->first << "\n", 2;
+    out.json(10, "{\"label\": \"vslam stereo (ours)\", \"cam\": 0, \"gravity\": false}");
+    CamReader in(rec);
+    Record r;
+    std::ofstream live, info;
+    if (!prefix.empty()) live.open(prefix + ".live.txt"), info.open(prefix + ".info.txt"), live.precision(12), info.precision(12);
+    size_t n = 0, lost = 0;
+    double sum = 0, worst = 0, t0 = -1;
+    std::vector<double> ms;
+    while (in.next(r)) {
+      if (t0 < 0) t0 = r.t;
+      if (r.t - t0 > seconds || !clock.wait(r.t)) break;
+      const auto a = std::chrono::steady_clock::now();
+      const FrameResult f = vo.process(r);
+      const double m = std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - a).count();
+      ms.push_back(m), sum += m, worst = std::max(worst, m), ++n, lost += !f.ok;
+      const Pose B = start * vo.T * rig.T0i;
+      if (live.is_open()) {
+        const Eigen::Quaterniond q(B.R);
+        live << r.t + rig.t_imu_minus_cam << ' ' << B.p.transpose() << ' ' << q.x() << ' ' << q.y() << ' ' << q.z() << ' ' << q.w() << '\n';
+        info << r.t << ' ' << f.ok << ' ' << f.keyframe << ' ' << f.candidates << ' ' << f.matched << ' ' << f.inliers << ' ' << f.old << ' ' << f.rms << ' ' << m << '\n';
+      }
+      if (out.f) {
+        out.frame(r.t, B, f.ok, m, f.tracks);
+        if (f.keyframe) {  // the points of the last keyframes: the bundle adjustment has moved them
+          struct Pt { float x[3]; uint32_t id; };
+          std::vector<Pt> p;
+          for (int k = std::max(0, (int)vo.map.kfs.size() - 3); k < (int)vo.map.kfs.size(); ++k)
+            for (const Obs &o : vo.map.kfs[k].obs)
+              if (o.pt >= 0 && !vo.map.pts[o.pt].bad && vo.map.pts[o.pt].rho > 0.02) {
+                const Vec3 X = start * vo.map.world(vo.map.pts[o.pt]);
+                p.push_back({{(float)X.x(), (float)X.y(), (float)X.z()}, (uint32_t)o.pt});
+              }
+          out.send(12, r.t, p.data(), p.size() * sizeof(Pt));
+        }
+      }
+    }
+    std::vector<double> rows;
+    std::ofstream fin;
+    if (!prefix.empty()) fin.open(prefix + ".kf.txt"), fin.precision(12);
+    for (const Keyframe &k : vo.map.kfs) {
+      const Pose B = start * k.T * rig.T0i;
+      const Eigen::Quaterniond q(B.R);
+      rows.insert(rows.end(), {k.t + rig.t_imu_minus_cam, B.p.x(), B.p.y(), B.p.z(), q.x(), q.y(), q.z(), q.w()});
+      if (fin.is_open()) fin << rows[rows.size() - 8] << ' ' << B.p.transpose() << ' ' << q.x() << ' ' << q.y() << ' ' << q.z() << ' ' << q.w() << '\n';
+    }
+    if (!rows.empty()) out.send(13, r.t, rows.data(), rows.size() * 8);
+    std::sort(ms.begin(), ms.end());
+    std::ostringstream j;
+    j << "{\"frames\": " << n << ", \"lost\": " << lost << ", \"keyframes\": " << vo.map.kfs.size() << ", \"points\": " << vo.map.pts.size() << ", \"ms_mean\": " << sum / std::max<size_t>(n, 1)
+      << ", \"ms_95\": " << (ms.empty() ? 0 : ms[ms.size() * 95 / 100]) << ", \"ms_max\": " << worst << ", \"stopped\": " << (clock.stopped ? "true" : "false") << "}";
+    out.json(14, j.str());
+    std::cout << j.str() << std::endl;
+  } catch (const std::exception &e) {
+    std::cerr << "error: " << e.what() << "\n";
+    return 1;
+  }
+  std::cout.flush();  // (the stream is flushed record by record; flushing everything would wait for the standard input)
+  std::_Exit(0);  // not a return: the thread that waits for commands would hold up the end of the program
+}

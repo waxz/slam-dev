@@ -1,13 +1,14 @@
 # Visual SLAM
 
-The next stage of the project ([plan](../docs/plan_visual_slam.md), theory: [cookbook chapters 15 to 19 and 31](../cookbook/31-visual-slam-in-practice.md)). So far: the recordings' format, the stream between a front end and the web UI's **Visual** tab, and a first front end.
+The next stage of the project ([plan](../docs/plan_visual_slam.md), theory: [cookbook chapters 15 to 19 and 31](../cookbook/31-visual-slam-in-practice.md)). So far: the recordings' format, the stream between a front end and the web UI's **Visual** tab, calibration, and a stereo odometry.
 
 | file | what |
 |---|---|
 | `vso.py` | the stream (below): writer for front ends, reader for the web UI |
 | `tools/calib.py` | camera calibration: `check` and `refine` from ordinary recordings, `board` from nothing with an AprilGrid ([chapter 32](../cookbook/32-camera-calibration.md)) |
 | `tools/make_cam.py`, `tools/make_json.py` | a bag to `NAME.cam`; Kalibr's file to `NAME.json` |
-| `cpp/` | the visual SLAM itself, in C++; so far the camera model, poses and the reader |
+| `cpp/` | the visual SLAM itself, in C++: stereo odometry with a local map, gyro for the prediction ([how it works](../cookbook/31-visual-slam-in-practice.md), step 5). No loops, no IMU state yet |
+| `tools/score.py` | a run of it against the ground truth |
 | `stereo_vo_stream.py` | the cookbook's stereo odometry (`cookbook/code/ch31_stereo_vo.py`) as a live front end; needs OpenCV |
 | [orbslam3-dev](https://github.com/waxz/orbslam3-dev) `run_cam --stream` | ORB-SLAM3 as a live front end (GPL, separate repository) |
 
@@ -42,6 +43,15 @@ It reads lines from its standard input: `pause`, `resume`, `speed X` (0: as fast
 ## Tests
 
 ```bash
-python -m pytest vslam/tests          # calibration on simulated rigs; needs OpenCV; about a minute
-cmake -S vslam/cpp -B vslam/cpp/build && cmake --build vslam/cpp/build && vslam/cpp/build/test_vslam
+python -m pytest vslam/tests          # calibration on simulated rigs, the built program; needs OpenCV; about a minute
+cmake -S vslam/cpp -B vslam/cpp/build && cmake --build vslam/cpp/build && ctest --test-dir vslam/cpp/build
 ```
+
+## Run it
+
+```bash
+vslam/cpp/build/vslam REC.cam --out /some/folder/run1        # run1.live.txt (pose of every image), run1.kf.txt (keyframes, corrected), run1.info.txt
+python vslam/tools/score.py REC.cam /some/folder/run1        # needs numpy
+```
+
+`--speed 1`: as recorded; `--set name=value`: a setting (`Options` in `cpp/include/vs/odometry.hpp`). The same recording gives the same poses, bit for bit. In the web UI: Visual tab, "stereo odometry with a local map".

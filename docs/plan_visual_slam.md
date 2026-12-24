@@ -1,6 +1,6 @@
 # Evaluation of 2-D and 3-D SLAM, and the plan for visual SLAM (24 December 2026)
 
-Follows [research_workflow.md](research_workflow.md). **State: audit, baseline and proof of concept done; production code not started, plan to be approved.**
+Follows [research_workflow.md](research_workflow.md). **State: audit, baseline and proof of concept done; V0 and V1 done; next V2.**
 
 ## 1. Are the 2-D and 3-D systems ready to be built on?
 
@@ -37,8 +37,8 @@ Every number: median of three runs (or of small input changes), calibration as a
 | | build | pass | if missed |
 |---|---|---|---|
 | V0 | `.cam` input, camera models in C++, calibration check as a tool, web UI view with the image and its tracks. *Done: the recordings' format, the live stream ([vslam/](../vslam/README.md)) and the web UI's Visual tab, with our stereo odometry and ORB-SLAM3; camera model and reader in C++; calibration: check, refine, board ([chapter 32](../cookbook/32-camera-calibration.md)): planted errors are found and repaired, a board from nothing is as good as Kalibr's* | the same poses twice; checks find planted calibration errors | |
-| V1 | stereo odometry in C++ with a local map | quads: better than the proof of concept by 3 times (under 0.8 m), under 20 ms per frame | look at association before anything else |
-| V2 | IMU state; local bundle adjustment | quads ≤ 0.35 m; **math-hard and stairs: at least 95 % covered, no crash, under 1 m and 0.3 m** | test the state alone on simulated data, NEES |
+| V1 | stereo odometry in C++ with a local map | quads: better than the proof of concept by 3 times (under 0.8 m), under 20 ms per frame. *Done: 0.61, 0.48, 0.46 m (medians of 3, worst 0.71), 6 ms on average, 95 % within about 20 ms, 37 at most. math-hard 1.02 m with 14 images lost; stairs 0.94 m, no better than the proof of concept: bare walls need V2. Found on the way: keyframes held fixed let the scale creep by 7 % ([chapter 31](../cookbook/31-visual-slam-in-practice.md), step 5)* | look at association before anything else |
+| V2 | IMU state in the local bundle adjustment; points without a stereo partner (a wall nearer than 20 cm) | quads ≤ 0.35 m; **math-hard and stairs: at least 95 % covered, no crash, under 1 m and 0.3 m** | test the state alone on simulated data, NEES |
 | V3 | loops, relocalisation | **not worse than ORB-SLAM3's better variant on any quad (0.17, 0.32, 0.29 m)**, live error after start-up under 0.5 m | report the gap with `gap.py` |
 | V4 | faults: dropped, dark, blurred images, one camera dead | no crash; finds its place again | |
 | **gate** | held-out: a recording never used (cloister; 16 GB, ask first) | V2 and V3 hold | stop, find out why |

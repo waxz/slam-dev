@@ -131,7 +131,57 @@ For comparison, lidar and gyro (`slam3d`): 0.07, 0.06, 0.05, 0.05, 0.07 m, all o
 **Is our baseline fair?** Check against somebody else's: VILENS-MC reports for ORB-SLAM3 on this rig 0.23 m over 10 m on the quad, lost tracking on the stairs, and failure at the maths institute. We see the same picture, with somewhat smaller errors on the quads: a slightly different measure,
 and a corrected calibration.
 
-## Step 5. What this says about a design
+## Step 5. A local map, and a scale that crept
+
+The next version (C++, `vslam/cpp`) keeps points. Each carries a 10 × 10 **patch** of the keyframe that first saw it, and is a direction there with an inverse distance (chapter 16). Per image:
+
+1. predict the pose: gyro for the turn, constant velocity for the place;
+2. bend each patch to the predicted view and slide it until it fits (small images first), a hundred points, then up to 300; accept above a correlation of 0.8;
+3. solve the pose: Huber, outliers out, uncertain distances count less along the line on which they move the pixel;
+4. when points run low or the view has changed: a keyframe with new corners, stereo by a search along the epipolar line, and a bundle adjustment over the last 8 keyframes.
+
+**The first complete run** was good on two quads (0.46 and 0.29 m) and bad on the easiest (1.05 m). Distances over the true ones, in quad-easy, every 32 s:
+
+| from second | 0 | 32 | 64 | 96 | 128 | 160 |
+|---|---|---|---|---|---|---|
+| older keyframes fixed | 1.00 | 1.00 | 1.02 | 1.04 | 1.06 | 1.07 |
+| ORB-SLAM3 stereo | 0.98 | 0.99 | 0.99 | 0.99 | 1.00 | 0.99 |
+| step 3's program, stereo only | 0.99 | 0.98 | 1.00 | 0.99 | 0.98 | 0.99 |
+
+A stereo pair measures scale in every image, and still the map grew. How it was found:
+
+| suspicion | test | result |
+|---|---|---|
+| points of earlier rounds pull | use none | same drift: no |
+| stereo matches are thrown away once they disagree | keep them | same drift: no |
+| the cameras really move against each other | two programs that share no code | both flat: no |
+| the map overrules stereo | compare each new stereo match with the map's distance | near points disagree by up to **0.3 px**, more and more |
+| who holds the map? | 16 or 30 free keyframes instead of 8 | 6.8 % and 5.3 % at the worst instead of 7.8 %: less, not cured |
+
+**Cause: the fixed keyframes** of PTAM's recipe (chapter 16). Fixed means "known exactly". If the last keyframes are 5 % too far apart, the new ones must fit them, to the pixel, and a few tenths of a pixel of stereo cannot win. Each window hands its error to the next.
+
+**Remedy: hold them softly.** The older keyframes that share points (up to 20) may move too, tied to their place with 5 cm and 0.005 rad. In a made-up world, 5 % too large, after *one* adjustment (`tests/test_odometry.cc`): held firmly 3.9 % are left, softly 0.2 %. On quad-easy the creep is about halved, not gone: the distances still range from 0.98 to 1.02 over the run (before: 0.99 to 1.08). ORB-SLAM3 stays flat because it goes on using the map of its first round, and closes loops.
+
+ATE in metres of the live path, median (smallest to largest) of three runs that differ a little in the number of points; `L`: images without a pose:
+
+| | step 3, with gyro | fixed | soft | soft, and the search along the epipolar line (now) | ORB-SLAM3 stereo, live |
+|---|---|---|---|---|---|
+| quad-easy | 2.3 | 1.08 (1.05–1.11) | 0.71 (0.60–0.75) | **0.61** (0.55–0.71) | 0.41 |
+| quad-medium | 2.5 | 0.49 (0.46–0.50) | 0.39 (0.34–0.69) | **0.48** (0.32–0.68) | 1.41 |
+| quad-hard | 1.0 | 0.29 (0.25–0.40) | 0.27 (0.17–0.32) | **0.46** (0.31–0.50) | 0.31 |
+| math-hard | 8.0 | 1.36 (1.35–1.38), L 13 | 1.05 (1.01–1.13), L 13 | **1.02** (1.01–1.11), L 14 | 19.6 |
+| stairs | 0.9 | 0.54 (0.50–0.56), L 32 | 0.43 (0.42–0.54), L 34 | **0.94** (0.47–0.95), L 25 | 4.7 |
+
+Time: 6 ms per image on average, 95 % within about 20 ms, at most 37 (the keyframes).
+
+- The gain of the soft hold is certain on quad-easy and math-hard (the ranges do not touch), not on the others: there the runs of one setting differ as much as the settings do.
+- The search was made for math-hard and did not help there. It stays because it is cheaper.
+- **Stairs is not better than step 3.** Two different reasons to get lost, seen by *looking at the images*: on the stairs, bare walls without a corner; in math-hard, a wall so near that the two cameras see different pieces of it (a search over the full width finds nothing above a correlation of 0.5). Neither is
+  a matter of matching better. Something else must carry the pose: the IMU.
+- Tried and not better: refusing patches seen much larger or smaller than in their keyframe (more images lost), a stricter correlation (0.9: worse on all five).
+- Also explained: step 3's distances on quad-medium looked 5 % short, whatever the calibration. In pieces of 16 s it is **one** failure (0.71 from second 64 to 80), and 0.97 to 1.01 elsewhere. A mean over a run invents a bias out of an accident. Look at pieces first.
+
+## Step 6. What this says about a design
 
 - **Outdoors, stereo with 11 cm is a compass with a poor range finder:** $\sigma_Z=Z^2\sigma_d/(fb)$ is 0.5 m at 10 m for 0.2 px. Far points give rotation, near points translation. Keep both, weigh them by their uncertainty, throw none away by a fixed angle.
 - **Failure is the main opponent, not precision:** stairs and shaking. An IMU state with velocity bridges seconds, and must be honest about it.
@@ -147,6 +197,7 @@ and a corrected calibration.
 - [ ] A small odometry of your own runs on all recordings.
 - [ ] The baseline: its example first, then your data; count the stereo points of the first image.
 - [ ] Final *and* live, with coverage, three runs.
+- [ ] Distances against the truth *in pieces of the run*: flat, creeping, or one accident?
 - [ ] A published number for the same sensor to compare the baseline with.
 
 ## Exercises
@@ -154,11 +205,12 @@ and a corrected calibration.
 2. Add a motion-only step to `ch31_stereo_vo.py`: match against the points of the *last three* keyframes. How much of the drift goes?
 3. Derive $\Delta u,\Delta v$ above from $\dot X=-\omega\times X$. What do the same formulas say about a camera that rotates only?
 4. Weigh the points in `refine` by $\sigma_Z$. Does it help more outdoors or on the stairs?
+5. In `vslam/cpp/tests/test_odometry.cc`, vary the softness (`soft_p`) from 1 mm to 1 m. What goes wrong at the loose end when stereo points are few?
 
 ## Mirror
 | | |
 |---|---|
-| project code | `vslam/`: recordings and the live stream to the web UI; the C++ system is the next stage. The baseline is in `orbslam3-dev` (GPL-3, separate) |
+| project code | `vslam/`: recordings, the live stream to the web UI, stereo odometry with a local map (`cpp/`). The baseline is in `orbslam3-dev` (GPL-3, separate) |
 | experiments | the tables above; stereo pair, lidar and ground truth of five recordings |
 | what it changed | chapter 15: which calibration errors can be seen; chapter 18: the hidden 5.5 m limit; chapter 25, case 14 |
-| next | keyframe map, local bundle adjustment, IMU state; targets from the baseline table |
+| next | the IMU state, so that a pose exists without corners; then loops; targets from the baseline table |

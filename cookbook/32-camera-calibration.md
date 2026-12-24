@@ -120,5 +120,5 @@ From one ordinary walk, without a target, the focal length came out as 350.2 / 3
 |---|---|
 | project code | `vslam/tools/calib.py`, `vslam/tools/make_json.py`, `vslam/cpp/include/vs/camera.hpp` |
 | experiments | `vslam/tests/test_calib.py` (simulated rigs, planted errors), `vslam/cpp/tests/test_vslam.cc`; five recordings and one board |
-| what it changed | the recordings' `NAME.json` keeps the rotation correction only; the odometry's 5 % short distances on quad-medium are *not* the calibration's fault |
+| what it changed | the recordings' `NAME.json` keeps the rotation correction only; the odometry's 5 % short distances on quad-medium are *not* the calibration's fault (they are one failure of 16 s: chapter 31, step 5) |
 | open | online refinement of the angles; the lever arm to the IMU (now from the drawing) |

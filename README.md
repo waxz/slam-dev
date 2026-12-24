@@ -5,7 +5,7 @@ Lidar SLAM in C++ without ROS, and its evaluation:
 - **2-D** (`cpp_frontend/`): a continuous-time scan-to-map front end with a keyframe / submap pose graph, scored on the
   Freiburg benchmark logs, with Cartographer and GMapping as baselines;
 - **3-D** (`lidar3d_slam/`): modular lidar-inertial odometry with a pose graph, scored on Newer College ([its README](lidar3d_slam/README.md));
-- **visual** (`vslam/`, just started): recordings, live front ends in the web UI, ORB-SLAM3 as the baseline ([plan](docs/plan_visual_slam.md));
+- **visual** (`vslam/`): stereo odometry with a local map in C++, calibration, recordings, live front ends in the web UI, ORB-SLAM3 as the baseline ([plan](docs/plan_visual_slam.md));
 - a **web UI** ([viser-webui](https://github.com/waxz/viser-webui)) that starts, replays and inspects the runs.
 
 **Start here:** [install](#install) · [web UI](#web-ui) · [2-D SLAM](#2-d-slam-from-the-command-line) · [3-D SLAM](#3-d-slam-from-the-command-line)
@@ -60,7 +60,7 @@ this project's workstation paths). `--host 0.0.0.0` opens it to the network: any
   `gpu_adaptive` (about 0.2 m). slam3d's default scores 0.074 m there (it was developed on that recording).
 
 - **Visual SLAM: the Visual tab.** Put camera recordings (`NAME.cam` with `NAME.json`, [vslam/README.md](vslam/README.md)) under `--cam-data`, choose one, a front end and press Play: the image with its tracked points, the map, the path and its error appear live.
-  Front ends: our stereo odometry (needs a Python with OpenCV, scipy and pyyaml: `--vslam-python`) and ORB-SLAM3 ([orbslam3-dev](https://github.com/waxz/orbslam3-dev), `--orbslam3 ../orbslam3-dev`).
+  Front ends: our stereo odometry in C++ (`vslam/cpp`, cmake), the cookbook's short one (needs a Python with OpenCV, scipy and pyyaml: `--vslam-python`) and ORB-SLAM3 ([orbslam3-dev](https://github.com/waxz/orbslam3-dev), `--orbslam3 ../orbslam3-dev`).
 
 `python slam_viewer/server.py --port 8095 --runs runs` starts the older 2-D viewer, which needs no viser.
 

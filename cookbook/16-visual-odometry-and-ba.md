@@ -35,6 +35,8 @@ A system of $6n$ unknowns instead of $6n+3m$. In the demo: 16 cameras and 367 po
 ## Local bundle adjustment
 PTAM's recipe, still in use: optimise the newest keyframes and the points they see; *other keyframes that see those points take part but stay fixed*. The fixed ones hold the window in the world, with no marginalisation prior and none of its consistency trouble.
 
+**The price:** fixed means *known exactly*. An error of the old keyframes, their scale above all, is handed to every new one, against the stereo pair's evidence. Our map grew by 7 % in 160 s that way. Holding the old keyframes with a soft prior (5 cm, 0.005 rad) instead halved it: chapter 31, step 5.
+
 ## Scale drift
 A monocular system measures each new piece relative to the last. Scale performs a random walk: ORB-SLAM on KITTI 08, a street without loops, is 46.6 m off; with stereo 3.6 m. At a loop, scale must be corrected too: the pose graph works on similarities, Sim(3) (7 numbers per node).
 
@@ -62,6 +64,6 @@ For the same computing time, more *points* help more than more *frames*. Skippin
 ## Mirror
 | | |
 |---|---|
-| project code | none yet; the first half of the pipeline on real data: `code/ch31_stereo_vo.py` (chapter 31) |
+| project code | `vslam/cpp/include/vs/map.hpp` (points by inverse distance, both cameras, softly held older keyframes); the first half of the pipeline in Python: `code/ch31_stereo_vo.py` (chapter 31) |
 | what the experiment showed | without steps 5 and 6 done well: 5 cm error within 10 m, but metres after 250 m |
 | link to lidar | GLIM's global mapping and BALM are bundle adjustment for lidar (chapter 14): poses against raw geometry instead of against frozen relative poses |
