@@ -263,17 +263,38 @@ def scene(a, quiet=False):
 
 
 # ---------------------------------------------------------------- explain
-def decompose(est, gt, win):
+def world_from_estimate(t, G, E, smooth):
+    """Rotation from the estimate's world to the truth's at each instant, and the truth's body tilt B (G ~ W E B). The truth's own orientation is not
+    usable as it is: on Newer College its body is mounted 0.5-1 deg off the IMU and it scatters by 0.3-0.7 deg, which over a 2 m step looks like
+    centimetres of vertical drift. The constant part is estimated, the scatter averaged over +-smooth s; the estimate's slow drift stays in W."""
+    def mean(Q):
+        U, _, V = np.linalg.svd(Q.sum(0))
+        return U @ np.diag([1, 1, np.sign(np.linalg.det(U @ V))]) @ V
+    B = np.eye(3)
+    a, b = np.searchsorted(t, t - smooth), np.searchsorted(t, t + smooth, side="right")
+    for _ in range(8):
+        Q = np.concatenate([np.zeros((1, 3, 3)), np.cumsum(G @ B.T @ np.swapaxes(E, 1, 2), 0)])
+        W = np.array([mean((Q[q] - Q[p])[None]) for p, q in zip(a, b)])
+        B = mean(np.swapaxes(W @ E, 1, 2) @ G)
+    return W, B
+
+
+def decompose(est, gt, win, smooth=10.0):
+    """Drift per window. smooth=0: the measure used until 24 December 2026, in the truth's own orientation."""
     tg, Tg = gt
     ig, Ta = ate.associate(tg, *est, 0.02, True)
-    t, G = tg[ig], Tg[ig]
+    t, G = tg[ig], Tg[ig].copy()
+    if smooth > 0:
+        W, B = world_from_estimate(t, G[:, :3, :3], Ta[:, :3, :3], smooth)
+        G[:, :3, :3] = G[:, :3, :3] @ B.T  # heading and tilt: against the truth, without its mounting angle
     j = np.searchsorted(t, t + win)
     ok = j < len(t)
     i, j = np.flatnonzero(ok), j[ok]
     rows = []
     for p, q in zip(i, j):
         dG, dE = np.linalg.inv(G[p]) @ G[q], np.linalg.inv(Ta[p]) @ Ta[q]
-        e_w = G[p][:3, :3] @ (dE[:3, 3] - dG[:3, 3])
+        e_w = (W[p] @ (Ta[q][:3, 3] - Ta[p][:3, 3]) - (G[q][:3, 3] - G[p][:3, 3]) if smooth > 0
+               else G[p][:3, :3] @ (dE[:3, 3] - dG[:3, 3]))
         R = dG[:3, :3].T @ dE[:3, :3]
         Rw = G[p][:3, :3] @ R @ G[p][:3, :3].T
         yaw = abs(np.degrees(np.arctan2(Rw[1, 0], Rw[0, 0])))

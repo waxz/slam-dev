@@ -15,6 +15,13 @@ in seconds:
 
 This note makes those steps systematic and evaluates them on the GLIM and FAST-LIO2 failures.
 
+> **Two working systems a centimetre apart?** This workflow explains *failures*. For a gap use `lio/tools/gap.py` ([case](cases/gap_math_hard.md), [method](../cookbook/27-diagnosing-a-gap.md)).
+>
+> **Correction, 24 December 2026.** Drift per window was expressed in the ground truth's own orientation, which on Newer College is tilted by 0.5-1 deg and noisy. Vertical drifts of a few
+> centimetres in reports before that date are the reference's, not the system's. The failures explained here (tens of centimetres) stand. `decompose()` now estimates the tilt and averages the noise.
+
+> **New sensor or recording?** First `python lio/tools/checkup.py REC.lid`, then the [troubleshooting guide](../cookbook/30-troubleshooting.md).
+
 ## The workflow
 
 | stage | question | how |

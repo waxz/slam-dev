@@ -1,0 +1,42 @@
+{
+ "name": "Newer College 2021 math-hard",
+ "data": "/mnt/disk-1/datasets/lio/newer_college",
+ "imu": "math-hard.lid",
+ "gt": "ground_truth/gt_math_hard.csv",
+ "a": "slam3d odometry",
+ "b": "GLIM_full stock",
+ "scene": "eval/diagnose/math-hard_scene.npz",
+ "systems": [
+  {
+   "name": "slam3d odometry",
+   "files": [
+    "~/datasets/backend3d_case/jitter/math-hard_*.tum"
+   ]
+  },
+  {
+   "name": "GLIM adaptive-voxel odometry",
+   "files": [
+    "eval/odomcmp/math-hard_glim_gpu_adaptive/run*/odom_marg.txt"
+   ]
+  },
+  {
+   "name": "GLIM stock odometry",
+   "files": [
+    "eval/odomcmp/math-hard_glim_gpu/run*/odom_marg.txt"
+   ]
+  },
+  {
+   "name": "GLIM_full stock",
+   "files": [
+    "~/datasets/backend3d_case/swap/math-hard_none_gpu/run*/dump/traj_imu.txt",
+    "eval/glim_gpu_math-hard_x3/run*/dump/traj_imu.txt"
+   ]
+  },
+  {
+   "name": "FAST-LIO2 stock",
+   "files": [
+    "eval/odomcmp/math-hard_fastlio/run*/traj.tum"
+   ]
+  }
+ ]
+}

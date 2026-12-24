@@ -1,0 +1,35 @@
+{
+ "name": "Newer College 2021 quad-hard",
+ "data": "/mnt/disk-1/datasets/lio/newer_college",
+ "imu": "~/datasets/newer_college_heldout/imu_quad-hard.npz",
+ "gt": "ground_truth/gt-nc-quad-hard.csv",
+ "a": "slam3d odometry",
+ "b": "GLIM_full stock",
+ "systems": [
+  {
+   "name": "slam3d odometry",
+   "files": [
+    "~/datasets/newer_college_heldout/eval/ours_quad-hard_*/run0/traj_front.tum"
+   ]
+  },
+  {
+   "name": "GLIM stock odometry",
+   "files": [
+    "~/datasets/newer_college_heldout/eval/glim2_quad-hard/run*/odom_marg.txt"
+   ]
+  },
+  {
+   "name": "GLIM_full stock",
+   "files": [
+    "~/datasets/newer_college_heldout/eval/glim2_quad-hard/run*/dump/traj_imu.txt",
+    "~/datasets/newer_college_heldout/eval/glim_quad-hard/dump/traj_imu.txt"
+   ]
+  },
+  {
+   "name": "FAST-LIO2 stock",
+   "files": [
+    "~/datasets/newer_college_heldout/eval/fastlio_quad-hard/traj.tum"
+   ]
+  }
+ ]
+}
