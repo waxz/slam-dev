@@ -36,7 +36,7 @@ Every number: median of three runs (or of small input changes), calibration as a
 
 | | build | pass | if missed |
 |---|---|---|---|
-| V0 | `.cam` input, camera models in C++, calibration check as a tool, web UI view with the image and its tracks. *Done: the recordings' format, the live stream ([vslam/](../vslam/README.md)) and the web UI's Visual tab, with our stereo odometry and ORB-SLAM3* | the same poses twice; checks find planted calibration errors | |
+| V0 | `.cam` input, camera models in C++, calibration check as a tool, web UI view with the image and its tracks. *Done: the recordings' format, the live stream ([vslam/](../vslam/README.md)) and the web UI's Visual tab, with our stereo odometry and ORB-SLAM3; camera model and reader in C++; calibration: check, refine, board ([chapter 32](../cookbook/32-camera-calibration.md)): planted errors are found and repaired, a board from nothing is as good as Kalibr's* | the same poses twice; checks find planted calibration errors | |
 | V1 | stereo odometry in C++ with a local map | quads: better than the proof of concept by 3 times (under 0.8 m), under 20 ms per frame | look at association before anything else |
 | V2 | IMU state; local bundle adjustment | quads ≤ 0.35 m; **math-hard and stairs: at least 95 % covered, no crash, under 1 m and 0.3 m** | test the state alone on simulated data, NEES |
 | V3 | loops, relocalisation | **not worse than ORB-SLAM3's better variant on any quad (0.17, 0.32, 0.29 m)**, live error after start-up under 0.5 m | report the gap with `gap.py` |

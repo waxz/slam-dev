@@ -62,6 +62,7 @@ It says *cannot tell* when the recording has no turns. Then record some: the cal
 | camera intrinsics | Kalibr, Basalt; board in all corners, several distances | under 0.2–0.5 pixel reprojection (OpenVINS) | that error is measured on the *training* images: low does not mean right (DSO). Check on others |
 | distortion model | try two | straight lines stay straight | a fisheye with a pinhole model |
 | camera to IMU | Kalibr; at least one translation and turns about two axes, smooth, no shocks, 30–60 s | IMU residuals inside 3σ | compare with a ruler |
+| any of the camera's | `vslam/tools/calib.py check REC.cam` (chapter 32) | all ok | a report of the calibration's own images; another day |
 | lidar to IMU, rotation | `checkup.py` from any recording with turns | 1–2° for deskewing, better for long range | inverse, swapped axes |
 | lidar to IMU, translation | drawing | a few cm | hardly visible in the data |
 | IMU noise | Allan variance, hours at rest | | inflate 10–20 times for unmodelled errors (OpenVINS) |

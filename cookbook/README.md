@@ -1,6 +1,6 @@
 # The SLAM cookbook
 
-From "what is a pose?" to open research problems, in 31 chapters: lidar and camera, mathematics, running code, and real failures.
+From "what is a pose?" to open research problems, in 32 chapters: lidar and camera, mathematics, running code, and real failures.
 
 **How it differs from a textbook**
 - **Everything runs.** Each result quoted from the book's own code is printed by a program in [`code/`](code/), using only NumPy, SciPy and Matplotlib.
@@ -59,12 +59,13 @@ Every chapter ends with a **Mirror** table: the project code that implements it,
 | 29 | [Benchmarks, datasets, challenges](29-benchmarks-and-datasets.md) | all |
 | 30 | [Troubleshooting: the complete guide](30-troubleshooting.md) | all |
 | 31 | [Visual SLAM in practice](31-visual-slam-in-practice.md) | advanced |
+| 32 | [Camera calibration](32-camera-calibration.md) | advanced |
 | | [Reading list and what was read](READING.md) | |
 
 ## Paths
 - **One weekend:** 1, 2, 3 (first half), 10. Run the 2-D SLAM.
 - **I build a robot with a lidar:** 1–5, 7–9, 11–14, 24, 25, 28.
-- **I use cameras:** 1–5, 9, 12, 15–19, 31, 24.
+- **I use cameras:** 1–5, 9, 12, 15–19, 32, 31, 24.
 - **I write or choose a SLAM system:** 8, 28, 29, 24.
 - **It does not work:** 30, then 8, 25.
 - **My system is a little worse than another:** 24, 29, 27.

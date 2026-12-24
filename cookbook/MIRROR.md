@@ -28,6 +28,7 @@ Check: `python cookbook/code/check_mirror.py` finds dead links, missing Mirror t
 | 13 lidar-inertial | `lidar3d_slam/cpp/src/slam3d.cc`, `lidar3d_slam/cpp/src/slam3d_fastmq.cc` | `docs/glim_lessons.md` | in use |
 | 15–21 cameras | – | demos; real stereo data in chapter 31 | next stage of the project |
 | 31 visual SLAM in practice | `vslam/vso.py`, `vslam/stereo_vo_stream.py` (baseline: `orbslam3-dev`) | `cookbook/code/ch31_stereo_vo.py`, `cookbook/code/ch31_stereo_calib.py` | data, calibration and baseline ready |
+| 32 calibration | `vslam/tools/calib.py`, `vslam/cpp/include/vs/camera.hpp` | `vslam/tests/test_calib.py` | in use |
 | 22 robust | `lidar3d_slam/cpp/include/l3d/backend.hpp` | – | gates only |
 | 23 degeneracy | `lio/tools/diagnose.py` | `docs/glim_lessons.md` | in use |
 | 27 gap diagnosis | `lio/tools/gap.py`, `lio/tests/test_gap.py` | `docs/cases/gap_math_hard.md` | in use |
@@ -50,6 +51,7 @@ Check: `python cookbook/code/check_mirror.py` finds dead links, missing Mirror t
 - Textbook RANSAC counts are too small with noisy minimal samples (15).
 - Free brightness parameters can swallow the image error (17).
 - A stereo calibration report can be wrong by 0.3°, and matches alone cannot repair the squint (15, 25, 31).
+- A calibration belongs to a day: an excellent one from four weeks later is useless (32).
 - ORB-SLAM3's fisheye mode ignores points beyond 5.5 m on an 11 cm pair (18, 31).
 - The median residual against its own level tells a bad match; the RMS does not (30).
 - A pose correction is not a motion; a wider search when lost does harm (25, 28).

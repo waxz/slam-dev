@@ -5,11 +5,14 @@ The next stage of the project ([plan](../docs/plan_visual_slam.md), theory: [coo
 | file | what |
 |---|---|
 | `vso.py` | the stream (below): writer for front ends, reader for the web UI |
+| `tools/calib.py` | camera calibration: `check` and `refine` from ordinary recordings, `board` from nothing with an AprilGrid ([chapter 32](../cookbook/32-camera-calibration.md)) |
+| `tools/make_cam.py`, `tools/make_json.py` | a bag to `NAME.cam`; Kalibr's file to `NAME.json` |
+| `cpp/` | the visual SLAM itself, in C++; so far the camera model, poses and the reader |
 | `stereo_vo_stream.py` | the cookbook's stereo odometry (`cookbook/code/ch31_stereo_vo.py`) as a live front end; needs OpenCV |
 | [orbslam3-dev](https://github.com/waxz/orbslam3-dev) `run_cam --stream` | ORB-SLAM3 as a live front end (GPL, separate repository) |
 
 ## A recording
-`NAME.cam`: the stereo pair as recorded (JPEG) and the camera's IMU, made from a bag by orbslam3-dev's `tools/make_cam.py`. "CAM1" + 4 zero bytes, then records in time order: `u8 kind, u8 camera, u16 0, u32 size, f64 stamp`, payload. Kind 1: an image; 2: gyro and accelerometer, 6 f64.
+`NAME.cam`: the stereo pair as recorded (JPEG) and the camera's IMU, made from a ROS 1 or ROS 2 bag by `tools/make_cam.py`. "CAM1" + 4 zero bytes, then records in time order: `u8 kind, u8 camera, u16 0, u32 size, f64 stamp`, payload. Kind 1: an image; 2: gyro and accelerometer, 6 f64.
 
 `NAME.json` beside it: what a front end must know. Paths are relative to the file.
 
@@ -18,6 +21,8 @@ The next stage of the project ([plan](../docs/plan_visual_slam.md), theory: [coo
  "T_base_imu": [1, 0, 0, 0.038, 0, -1, 0, -0.008, 0, 0, -1, 0.065, 0, 0, 0, 1],
  "gt": "gt.csv", "gt_shift": 0.0, "orbslam3": "ncd_collection1_rect.yaml"}
 ```
+
+`tools/make_json.py` adds the cameras written out (`cams`, `T_cam1_cam0`, `T_cam0_imu`, `t_imu_minus_cam`), which C++ and `calib.py` read; `T_imu_lidar` (camera's IMU <- lidar) lets `calib.py` use a lidar.
 
 `fix_deg`: a correction of the rotation between the cameras. `T_base_imu`: the ground truth's body from the camera's IMU. `gt_shift`: seconds to add to the ground truth's stamps.
 
@@ -33,3 +38,10 @@ A front end plays the recording itself and writes records to its standard output
 | 14 end | JSON: a summary |
 
 It reads lines from its standard input: `pause`, `resume`, `speed X` (0: as fast as possible), `stop`. Everything else it prints goes to standard error.
+
+## Tests
+
+```bash
+python -m pytest vslam/tests          # calibration on simulated rigs; needs OpenCV; about a minute
+cmake -S vslam/cpp -B vslam/cpp/build && cmake --build vslam/cpp/build && vslam/cpp/build/test_vslam
+```

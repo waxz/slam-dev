@@ -28,7 +28,7 @@ The dataset's file promises 0.13 px. We matched corners between left and right a
 | the same, with only the rotation corrected | 0.10–0.22 px (on matches not used for the fit) |
 | math-hard, with its own file | 0.2 px |
 
-The correction is −0.30° about the horizontal axis, the same within 0.003° on four recordings: a fact about the rig, not noise. What it costs, same program, same images, quad-hard:
+The correction is −0.30° about the horizontal axis, the same within 0.003° on four recordings: a fact about the rig, not noise. (The dataset's own calibration of 30 July confirms it: −0.33° between the cameras; our corrected 1 July −0.34°; the published 1 July −0.04°.) What it costs, same program, same images, quad-hard:
 
 | | ATE | frames without a pose |
 |---|---|---|
@@ -62,6 +62,8 @@ data the matches alone were wrong by 0.05 and 0.15° about this axis.
 The July file is right about this axis, the April file is 0.076° off: depths 10 % short. No lidar? A wall at a measured distance, or the scale of a path you know.
 
 The same table says something for later: lidar and camera agree to a tenth of a pixel. Their mutual calibration is good enough for chapter 13's filter with images added.
+
+The tool that came out of this step, for checking, repairing and making calibrations: [chapter 32](32-camera-calibration.md).
 
 ## Step 3. Something small that runs
 
