@@ -107,11 +107,20 @@ ATE in cm, median of three runs that differ a little, all systems scored alike (
 | slam3d levelled | **6.79** | **5.60** | 5.07 | **4.69** | 6.74 | 5.62 |
 | FAST-LIO2 | **6.79** | 5.62 | 7.76 | 5.55 | 42.7 (`blind` 1 m) | – |
 | FAST-LIVO2, with camera | 7.06 | 6.41 (crashed 6 s before the end) | 4.65 | 5.62 | 5.08 | 5.70 |
-| FAST-LIVO2, camera off | 7.05 | crashed | **4.63** | 6.16 | **4.78** | 6.03 |
+| FAST-LIVO2, camera off | 7.05 | crashed | 4.63 | 6.16 | **4.78** | 6.03 |
+| Voxel-SLAM live, Hilti settings | 6.90 | 5.71 | **4.55** | started 104 s late | 6.79 | 5.97 |
+| … after its global adjustment | 6.83 | **5.58** | 4.58 | – | 7.58 | 6.04 |
+| Voxel-SLAM live, Newer College settings | 6.80 | 5.63 | 5.32 | started 29 s late | failed (65 resets) | 6.77 |
+| … after its global adjustment | **6.78** | 5.59 | 4.86 | – | failed | 6.23 |
 
 - P3 met: math-hard 4.69 (asked: 4.8). P4 met: no quad worse, stairs better.
 - **P5 missed.** The rules were written down first; on cloister levelling is worse by 0.05 to 0.17 cm in all three runs. Little harm, no gain: the five recordings were not proof. Perhaps cloister has no tilt drift to repair (its map turns by 0.15°, as others do); not studied, since cloister is spent now.
 - FAST-LIVO2 is better than ours on stairs and quad-hard with *and* without its camera: the difference is its lidar and IMU part. Its planes with uncertainty are the likely reason, not yet tested alone. The camera helps it by 0.5 cm on math-hard and 0.3 cm on cloister, and not on the other three that finished.
+- **Voxel-SLAM** ([voxelslam-dev](https://github.com/waxz/voxelslam-dev), the authors' two settings, nothing tuned, rules written before the scores): three runs each, equal to 0.01 cm. On math-hard over the 88 % that its Newer College settings cover: live 4.95, adjusted 4.38; `slam3d` 5.07, levelled **4.01**; FAST-LIVO2 5.77, camera off 6.35.
+  It accepted 23 to 116 loops per recording and moved the map for none (drift under its 10 cm); its final adjustment does not use them either. So "adjusted" shows its lidar bundle adjustment alone: up to 0.6 cm better, on stairs 0.8 worse.
+  Late starts: it wants measured gravity within 9.6 to 10.0 m/s², this IMU gives 9.53 to 9.55. Time per sweep 22 to 51 ms (Newer College), 19 to 111 (Hilti: not real time on quad-easy), two runs side by side.
+- **Systems with planes that carry uncertainty agree on quad-hard:** 4.55 and 4.63 against our 5.36. Not on stairs (6.79 and 4.78, ours 7.07) and not on cloister (5.97 and 6.03, ours 5.53). They share authors and ideas, so they are not independent.
+- FAST-LIVO2 with camera is not repeatable: two runs of one program differ by up to 0.17 m in place on the first 40 s of stairs. Its camera row is one run each: read it with that in mind.
 - FAST-LIVO2 is one run each, with its authors' values (camera part from their Hilti file, lidar part from their NTU file); 110 to 260 ms per update on this PC while other work ran, about 70 with less beside it (cloister; with camera 72, without 70).
 
 ## Limits
