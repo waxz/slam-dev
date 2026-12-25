@@ -17,6 +17,7 @@
 #include <iostream>
 
 #include <l3d/bag.hpp>
+#include <l3d/level.hpp>
 #include "l3d/evaluate.hpp"
 #include "l3d/io.hpp"
 #include "l3d/pipeline.hpp"
@@ -25,7 +26,7 @@ using namespace l3d;
 
 int main(int argc, char **argv) {
   std::string seq, gt, out, out_opt, map_out, kitti, loops_out, odom_poses,
-      info_out, stamps_out;
+      info_out, stamps_out, level, level_rig;
   int stride = 1;
   Params p;
   int nmax = 0;
@@ -48,6 +49,10 @@ int main(int argc, char **argv) {
       bag_opt.imu = next();
     else if (a == "--lidar")
       bag_opt.lidar = next();
+    else if (a == "--level") // an IMU topic of the bag, or a .cam recording
+      level = next();
+    else if (a == "--level-rig")
+      level_rig = next();
     else if (a == "--bag-threads")
       bag_opt.threads = std::stoi(next());
     else if (a == "--read-only")
@@ -95,7 +100,7 @@ int main(int argc, char **argv) {
       seq = a;
   }
   if (seq.empty() && kitti.empty()) {
-    std::cerr << "usage: slam3d REC.bag[,REC2.bag]|REC.lid|seq.l3s|- [--imu TOPIC] [--lidar TOPIC] [--bag-threads 8] [--read-only] [--gt gt.txt] [--out poses.txt] [--config FILE] [--set "
+    std::cerr << "usage: slam3d REC.bag[,REC2.bag]|REC.lid|seq.l3s|- [--imu TOPIC] [--lidar TOPIC] [--bag-threads 8] [--level IMU_TOPIC|REC.cam --level-rig REC.json] [--read-only] [--gt gt.txt] [--out poses.txt] [--config FILE] [--set "
                  "key=value]... [--list]\n";
     return 2;
   }
@@ -105,6 +110,7 @@ int main(int argc, char **argv) {
                                        : load_poses(odom_poses);
     size_t n_frames = 0;
     std::vector<double> stamps;
+    std::vector<ImuSample> level_imu;
     auto feed = [&](const Frame &f) {
       if (!odom_poses.empty()) // back end only, on an external odometry
         pipe.track_external(f, op.at(f.index));
@@ -114,6 +120,8 @@ int main(int argc, char **argv) {
       stamps.push_back(f.stamp);
     };
     if (kitti.empty()) { // one sweep in memory at a time
+      if (!level.empty() && (level.size() < 4 || level.substr(level.size() - 4) != ".cam"))
+        bag_opt.level = level;
       const auto reader = open_recording(seq, nmax, bag_opt);
       if (const auto *b = dynamic_cast<const BagReader *>(reader.get()))
         std::cout << "bag topics: " << b->lidar_topic << ", " << b->imu_topic << "\n";
@@ -128,11 +136,44 @@ int main(int argc, char **argv) {
       }
       for (Frame f; reader->next(f);)
         feed(f);
+      if (!bag_opt.level.empty()) {
+        const auto *b = dynamic_cast<const BagReader *>(reader.get());
+        if (!b)
+          throw std::runtime_error("--level TOPIC needs a bag; for a .lid give a .cam");
+        level_imu = b->level;
+      } else if (!level.empty())
+        level_imu = load_cam_imu(level);
     } else {
       for (const auto &f : load_kitti(kitti, stride, nmax))
         feed(f);
     }
     pipe.finalize();
+    if (!level.empty()) { // the front end's path, levelled by a good accelerometer
+      LevelOptions lo;
+      lo.place = p.get("level.place", lo.place), lo.acc = p.get("level.acc", lo.acc);
+      lo.down = p.get("level.down", lo.down), lo.bias = p.get("level.bias", lo.bias), lo.lag = p.get("level.lag", lo.lag);
+      Leveler lev(lo);
+      const double ref = p.get("desk.ref", 0.0) * 0.1; // the poses' moment in their sweep
+      double clock = 0;
+      if (!level_rig.empty()) {
+        const auto q = json_numbers(level_rig, "T_imu_lidar", 16);
+        for (int i = 0; i < 16; ++i)
+          lev.T_imu_lidar(i / 4, i % 4) = q[i];
+        clock = json_numbers(level_rig, "t_imu_minus_cam", 1)[0];
+      }
+      for (ImuSample &q : level_imu)
+        q.t -= clock;
+      lev.imu = std::move(level_imu);
+      std::vector<double> t = stamps;
+      for (double &x : t)
+        x += ref;
+      pipe.poses_opt = lev.run(t, pipe.poses);
+      if (lev.gravity.empty())
+        throw std::runtime_error("the IMU for --level does not cover the recording");
+      const Vec3 a = lev.gravity.front().normalized(), b = lev.gravity.back().normalized();
+      std::cout << "levelled: the map's down turned by " << std::acos(std::min(1.0, a.dot(b))) * 180 / M_PI << " degrees from start to end; accelerometer bias "
+                << lev.bias.transpose() << " m/s2; innovations " << lev.nis << " (1: as assumed)\n";
+    }
     if (!stamps_out.empty()) { // the sweeps' stamps, one per line
       std::ofstream fo(stamps_out);
       fo.precision(17);

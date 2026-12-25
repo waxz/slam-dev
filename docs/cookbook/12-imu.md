@@ -67,4 +67,5 @@ Before the IMU helps you must know gravity's direction, the velocity and the bia
 |---|---|
 | project code | `ImuOdometry` in `l3d/frontend.hpp`: gyro only, fixed-gain bias |
 | experiments | `lidar3d_slam/README.md`: the gyro integrated over the *wrong window* (half a sweep late) was wrong by 1.67° rms per sweep, the right one by 0.20° |
-| open | we do not use the accelerometer: no tilt correction, no velocity prediction between sweeps |
+| accelerometer | `l3d/level.hpp`: tilt of the lidar map, 20 s late (chapter 27); full inertial state: `vslam/cpp/include/vs/imu.hpp` |
+| open | `slam3d` predicts without the accelerometer |

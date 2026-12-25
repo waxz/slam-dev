@@ -1,6 +1,6 @@
 # Evaluation of 2-D and 3-D SLAM, and the plan for visual SLAM (24 December 2026)
 
-Follows [research_workflow.md](research_workflow.md). **State: audit, baseline and proof of concept done; V0 to V4 done, the gate passed; next L1.**
+Follows [research_workflow.md](research_workflow.md). **State: audit, baseline and proof of concept done; V0 to V4 done, the gate passed; L1 done (gain not confirmed on unseen data), L2 runs; next the real-time design ([realtime_design.md](realtime_design.md)) and L3.**
 
 ## 1. Are the 2-D and 3-D systems ready to be built on?
 
@@ -42,9 +42,9 @@ Every number: median of three runs (or of small input changes), calibration as a
 | V3 | loops, relocalisation. *Done: final 0.09, 0.11, 0.12 m; math-hard 0.48, stairs 0.08. Live 0.32, 0.17, 0.16 m (ATE), math-hard 0.58; single moments up to 1.7 m before the first loop. 630 loops, none false ([chapter 31](cookbook/31-visual-slam-in-practice.md), step 7)* | **not worse than ORB-SLAM3's better variant on any quad (0.17, 0.32, 0.29 m)**, live error after start-up under 0.5 m | report the gap with `gap.py` |
 | V4 | faults: dropped, dark, blurred images, one camera dead. *Done: eleven kinds, four recordings, no crash; back after each. Final path as if healthy up to 3 s, and after 10 s on the quads. Found and cured: a repeated image, a silent IMU, a dead camera, long blind gaps ([chapter 31](cookbook/31-visual-slam-in-practice.md), step 8)* | no crash; finds its place again | |
 | **gate** | held-out: a recording never used (cloister). *Passed on 25 December: final 0.07 m, live 0.32 m, 100 % covered; ORB-SLAM3 stereo-inertial 0.13 and 1.74 ([chapter 31](cookbook/31-visual-slam-in-practice.md), step 9). Cloister is no longer held out* | V2 and V3 hold | stop, find out why |
-| L1 | the IMU state in `slam3d` (plan P1–P5 of [gap_math_hard.md](cases/gap_math_hard.md)) | math-hard ≤ 4.8 cm, quads not worse | |
-| L2 | FAST-LIVO2 as a baseline, own repository | its published level on its own data | |
-| L3 | image patches on lidar points, one filter | better than `slam3d` where the lidar is weak, not worse elsewhere | off by default |
+| L1 | the IMU state in `slam3d` (plan P1–P5 of [gap_math_hard.md](cases/gap_math_hard.md)). *Done as a late tilt correction: math-hard 4.69 cm, quads and stairs better; on unseen cloister 0.1 cm worse, so off by default (its section 6)* | math-hard ≤ 4.8 cm, quads not worse | |
+| L2 | FAST-LIVO2 as a baseline, own repository. *Runs without ROS (`~/dev/fastlivo2_ref`, sources unchanged): 7.06, 6.41, 4.65, 5.62, 5.08 cm, cloister 5.70; without its camera 7.05, –, 4.63, 6.16, 4.78, cloister 6.03: on our data its strength is the lidar map; the camera adds 0.5 cm at most. Not yet: its published level on its own data (Hilti, NTU VIRAL)* | its published level on its own data | |
+| L3 | image patches on lidar points, one filter; built for the budget of [realtime_design.md](realtime_design.md) | better than `slam3d` where the lidar is weak, not worse elsewhere | off by default |
 
 **Where L3 can be judged.** On these five recordings the lidar alone reaches 5–7 cm, near the ground truth's own limit: images cannot show their worth there. It needs places where the lidar fails (tunnel, one wall, narrow view): cut the lidar's field of view, or another dataset.
 

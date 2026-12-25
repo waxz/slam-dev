@@ -39,7 +39,7 @@ Check: `python docs/cookbook/code/check_mirror.py` finds dead links, missing Mir
 
 ## Open questions the book asks the project
 1. Chapter 13: the book's 170 lines reach slam3d's accuracy on two of three recordings. Which options of slam3d still earn their place? And does a per-plane uncertainty beat its flatness threshold on both stairs and math-hard?
-2. Chapters 12, 13, 27: gravity inside the estimator. Measured so far: the accelerometer sees our tilt error; fitted offline it helps three recordings of four; as a simple causal filter it fails. Plan P1–P5 in `docs/cases/gap_math_hard.md`.
+2. Chapters 12, 13, 27: gravity against tilt drift. *Answered: on line it does not help; 20 s late it helps all five known recordings (math-hard 4.7 cm) and not the unseen one.* Off by default; `docs/cases/gap_math_hard.md`, section 6.
 3. Chapter 9: a loop weight from the matched points, tested where geometry is poor.
 4. Chapter 22: injected false loops: how many survive our gates?
 5. Chapters 15–19, 31: a visual-inertial SLAM on the Newer College cameras, against ORB-SLAM3. *Answered: better than ORB-SLAM3 on the quads and math-hard, level on the stairs (chapter 31). A recording never used: passed (step 9). Open: another rig.*
@@ -57,6 +57,7 @@ Check: `python docs/cookbook/code/check_mirror.py` finds dead links, missing Mir
 - Reusing points of 30 earlier keyframes instead of 10 removed the creeping scale (31).
 - After a loop, adjusting the whole map cuts the final error by half to two thirds against the pose graph alone (14, 16, 31).
 - A repeated image is the most dangerous one: many matches, all saying "we stand still" (30, 31).
+- Five recordings of five better, the unseen sixth worse: a gain is proven only where the idea did not grow (27).
 - ORB-SLAM3's fisheye mode ignores points beyond 5.5 m on an 11 cm pair (18, 31).
 - The median residual against its own level tells a bad match; the RMS does not (30).
 - A pose correction is not a motion; a wider search when lost does harm (25, 28).

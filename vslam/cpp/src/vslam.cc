@@ -57,7 +57,7 @@ int main(int c, char **v) {
       return 0;
     }
     std::ofstream live, info;
-    if (!prefix.empty()) live.open(prefix + ".live.txt"), info.open(prefix + ".info.txt"), live.precision(12), info.precision(12);
+    if (!prefix.empty()) live.open(prefix + ".live.txt"), info.open(prefix + ".info.txt"), live.precision(17), info.precision(17);
     int globals = 0;
     size_t n = 0, lost = 0, blind = 0;
     double sum = 0, worst = 0, t0 = -1;
@@ -102,7 +102,7 @@ int main(int c, char **v) {
     vo.finish_map();
     std::vector<double> rows;
     std::ofstream fin;
-    if (!prefix.empty()) fin.open(prefix + ".final.txt"), fin.precision(12);
+    if (!prefix.empty()) fin.open(prefix + ".final.txt"), fin.precision(17);
     for (const auto &seen : vo.trail) {
       if (!seen.ok) continue;
       struct { double t; Pose T; } k{seen.t, vo.corrected(seen)};

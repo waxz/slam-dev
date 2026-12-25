@@ -107,8 +107,12 @@ Use the rotation at the <em>middle</em> of the step for the acceleration: one mo
 <td><code>lidar3d_slam/README.md</code>: the gyro integrated over the <em>wrong window</em> (half a sweep late) was wrong by 1.67° rms per sweep, the right one by 0.20°</td>
 </tr>
 <tr>
+<td>accelerometer</td>
+<td><code>l3d/level.hpp</code>: tilt of the lidar map, 20 s late (chapter 27); full inertial state: <code>vslam/cpp/include/vs/imu.hpp</code></td>
+</tr>
+<tr>
 <td>open</td>
-<td>we do not use the accelerometer: no tilt correction, no velocity prediction between sweeps</td>
+<td><code>slam3d</code> predicts without the accelerometer</td>
 </tr>
 </tbody>
 </table></div>

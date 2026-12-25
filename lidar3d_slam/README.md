@@ -403,6 +403,10 @@ one arrives, so it lags by one sweep. The back end runs in the same thread: a lo
 The IMU's rotation against the lidar comes from the recording's metadata, here and in `slam3d` on a `.lid`. Until 24 December 2026 it was ignored: no
 difference on Newer College (parallel axes), wrong roll and pitch rates on the Husky (180 deg about z).
 
+## A level path, some seconds late (December 2026)
+
+`slam3d REC.bag --level /alphasense_driver_ros/imu --level-rig REC.json --out-opt POSES`: corrects the slow tilt of the map with a *good* accelerometer, 20 s late (`include/l3d/level.hpp`). math-hard 5.18 -> 4.69 cm, better on all five recordings it was made on, 0.1 cm worse on an unseen one: off by default ([case](../docs/cases/gap_math_hard.md)).
+
 ## Input without copies (December 2026)
 
 `slam3d` reads sweep by sweep, without converting: a ROS 1 bag (`include/l3d/bag.hpp`; split recordings as `a.bag,b.bag`; LZ4 or

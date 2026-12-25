@@ -224,7 +224,7 @@
 <p>Chapter 13: the book's 170 lines reach slam3d's accuracy on two of three recordings. Which options of slam3d still earn their place? And does a per-plane uncertainty beat its flatness threshold on both stairs and math-hard?</p>
 </li>
 <li>
-<p>Chapters 12, 13, 27: gravity inside the estimator. Measured so far: the accelerometer sees our tilt error; fitted offline it helps three recordings of four; as a simple causal filter it fails. Plan P1–P5 in <code>docs/cases/gap_math_hard.md</code>.</p>
+<p>Chapters 12, 13, 27: gravity against tilt drift. <em>Answered: on line it does not help; 20 s late it helps all five known recordings (math-hard 4.7 cm) and not the unseen one.</em> Off by default; <code>docs/cases/gap_math_hard.md</code>, section 6.</p>
 </li>
 <li>
 <p>Chapter 9: a loop weight from the matched points, tested where geometry is poor.</p>
@@ -251,6 +251,7 @@
 <li>Reusing points of 30 earlier keyframes instead of 10 removed the creeping scale (31).</li>
 <li>After a loop, adjusting the whole map cuts the final error by half to two thirds against the pose graph alone (14, 16, 31).</li>
 <li>A repeated image is the most dangerous one: many matches, all saying &quot;we stand still&quot; (30, 31).</li>
+<li>Five recordings of five better, the unseen sixth worse: a gain is proven only where the idea did not grow (27).</li>
 <li>ORB-SLAM3's fisheye mode ignores points beyond 5.5 m on an 11 cm pair (18, 31).</li>
 <li>The median residual against its own level tells a bad match; the RMS does not (30).</li>
 <li>A pose correction is not a motion; a wider search when lost does harm (25, 28).</li>

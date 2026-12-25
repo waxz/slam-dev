@@ -2,6 +2,7 @@
 
 | document | contents |
 |---|---|
+| [realtime_design.md](realtime_design.md) | **real time on an ARM board**: what Manifold's Odin and FAST-LIVO2 show, our measured budget, three levels by deadline, steps R0–R5 |
 | [cookbook/](cookbook/README.md) | **the SLAM cookbook**: theory and guidance, mirrored by this project's code and benchmarks; as [web pages](https://waxz.github.io/slam-dev/cookbook/) |
 | [research_workflow.md](research_workflow.md) | **how we improve a method**: frame, audit, observe, attribute, survey, plan, prove, measure, conclude; gates and stop rules. Case files in [cases/](cases/) ([the 3-D back end](cases/backend3d.md), [the gap to GLIM on math-hard](cases/gap_math_hard.md), [lost sweeps](cases/lost_sweeps.md), [bad matches](cases/match_quality.md)) |
 | [plan_visual_slam.md](plan_visual_slam.md) | **the next stage**: evaluation of 2-D and 3-D, what is ready for visual SLAM, design, milestones against ORB-SLAM3, then lidar-visual |

@@ -1,6 +1,6 @@
 # Case: the gap to the baseline on math-hard
 
-Follows [research_workflow.md](../research_workflow.md). 24 December 2026. **State: stages 0–3 done, one proof of concept failed; a stage 5 plan is proposed at the end.**
+Follows [research_workflow.md](../research_workflow.md). 24 December 2026. **State: closed. A late tilt correction repairs math-hard (4.69 cm) and helps all five recordings; on an unseen sixth it does not (section 6).**
 Tool made for it: [`lio/tools/gap.py`](../../lio/tools/gap.py); the method is explained in [chapter 27](../cookbook/27-diagnosing-a-gap.md) of the cookbook.
 
 ```bash
@@ -81,6 +81,38 @@ Gravity as a factor in the estimator, not as a correction after it.
 | P5 | unseen place (cloister, ask before download) | better than now | report |
 
 The alternative is GLIM's way: match against several keyframes and delay the decision. P3's result decides.
+
+## 6. What came of it (25 December 2026): built, better on five recordings, **not confirmed on the sixth**
+
+**P2 was not built as planned.** FAST-LIO2 *is* the filter it describes, and has the same episodes. Tested first, on saved poses: a small linear filter with place, velocity, gravity as a vector in the lidar's map, and accelerometer bias.
+Gravity's slow turning is our tilt drift.
+
+| step | result |
+|---|---|
+| P1, made-up walk | tilt known to 0.06–0.07° on line, 0.04° looking back; uncertainty honest (NEES 0.8–1.2). The 0.05° asked for: missed on line, met looking back |
+| on line, real data | **no** setting of 36 helps more than three of the five recordings |
+| looking back over everything | 34 of 36 settings help four or five of the five |
+| how late? | 2 s and 5 s: math-hard still worse than without. 10 s: about even. **20 s: all five better** |
+| which IMU | the camera's. The Ouster's own is seven times noisier: math-hard better, two quads worse |
+
+So the information is there and comes late: a correction for the back end, not for the filter. This is also what GLIM does by keeping 5 s open, and why neither FAST-LIO2 nor our first causal filter could.
+
+**In the program:** `include/l3d/level.hpp`, `slam3d --level IMU_TOPIC|REC.cam --level-rig REC.json --out-opt POSES`; 0.01 ms per sweep; off unless asked for. Noise of the accelerometer as in the visual SLAM (not chosen here); the drift rate and the 20 s were chosen with the results in view.
+
+ATE in cm, median of three runs that differ a little, all systems scored alike (body as in the camera work; differs from the tables above by up to 0.4 cm):
+
+| | quad-easy | quad-medium | quad-hard | math-hard | stairs | *cloister, unseen* |
+|---|---|---|---|---|---|---|
+| slam3d odometry | 6.94 | 6.11 | 5.36 | 5.18 | 7.07 | **5.53** |
+| slam3d levelled | **6.79** | **5.60** | 5.07 | **4.69** | 6.74 | 5.62 |
+| FAST-LIO2 | **6.79** | 5.62 | 7.76 | 5.55 | 42.7 (`blind` 1 m) | – |
+| FAST-LIVO2, with camera | 7.06 | 6.41 (crashed 6 s before the end) | 4.65 | 5.62 | 5.08 | 5.70 |
+| FAST-LIVO2, camera off | 7.05 | crashed | **4.63** | 6.16 | **4.78** | 6.03 |
+
+- P3 met: math-hard 4.69 (asked: 4.8). P4 met: no quad worse, stairs better.
+- **P5 missed.** The rules were written down first; on cloister levelling is worse by 0.05 to 0.17 cm in all three runs. Little harm, no gain: the five recordings were not proof. Perhaps cloister has no tilt drift to repair (its map turns by 0.15°, as others do); not studied, since cloister is spent now.
+- FAST-LIVO2 is better than ours on stairs and quad-hard with *and* without its camera: the difference is its lidar and IMU part. Its planes with uncertainty are the likely reason, not yet tested alone. The camera helps it by 0.5 cm on math-hard and 0.3 cm on cloister, and not on the other three that finished.
+- FAST-LIVO2 is one run each, with its authors' values (camera part from their Hilti file, lidar part from their NTU file); 110 to 260 ms per update on this PC while other work ran, about 70 with less beside it (cloister; with camera 72, without 70).
 
 ## Limits
 - "The truth" for tilt is GLIM full itself: the argument is that its positions fit the ground truth better, and that our error closes to its level.

@@ -250,6 +250,7 @@ inline Frame cloud_message(Cursor c) {
 
 struct BagOptions {
   std::string lidar, imu; // topics; empty: chosen by type
+  std::string level;      // a second IMU, collected in BagReader::level (Leveler)
   int threads = 8;
 };
 
@@ -257,7 +258,7 @@ class BagReader : public RecordSource {
   struct File {
     int fd = -1;
     uint64_t size = 0;
-    int64_t lidar = -1, imu = -1; // connection ids
+    int64_t lidar = -1, imu = -1, level = -1; // connection ids
     ~File() {
       if (fd >= 0)
         ::close(fd);
@@ -329,6 +330,11 @@ class BagReader : public RecordSource {
       if (bag::value<uint8_t>(m, "op") != 2)
         continue;
       const int64_t conn = bag::value<uint32_t>(m, "conn");
+      if (conn == f->level) { // may be the lidar's IMU as well
+        auto r = std::make_shared<Record>();
+        r->kind = 3, r->imu = bag::imu_message(dc), r->stamp = r->imu.t;
+        out.push_back(std::move(r));
+      }
       if (conn != f->lidar && conn != f->imu)
         continue;
       auto r = std::make_shared<Record>();
@@ -355,6 +361,10 @@ protected:
         r = std::move(*waiting.top());
         waiting.pop();
         last = r.stamp;
+        if (r.kind == 3) {
+          level.push_back(r.imu);
+          continue;
+        }
         return true;
       }
       if (ahead.empty())
@@ -373,6 +383,7 @@ protected:
 
 public:
   std::string lidar_topic, imu_topic;
+  std::vector<ImuSample> level; // samples of BagOptions::level so far
   // paths: one bag, or the parts of a split one, comma-separated
   BagReader(const std::string &paths, int max_frames, const BagOptions &o)
       : RecordSource(max_frames), threads((size_t)std::max(1, o.threads)),
@@ -459,21 +470,26 @@ public:
         std::cerr << "bag: several IMUs, taking " << imu_topic
                   << "; choose with --imu\n";
     }
-    bool has_lidar = false, has_imu = false;
+    bool has_lidar = false, has_imu = false, has_level = false;
     for (auto &c : conns) {
       if (c.topic == lidar_topic && c.type == "sensor_msgs/PointCloud2")
         files[c.file]->lidar = c.id, has_lidar = true;
       if (c.topic == imu_topic && c.type == "sensor_msgs/Imu")
         files[c.file]->imu = c.id, has_imu = true;
+      if (!o.level.empty() && c.topic == o.level && c.type == "sensor_msgs/Imu")
+        files[c.file]->level = c.id, has_level = true;
     }
     if (!has_lidar)
       bag::fail("no point clouds" + (lidar_topic.empty() ? "" : " on " + lidar_topic));
     if (!o.imu.empty() && !has_imu)
       bag::fail("no IMU on " + o.imu);
+    if (!o.level.empty() && !has_level)
+      bag::fail("no IMU on " + o.level);
     for (auto &in : infos)
       for (uint32_t id : in.ids)
         if ((int64_t)id == files[in.c.file]->lidar ||
-            (int64_t)id == files[in.c.file]->imu) {
+            (int64_t)id == files[in.c.file]->imu ||
+            (int64_t)id == files[in.c.file]->level) {
           chunks.push_back(in.c);
           break;
         }

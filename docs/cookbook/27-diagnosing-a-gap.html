@@ -53,7 +53,7 @@
 </nav>
 <main>
 <h1 id="27-diagnosing-a-gap-to-the-baseline">27. Diagnosing a gap to the baseline</h1>
-<details class="toc"><summary>On this page</summary><ul><li><a href="#the-nine-steps-and-the-mistake-behind-each">The nine steps, and the mistake behind each</a></li><li><a href="#reading-the-result">Reading the result</a></li><li><a href="#from-diagnosis-to-cure-check-the-budget-first">From diagnosis to cure: check the budget first</a></li><li><a href="#controls">Controls</a></li><li><a href="#limits">Limits</a></li><li><a href="#exercises">Exercises</a></li><li><a href="#mirror">Mirror</a></li></ul></details>
+<details class="toc"><summary>On this page</summary><ul><li><a href="#the-nine-steps-and-the-mistake-behind-each">The nine steps, and the mistake behind each</a></li><li><a href="#reading-the-result">Reading the result</a></li><li><a href="#from-diagnosis-to-cure-check-the-budget-first">From diagnosis to cure: check the budget first</a></li><li><a href="#the-second-cure-and-the-sixth-recording">The second cure, and the sixth recording</a></li><li><a href="#controls">Controls</a></li><li><a href="#limits">Limits</a></li><li><a href="#exercises">Exercises</a></li><li><a href="#mirror">Mirror</a></li></ul></details>
 <p><em>Level: PhD. Needs: chapters 9, 12, 14, 24. Tool: <code>lio/tools/gap.py</code>. Case: <code>docs/cases/gap_math_hard.md</code>.</em></p>
 <p>Your system works. The baseline is 7 mm better. Now what? A <em>failure</em> shouts; a <em>gap</em> whispers, and every fault of your measuring is louder than it. This chapter is a method that was built by failing at one such gap, three times.</p>
 <p><img loading="lazy" src="figures/ch27_gap.png" alt="Errors of five systems on math-hard, and where ours leaves GLIM's" /></p>
@@ -168,6 +168,10 @@ Use what is sound (here positions), and take world orientation from the systems'
 <p>The accelerometer sees our tilt error (correlation 0.78 and 0.71), and we do not use it. Obvious cure? We asked how good it must be: simulated tilt noise of 0.05° leaves 4.8 cm, 0.10° 5.2, 0.13° 5.6 (nothing gained). The accelerometer gives 0.10–0.12°. So a simple filter added
 afterwards should struggle, and it did: worse on this recording in all twelve settings tried. Fitted offline over the whole run it reaches 4.8 cm. <em>The information exists; it needs an estimator that weighs it against the lidar and learns the bias</em>: chapter 13's filter.</p>
 <p>A failed cure with a known reason is a result. It took an hour; building it into the C++ system first would have taken days.</p>
+<h2 id="the-second-cure-and-the-sixth-recording">The second cure, and the sixth recording</h2>
+<p>The accelerometer's tilt was not used up by one failed filter. The question changed from <em>how strongly</em> to <em>how late</em>: the same small filter, allowed to look 20 s ahead before it judges a pose, improves all five recordings, math-hard from 5.2 to 4.7 cm. At 5 s it still does harm. Noise falls with time, the drift grows with it; somewhere between lies the delay that pays.</p>
+<p>Then the recording nobody had opened, with the rules written first: 5.53 → 5.62 cm. <strong>Worse, a little, three times out of three.</strong> Five of five had looked like proof. They were the five on which the idea had grown. The option stays in the program, off.</p>
+<p><em>Lesson:</em> the number of recordings on which something helps counts only those that had no part in making it.</p>
 <h2 id="controls">Controls</h2>
 <ul>
 <li><strong>Synthetic systems with a planted error.</strong> The tool must find it, and nothing when there is none (<code>lio/tests/test_gap.py</code>). These tests caught two faults of the tool: alignment smearing, and an accelerometer bias that imitated the tilt because it had no prior (compare chapter 17's exposure trap).</li>
@@ -196,7 +200,7 @@ afterwards should struggle, and it did: worse on this recording in all twelve se
 </tr>
 <tr>
 <td>what it changed</td>
-<td>drift numbers in older reports were partly the reference's; the next step for slam3d is gravity, not another back end or parameter</td>
+<td>drift numbers in older reports were partly the reference's; <code>l3d/level.hpp</code> (<code>slam3d --level</code>), off by default</td>
 </tr>
 </tbody>
 </table></div>

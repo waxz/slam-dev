@@ -4,6 +4,7 @@
 #include <random>
 
 #include <l3d/bag.hpp>
+#include <l3d/level.hpp>
 #include "l3d/evaluate.hpp"
 #include "l3d/pipeline.hpp"
 
@@ -532,7 +533,64 @@ static void test_misfit() {
   CHECK(run(2.4, bad, after) == 1 && bad.lost && !bad.mapped && !after.lost);
 }
 
+// A walk whose lidar map slowly tilts: the accelerometer must see it, and levelling must bring the path back.
+static void test_level() {
+  std::mt19937 g(5);
+  std::normal_distribution<double> N;
+  const double fs = 200, len = 150;
+  auto pos = [](double t) { return Vec3(10 * std::sin(0.13 * t), 8 * std::sin(0.09 * t + 1), 0.03 * std::sin(11 * t)); };
+  auto att = [](double t) { return rpyMat(0.05 * std::sin(4 * t), 0.05 * std::sin(5 * t), 0.3 * t + 0.5 * std::sin(0.2 * t)); };
+  const Vec3 ba(0.05, -0.04, -0.2);
+  Leveler lev;
+  lev.T_imu_lidar = makeT(rpyMat(M_PI, 0, 0.1), Vec3(0.03, -0.01, 0.05));
+  const Mat4 Tli = inv(lev.T_imu_lidar);
+  for (double t = -0.5; t < len + 0.5; t += 1 / fs) {
+    const double h = 1e-3;
+    auto p = [&](double x) { return trans(Mat4(makeT(att(x), pos(x)) * Tli)); };
+    const Mat3 R = att(t) * rot(Tli);
+    ImuSample s;
+    s.t = t, s.gyro = logSO3(rot(Tli).transpose() * att(t - h).transpose() * att(t + h) * rot(Tli)) / (2 * h);
+    s.acc = R.transpose() * ((p(t + h) - 2 * p(t) + p(t - h)) / (h * h) + Vec3(0, 0, 9.807)) + ba + 0.02 * std::sqrt(fs) * Vec3(N(g), N(g), N(g));
+    lev.imu.push_back(s);
+  }
+  std::vector<double> t;
+  std::vector<Mat4> truth, T;
+  Vec3 tilt = Vec3::Zero();
+  for (int k = 0; k < 10 * len; ++k) {
+    t.push_back(0.1 * k), truth.push_back(makeT(att(t.back()), pos(t.back())));
+    const Mat3 D = expSO3(tilt);
+    Mat4 M = truth.back();
+    M.topLeftCorner<3, 3>() = D * rot(M);
+    M.topRightCorner<3, 1>() = k ? Vec3(trans(T.back()) + D * (trans(truth[k]) - trans(truth[k - 1]))) : trans(truth[0]);
+    T.push_back(M);
+    tilt += 0.0015 / 9.807 * std::sqrt(0.1) * Vec3(N(g), N(g), 0) + Vec3(4e-6, 0, 0); // a walk, and a pull to one side
+  }
+  auto worst = [&](const std::vector<Mat4> &P) {
+    double w = 0;
+    for (size_t k = 0; k < P.size(); ++k)
+      w = std::max(w, (trans(P[k]) - trans(truth[k])).norm());
+    return w;
+  };
+  const auto L = lev.run(t, T);
+  double e = 0;
+  for (size_t k = 100; k < L.size(); ++k)
+    e = std::max(e, std::acos(std::min(1.0, (rot(truth[k]).transpose() * Vec3::UnitZ()).dot(rot(L[k]).transpose() * Vec3::UnitZ()))));
+  std::printf("level: tilt of the map %.2f deg at the end; after levelling at most %.2f; place off by %.3f m, before %.3f; bias %.3f m/s2 off\n", tilt.norm() * 180 / M_PI, e * 180 / M_PI, worst(L), worst(T), (lev.bias - ba).norm());
+  CHECK(e * 180 / M_PI < 0.15 && worst(L) < 0.5 * worst(T) && (lev.bias - ba).norm() < 0.02);
+  Leveler all = lev;
+  all.opt.lag = 0;
+  CHECK(worst(all.run(t, T)) < 0.5 * worst(T));
+  Leveler begins = lev; // the IMU starts 0.7 s after the lidar
+  while (begins.imu.front().t < 0.7)
+    begins.imu.erase(begins.imu.begin());
+  const auto Lb = begins.run(t, T);
+  CHECK(begins.gravity.size() == T.size() && worst(Lb) < 0.6 * worst(T));
+  Leveler none;
+  CHECK(none.run(t, T).size() == T.size() && none.gravity.empty() && (none.run(t, T)[77] - T[77]).norm() == 0); // no IMU: untouched
+}
+
 int main() {
+  test_level();
   test_misfit();
   test_gap_prediction();
   test_lost_sweeps();

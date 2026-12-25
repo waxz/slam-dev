@@ -63,6 +63,13 @@ afterwards should struggle, and it did: worse on this recording in all twelve se
 
 A failed cure with a known reason is a result. It took an hour; building it into the C++ system first would have taken days.
 
+## The second cure, and the sixth recording
+The accelerometer's tilt was not used up by one failed filter. The question changed from *how strongly* to *how late*: the same small filter, allowed to look 20 s ahead before it judges a pose, improves all five recordings, math-hard from 5.2 to 4.7 cm. At 5 s it still does harm. Noise falls with time, the drift grows with it; somewhere between lies the delay that pays.
+
+Then the recording nobody had opened, with the rules written first: 5.53 → 5.62 cm. **Worse, a little, three times out of three.** Five of five had looked like proof. They were the five on which the idea had grown. The option stays in the program, off.
+
+*Lesson:* the number of recordings on which something helps counts only those that had no part in making it.
+
 ## Controls
 - **Synthetic systems with a planted error.** The tool must find it, and nothing when there is none (`lio/tests/test_gap.py`). These tests caught two faults of the tool: alignment smearing, and an accelerometer bias that imitated the tilt because it had no prior (compare chapter 17's exposure trap).
 - **Recordings without the effect.** On the quads the tool says "not tilt".
@@ -81,4 +88,4 @@ The baseline is not the truth. "A differs from B" becomes "A is wrong" only thro
 |---|---|
 | project code | `lio/tools/gap.py`, `lio/tests/test_gap.py`, `lio/tools/diagnose.py` (`decompose` corrected) |
 | experiments | `lio/cases/gap_ncd_math_hard.json` and three quads; `docs/cases/gap_math_hard.md` |
-| what it changed | drift numbers in older reports were partly the reference's; the next step for slam3d is gravity, not another back end or parameter |
+| what it changed | drift numbers in older reports were partly the reference's; `l3d/level.hpp` (`slam3d --level`), off by default |
