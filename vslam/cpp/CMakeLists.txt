@@ -11,7 +11,7 @@ find_package(Eigen3 3.3 REQUIRED NO_MODULE)
 find_package(OpenCV 4 REQUIRED COMPONENTS core imgproc imgcodecs features2d calib3d)
 find_package(Threads REQUIRED)
 add_library(vs INTERFACE)
-target_include_directories(vs INTERFACE include)
+target_include_directories(vs INTERFACE include ../../lidar3d_slam/cpp/include)  # l3d/bag.hpp
 target_link_libraries(vs INTERFACE Eigen3::Eigen ${OpenCV_LIBS} Threads::Threads)
 target_compile_options(vs INTERFACE -Wall -Wextra -ffp-contract=off)
 if(VS_ENABLE_ASAN)

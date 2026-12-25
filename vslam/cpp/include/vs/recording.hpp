@@ -15,6 +15,7 @@
 #include <sstream>
 #include <thread>
 #include <vector>
+#include "bag.hpp"
 #include "camera.hpp"
 namespace vs {
 struct Rig {
@@ -60,6 +61,14 @@ struct Record {  // a stereo pair and the IMU samples since the last one
 };
 class CamReader {
   std::ifstream f;
+  std::unique_ptr<BagSource> bag;  // or straight from a bag
+  bool raw(RawRecord &r) {
+    if (bag) return bag->next(r);
+    struct { uint8_t kind, cam; uint16_t zero; uint32_t size; double t; } h;
+    if (!f.read((char *)&h, 16)) return false;
+    r.kind = h.kind, r.cam = h.cam, r.t = h.t, r.data.resize(h.size);
+    return (bool)f.read(r.data.data(), h.size);  // false: cut
+  }
   double t_im[2] = {-1, -1};
   std::vector<char> im[2];
   std::vector<Imu> imu;
@@ -90,18 +99,22 @@ class CamReader {
   }
 
 public:
-  explicit CamReader(const std::string &path) : f(path, std::ios::binary) {
+  // a .cam, a ROS 1 bag, or the parts of a split one, comma-separated
+  explicit CamReader(const std::string &path, const BagTopics &topics = {}) : f(path, std::ios::binary) {
+    if (BagSource::is_bag(path)) {
+      bag = std::make_unique<BagSource>(path, topics);
+      return;
+    }
     char m[8] = {0};
     f.read(m, 8);
     if (!f || std::memcmp(m, "CAM1", 4)) throw std::runtime_error(path + ": not a CAM1 recording");
   }
   bool next(Record &r) {
     if (take(r)) return true;
-    struct { uint8_t kind, cam; uint16_t zero; uint32_t size; double t; } h;
-    while (f.read((char *)&h, 16)) {
-      std::vector<char> d(h.size);
-      if (!f.read(d.data(), h.size)) return false;  // cut
-      if (h.kind == 2 && h.size >= 48) {
+    RawRecord h;
+    while (raw(h)) {
+      std::vector<char> &d = h.data;
+      if (h.kind == 2 && d.size() >= 48) {
         double q[6];
         std::memcpy(q, d.data(), 48);
         imu.push_back({h.t, Vec3(q[0], q[1], q[2]), Vec3(q[3], q[4], q[5]), false});

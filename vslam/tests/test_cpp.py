@@ -81,3 +81,49 @@ def test_stop(tmp_path):
     assert p.wait(10) == 0
     end = records(raw)[-1][2]
     assert end["stopped"] and end["frames"] < 45
+
+
+def test_bag_directly(tmp_path):
+    """A ROS 1 bag, whole or in two parts, gives the same poses as the .cam made from it; a damaged one ends with a message."""
+    rosbags = pytest.importorskip("rosbags.rosbag1")
+    from rosbags.typesys import Stores, get_typestore
+    ts = get_typestore(Stores.ROS1_NOETIC)
+    T = ts.types
+    rec = recording(tmp_path)
+    raw, i, msgs = rec.read_bytes(), 8, []
+    while i < len(raw):
+        kind, cam, _, n, t = struct.unpack_from("<BBHId", raw, i)
+        msgs.append((kind, cam, t, raw[i + 16:i + 16 + n]))
+        i += 16 + n
+
+    def write(path, part):
+        w = rosbags.Writer(path)
+        w.set_compression(rosbags.Writer.CompressionFormat.LZ4)
+        with w:
+            c = [w.add_connection(f"/alphasense_driver_ros/cam{k}/compressed", "sensor_msgs/msg/CompressedImage", typestore=ts) for k in (0, 1)]
+            imu = w.add_connection("/alphasense_driver_ros/imu", "sensor_msgs/msg/Imu", typestore=ts)
+            for k, (kind, cam, t, d) in enumerate(part):
+                h = T["std_msgs/msg/Header"](seq=k, stamp=T["builtin_interfaces/msg/Time"](sec=int(t), nanosec=round((t - int(t)) * 1e9)), frame_id="x")
+                if kind == 1:
+                    con, m = c[cam], T["sensor_msgs/msg/CompressedImage"](header=h, format="png", data=np.frombuffer(d, np.uint8))
+                else:
+                    v, z = struct.unpack("<6d", d), np.zeros(9)
+                    V = T["geometry_msgs/msg/Vector3"]
+                    con, m = imu, T["sensor_msgs/msg/Imu"](header=h, orientation=T["geometry_msgs/msg/Quaternion"](0.0, 0.0, 0.0, 1.0), orientation_covariance=z, angular_velocity=V(*v[:3]),
+                                                            angular_velocity_covariance=z, linear_acceleration=V(*v[3:]), linear_acceleration_covariance=z)
+                w.write(con, int(t * 1e9), ts.serialize_ros1(m, con.msgtype))
+    write(tmp_path / "all.bag", msgs)
+    write(tmp_path / "a.bag", msgs[:150]), write(tmp_path / "b.bag", msgs[150:])
+
+    def run(src, out):
+        return subprocess.run([str(VSLAM), str(src), "--json", str(tmp_path / "w.json"), "--out", str(tmp_path / out)], capture_output=True, text=True, timeout=60)
+    want = None
+    for src, out in ((rec, "cam"), (tmp_path / "all.bag", "bag"), (f"{tmp_path / 'a.bag'},{tmp_path / 'b.bag'}", "parts")):
+        assert run(src, out).returncode == 0
+        p = np.loadtxt(tmp_path / f"{out}.live.txt")
+        want = p if want is None else want
+        assert p.shape == want.shape and np.abs(p - want).max() < 1e-6   # stamps are whole nanoseconds in a bag
+    b = (tmp_path / "all.bag").read_bytes()
+    (tmp_path / "cut.bag").write_bytes(b[:len(b) // 2])
+    r = run(tmp_path / "cut.bag", "x")
+    assert r.returncode == 1 and "bag:" in r.stderr

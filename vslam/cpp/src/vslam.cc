@@ -6,8 +6,12 @@
 using namespace vs;
 int main(int c, char **v) {
   cv::setNumThreads(4), cv::ocl::setUseOpenCL(false);
-  if (c < 2) return std::cerr << "usage: vslam REC.cam [--out PREFIX] [--speed X (0: as fast as it can)] [--stream] [--seconds S] [--set name=value]\n", 2;
+  if (c < 2) return std::cerr << "usage: vslam REC.cam|REC.bag[,REC2.bag] [--json FILE] [--out PREFIX] [--speed X (0: as fast as it can)] [--stream] [--seconds S] [--set name=value]\n", 2;
   const std::string rec = v[1];
+  std::string json = rec.substr(0, rec.find(','));
+  json = json.substr(0, json.rfind('.')) + ".json";
+  bool read_only = false;
+  BagTopics topics;
   std::string prefix;
   double seconds = 1e18;
   bool stream = false;
@@ -22,6 +26,12 @@ int main(int c, char **v) {
     else if (a == "--speed") clock.speed = std::stod(val());
     else if (a == "--seconds") seconds = std::stod(val());
     else if (a == "--stream") stream = true;
+    else if (a == "--json") json = val();
+    else if (a == "--read-only") read_only = true;
+    else if (a == "--threads") topics.threads = std::stoi(val());
+    else if (a == "--cam0") topics.cam[0] = val();
+    else if (a == "--cam1") topics.cam[1] = val();
+    else if (a == "--imu") topics.imu = val();
     else if (a == "--fault") faults.push_back(Fault::parse(val()));
     else if (a == "--set") { const std::string s = val(); const size_t e = s.find('='); set[s.substr(0, e)] = std::stod(s.substr(e + 1)); }
     else return std::cerr << "unknown: " << a << "\n", 2;
@@ -29,7 +39,7 @@ int main(int c, char **v) {
   try {
     Stream out;
     if (stream) out.open(), std::thread([&] { clock.listen(); }).detach();
-    const Rig rig = load_rig(rec.substr(0, rec.size() - 4) + ".json");
+    const Rig rig = load_rig(json);
     StereoOdometry vo(rig);
     const Pose start = rig.T0i.inverse();  // the world: the IMU at the first image
     auto pick = [&](const char *n, auto &x) { if (set.count(n)) x = set[n], set.erase(n); };
@@ -37,8 +47,15 @@ int main(int c, char **v) {
     pick("sigma", vo.opt.sigma), pick("zncc", vo.opt.zncc), pick("imu", vo.opt.imu), pick("tie", vo.map.tie), pick("global", vo.opt.global), pick("loops", vo.opt.loops), pick("loop_votes", vo.opt.loop_votes), pick("loop_inliers", vo.opt.loop_inliers), pick("loop_gap", vo.opt.loop_gap), pick("corner", vo.opt.corner), pick("slant", vo.opt.slant), pick("blind", vo.opt.blind), pick("start", vo.opt.start), pick("kf_pause", vo.opt.kf_pause), pick("keep", vo.map.keep), pick("n_gyro", vo.map.noise.gyro), pick("n_acc", vo.map.noise.acc), pick("w_gyro", vo.map.noise.gyro_walk), pick("w_acc", vo.map.noise.acc_walk), pick("max_warp", vo.opt.max_warp), pick("stereo_s", vo.map.stereo_s), pick("soft_p", vo.map.soft_p), pick("soft_r", vo.map.soft_r), pick("soft_max", vo.map.soft_max);
     if (!set.empty()) return std::cerr << "no option " << set.begin()->first << "\n", 2;
     out.json(10, "{\"label\": \"vslam stereo + IMU, loops (ours)\", \"cam\": 0, \"gravity\": false}");
-    CamReader in(rec);
+    CamReader in(rec, topics);
     Record r;
+    if (read_only) {
+      const auto a = std::chrono::steady_clock::now();
+      size_t k = 0, s = 0;
+      while (in.next(r) && r.t < 1e300) ++k, s += r.imu.size();
+      std::cout << k << " pairs, " << s << " IMU samples, " << std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - a).count() / k << " ms per pair\n";
+      return 0;
+    }
     std::ofstream live, info;
     if (!prefix.empty()) live.open(prefix + ".live.txt"), info.open(prefix + ".info.txt"), live.precision(12), info.precision(12);
     int globals = 0;

@@ -51,6 +51,7 @@ cmake -S vslam/cpp -B vslam/cpp/build && cmake --build vslam/cpp/build && ctest 
 ## Run it
 
 ```bash
+vslam/cpp/build/vslam REC.bag --json REC.json --out /some/folder/run1   # straight from a ROS 1 bag, nothing extracted; a split one: A.bag,B.bag
 vslam/cpp/build/vslam REC.cam --out /some/folder/run1        # run1.live.txt (pose of every image), run1.final.txt (after all corrections), run1.loops.txt, run1.info.txt
 python vslam/tools/score.py REC.cam /some/folder/run1        # needs numpy
 ```
