@@ -9,10 +9,13 @@ a map that gets better in the background. **State: design, with budgets measured
 
 | what they publish | what we take from it |
 |---|---|
-| The device identifies itself on USB as Rockchip (vendor 2207). The algorithm package for the Odin1 Lite runs on RK3588 and Thor, among others | the class of computer is right. *Which chip is inside the Odin1 is not stated* |
+| The device identifies itself on USB as Rockchip (vendor 2207). The algorithm package for the Odin1 Lite runs on RK3588 and Thor, among others | the class of computer is right |
+| The driver's status record has the load of **8** CPU cores and temperatures named package, center, GPU and **NPU**; two lines beside them, commented out, say "4*A76" and "4*A53" | very likely an RK3588 inside (four A76, four small cores, an NPU, and the same names for its sensors in the [Linux kernel](https://lkml.iu.edu/hypermail/linux/kernel/2401.3/09776.html)). *They do not say so* |
+| The host package's installer offers `…-arm64-3588npu` (RKNN) for an RK3588, ONNX Runtime with CUDA for a Jetson, OpenVINO for an Intel GPU | **the NPU runs the neural network of loop closure and relocalisation**, on the host. No sign of it in the odometry |
 | Three modes: odometry, SLAM (with loop closure), relocalisation in a saved map | the same three; ours has no saved map yet |
 | Two poses: a low-rate odometry and a high-rate one from the IMU | section 3, levels A and B |
 | Loop closure and relocalisation do *not* run in the Lite but on the host, in a separate package with a factor graph and a learned part (OpenVINO, RKNN, CUDA); its CPU version is "no longer maintained" | the module does the hard real-time part only; the rest may be late |
+| The older Odin1 does it all inside: its driver asks the *device* to make the map, then copies the file; for relocalisation it sends the map to the device ([lidar_api.h](https://github.com/manifoldsdk/odin_ros_driver)) | full SLAM fits on such a board; the Lite moved the late part out |
 | "Optimizer busy" and "optimised path" are topics of their own | corrections are published, not mixed into the odometry |
 | Built-in accuracy: Odin1 ±5 cm + 1 %; the Lite ±2 cm + 0.2 % on the product page, ±5 cm + 1 % in its wiki; "under laboratory conditions" | a claim, not a benchmark. 1 % of our 250 m quads would be 2.5 m |
 
@@ -41,7 +44,7 @@ So this *is* possible in 100 ms without any accelerator. The slimmed version use
 
 ## 2. Our budget today
 
-Measured on stairs, on **one** logical core of an i7-8700K (2017), other work running beside it:
+Measured on stairs (small rooms, few points; outdoors see below), on **one** logical core of an i7-8700K (2017), other work running beside it:
 
 | | CPU per item | worst | rate it must keep | memory |
 |---|---|---|---|---|
@@ -52,7 +55,18 @@ Measured on stairs, on **one** logical core of an i7-8700K (2017), other work ru
 
 For scale: FAST-LIVO2 on the same recording and PC, four threads: 111 ms per update with other work beside it, about 70 on cloister with less.
 
-*To an ARM board:* FAST-LIVO2's authors measured 30.0 ms on a desktop i7-10700K (close to our i7-8700K) and 78.4 on an ARM Kryo 585: 2.6 times slower. **Assumed: 3.** Then a sweep takes about 27 ms of 100, an image 36: too much for 30 images per second, comfortable at 10 to 15. Both fit on two fast cores *if the cameras run at 15 Hz or less*. An estimate until step R0.
+*To an ARM board:* FAST-LIVO2's authors measured 30.0 ms on a desktop i7-10700K (close to our i7-8700K) and 78.4 on an ARM Kryo 585: 2.6 times slower. **Assumed: 3.** Then a sweep on stairs takes about 27 ms of 100, an image 36: too much for 30 images per second, comfortable at 10 to 15. Both fit on two fast cores *if the cameras run at 15 Hz or less*. An estimate until step R0.
+
+**Outdoors a sweep costs three to four times as much** (more points survive the voxel filter):
+
+| `slam3d`, ms per sweep on the PC | points | 1 thread, mean (95 %) | 4 threads | times 3 for ARM: 1 thread / 4 |
+|---|---|---|---|---|
+| stairs | 1,900 | 5.9 (10) | 5.4 (8) | 18 / 16 |
+| quad-hard | 12,600 | 19.8 (41) | – | 60 / – |
+| math-hard | 15,300 | 25.7 (42) | 15.5 (25) | **77 (126)** / 46 (75) |
+| math-hard, `pre.voxel=0.5` | 7,400 | 18.9 (30) | – | 57 (91) / – |
+
+One core is not enough there with today's settings. First remedy, for free: `pre.voxel=0.5` instead of 0.3 gives 4.9, 6.9, 5.2 cm on math-hard, quad-easy, quad-hard (before: 5.2, 6.9, 5.4) and 9.3 on stairs (before 7.2; stairs moves by this much from rounding alone, see section 6). At 0.8 it breaks (22 to 41 cm). To be confirmed on a recording not used here.
 
 ## 3. Design: three levels, by deadline
 
@@ -73,13 +87,13 @@ For scale: FAST-LIVO2 on the same recording and PC, four threads: 111 ms per upd
 
 Cores on an RK3588: A76 #1 level B lidar, #2 level B camera, #3 level C, #4 free for the robot's own programs; A55: drivers, A, logging, viewer.
 
-**The accelerator** (NPU, GPU): not needed for A and B. Later perhaps for learned place recognition, as Manifold does.
+**The accelerator** (NPU, GPU): not needed for A and B; for C a learned place recognition, as Manifold does. Measured in section 6.
 
 ## 4. Steps
 
 | | step | pass | needs |
 |---|---|---|---|
-| R0 | both programs on the board: time per part, memory, heat after 30 minutes | `slam3d` 95 % under 50 ms, `vslam` at 10 Hz 95 % under 80 | **an RK3588 board** |
+| R0 | both programs on the board: time per part, memory, heat after 30 minutes | `slam3d` 95 % under 80 ms outdoors, `vslam` at 10 Hz 95 % under 80 | **an RK3588 board** |
 | R1 | `map -> odom` apart from `odom -> body`; level A from the IMU | no step in `odom` over 2 cm at any loop; A at 200 Hz, under 1 ms | |
 | R2 | the ladder of rule 5, tested by taking cores away (`taskset`) and with `faults.py` | never more than one item waiting; accuracy within 20 % on 2 cores | |
 | R3 | bounded memory | under 1.5 GB on one hour of repeated recordings, same accuracy | |
@@ -90,5 +104,45 @@ Cores on an RK3588: A76 #1 level B lidar, #2 level B camera, #3 level C, #4 free
 ## 5. Can the Odin be our baseline?
 Not from what is published: no recording, no code, only a claimed accuracy. With a module in hand, yes, and fairly: it streams its **raw** lidar, images and 400 Hz IMU *and* its own odometry. Record both on one walk that returns to its start (better: with a reference), then run our programs and FAST-LIVO2 on the
 same raw data. Until then the baseline is FAST-LIVO2: same sensors, same class of computer, open, with published times on the RK3588.
+
+## 6. CUDA, NPU: what would they give us?
+**An RK3588 has no CUDA.** Its GPU is a Mali-G610 (OpenCL, Vulkan). CUDA means a Jetson or a PC. Its NPU runs neural networks only: no hash table, no 6x6 system, no patch alignment as we do it.
+
+Proof of concept (`~/dev/gpu_eval`, not in this repository): `slam3d` with neighbour search, plane fits and sums in CUDA, on the PC's RTX 3070. Front end only, single runs, other work beside it.
+
+| math-hard, ms per sweep | CPU, 1 thread | CPU, 4 threads | CUDA | of it: copying the map |
+|---|---|---|---|---|
+| matching, 15,300 points (today) | 20.0 | 9.1 | 7.6 | 6.9 |
+| matching, 55,100 points | 52.9 | 24.3 | **2.5** | 1.0 |
+| whole sweep, today | 25.7 | 15.5 | 13.8 | |
+| whole sweep, 55,100 points | 65.2 | 38.3 | 14.2 | |
+
+- The matching itself is under 1 ms. The copy is the proof's own laziness (the whole map each time it changes); only the changed cells, or a Jetson's shared memory, should make it small. Then unpacking and filtering the sweep (4 to 10 ms, on the CPU) is what remains.
+- **More points do not make it more accurate:** math-hard 5.2 → 5.9 cm, quad-easy 6.9 → 7.2, quad-hard 5.4 → 5.2 from 0.3 to 0.08 m. So CUDA frees CPU cores; it does not buy accuracy.
+- Same result as the CPU within 0.1 cm on math-hard and the quads. On stairs it is 9.2 against 7.2 cm: float instead of double is enough to change that recording by 2 cm. *Differences of 2 cm on stairs from single runs mean little, also in our comparison with FAST-LIVO2.*
+- `vslam`, 13.8 ms per image on math-hard: patches 5.0 (parallel, fit for a GPU), search for old places 3.5, new keyframe 3.0, the rest small. Its *peaks* (95 %: 53 ms) come with keyframes and places, mostly work a GPU does not help with.
+
+**Decision.** Keep the CPU as the reference, tune it first (voxel, threads). CUDA as an optional matcher only when a Jetson is the target. The NPU only for a learned place descriptor, in level C.
+
+## 7. Inside the host package of the Odin1 Lite
+`manifold-lc-sdk-arm64-3588npu` 4.0.0 (18 December 2026, 46 MB, [public download](https://version.manifoldtech.cn/download/manifold-lc-sdk-arm64-3588npu)). Read: headers, settings, symbols, readable text. Not installed, not run, not decompiled; it has no licence file, so nothing of it is used here. What a message *names* is known; how it is done, and how well, is not.
+
+**In:** image, cloud and the *finished* odometry pose. No IMU samples. So the odometry is not in it. **Out:** loops, `T_localmap_odom`, the optimised path and cloud, the pose in the saved map with a confidence (0.3 to 1) and covariance.
+
+| step | what the text names | where |
+|---|---|---|
+| place, by image | MixVPR, int8, 3 x 320 x 320 → 4096 numbers | **NPU** |
+| corners, by image | SuperPoint, int8, 1 x 648 x 800; BRIEF beside it | **NPU** |
+| place, by lidar | Scan Context *and* BTC, each with its own threads | CPU |
+| is it true? | matched corners, then ICP on the clouds around; refused when the shift is more than the drift possible since then ("drift/span budget") | CPU |
+| correction | "DRIFT_EKF": a filter over the drift, fed by loops and by lidar on a voxel map; notices degenerate directions | CPU |
+| whole map | online pose graph with an own sparse solver; names of HBA and Voxel-SLAM | CPU |
+| find itself in a saved map | several agreeing candidates before it is believed, then one fixed anchor | CPU |
+
+`rknnrt` 2.3.2; the networks are built for `rk3588`. The text gives 0.5 to 2 Hz as the range of the loop frequency: the NPU is for once or twice a second, not for every image.
+
+Names shared with public work: [Voxel-SLAM](https://github.com/hku-mars/Voxel-SLAM) and [HBA](https://github.com/hku-mars/HBA) (GPL-2.0, the founders' former lab), [BTC](https://github.com/hku-mars/btc_descriptor), [Scan Context](https://github.com/gisbi-kim/scancontext) (non-commercial), [MixVPR](https://github.com/amaralibey/MixVPR); `findConnection`, DBoW2 and camodocal appear together in [VINS-Mono](https://github.com/HKUST-Aerial-Robotics/VINS-Mono) (GPL-3.0). What rights they hold is not visible.
+
+**For us:** (1) three independent ways to propose a place, one strict geometric test: our loops have one way per sensor. (2) A drift budget per loop: `slam3d` has a chain test like it; check `vslam`. (3) For R5: believe a relocalisation only after several agreeing ones, and publish a confidence. (4) A learned descriptor is the first thing to try on an NPU, but the public weights of SuperPoint are for non-commercial research, MixVPR's repository states no licence; [XFeat](https://github.com/verlab/accelerated_features) is Apache-2.0.
 
 *Sources:* [Odin1](https://www.3dmanifold.com/products/odin1), [Odin1 Lite](https://www.3dmanifold.com/products/odin1-lite), [downloads](https://www.3dmanifold.com/download?product=odin1), [wiki](https://manifoldtechltd.github.io/wiki/en/odin_series/odin1/), [driver](https://github.com/manifoldsdk/odin_ros_driver), read on 25 December 2026.
