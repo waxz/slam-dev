@@ -1,6 +1,7 @@
-// vslam REC.cam [--out PREFIX] [--speed X] [--stream] [--seconds S] [--set name=value]...     (../../README.md)
+// vslam REC.cam [--out PREFIX] [--speed X] [--stream] [--seconds S] [--set name=value]... [--fault KIND:FROM:LENGTH]...    (../../README.md)
 #include <chrono>
 #include <opencv2/core/ocl.hpp>
+#include "vs/faults.hpp"
 #include "vs/odometry.hpp"
 using namespace vs;
 int main(int c, char **v) {
@@ -12,6 +13,8 @@ int main(int c, char **v) {
   bool stream = false;
   std::map<std::string, double> set;
   Clock clock;
+  std::vector<Fault> faults;
+  std::vector<Imu> late;  // samples of a pair that was lost
   for (int i = 2; i < c; ++i) {
     const std::string a = v[i];
     const auto val = [&] { return i + 1 < c ? std::string(v[++i]) : throw std::runtime_error(a + " needs a value"); };
@@ -19,6 +22,7 @@ int main(int c, char **v) {
     else if (a == "--speed") clock.speed = std::stod(val());
     else if (a == "--seconds") seconds = std::stod(val());
     else if (a == "--stream") stream = true;
+    else if (a == "--fault") faults.push_back(Fault::parse(val()));
     else if (a == "--set") { const std::string s = val(); const size_t e = s.find('='); set[s.substr(0, e)] = std::stod(s.substr(e + 1)); }
     else return std::cerr << "unknown: " << a << "\n", 2;
   }
@@ -44,18 +48,25 @@ int main(int c, char **v) {
     while (in.next(r)) {
       if (t0 < 0) t0 = r.t;
       if (r.t - t0 > seconds || !clock.wait(r.t)) break;
+      r.imu.insert(r.imu.begin(), late.begin(), late.end()), late.clear();
+      bool there = true;
+      for (const Fault &q : faults) there &= q.hurt(r, t0);
+      if (!there) {
+        late = r.imu;
+        continue;
+      }
       const auto a = std::chrono::steady_clock::now();
       const FrameResult f = vo.process(r);
       const double m = std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - a).count();
       ms.push_back(m), sum += m, worst = std::max(worst, m), ++n, lost += !f.ok, blind += f.blind;
-      const Pose B = start * vo.T * rig.T0i;
+      const Pose B = start * vo.body();
       if (live.is_open()) {
         const Eigen::Quaterniond q(B.R);
         live << r.t + rig.t_imu_minus_cam << ' ' << B.p.transpose() << ' ' << q.x() << ' ' << q.y() << ' ' << q.z() << ' ' << q.w() << '\n';
         info << r.t << ' ' << f.ok << ' ' << f.keyframe << ' ' << f.candidates << ' ' << f.matched << ' ' << f.inliers << ' ' << f.old << ' ' << f.rms << ' ' << m << ' ' << f.blind << ' ' << vo.nav.v.transpose() << ' ' << vo.nav.bg.transpose() << ' ' << vo.nav.ba.transpose() << ' ' << vo.map.gravity().transpose() << ' ' << std::sqrt(vo.P.block<3, 3>(3, 3).trace()) << '\n';
       }
       if (out.f) {
-        out.frame(r.t, B, f.ok, m, f.tracks);
+        out.frame(r.t, B, f.ok, m, vo.eye == 0 ? f.tracks : std::vector<std::array<float, 3>>());  // the UI shows camera 0
         const bool moved = f.loop || vo.globals != globals;  // the whole map has moved: all of it again
         globals = vo.globals;
         if (f.keyframe || moved) {  // else the points of the last keyframes: the bundle adjustment has moved them
@@ -78,7 +89,7 @@ int main(int c, char **v) {
     for (const auto &seen : vo.trail) {
       if (!seen.ok) continue;
       struct { double t; Pose T; } k{seen.t, vo.corrected(seen)};
-      const Pose B = start * k.T * rig.T0i;
+      const Pose B = start * k.T;
       const Eigen::Quaterniond q(B.R);
       rows.insert(rows.end(), {k.t + rig.t_imu_minus_cam, B.p.x(), B.p.y(), B.p.z(), q.x(), q.y(), q.z(), q.w()});
       if (fin.is_open()) fin << rows[rows.size() - 8] << ' ' << B.p.transpose() << ' ' << q.x() << ' ' << q.y() << ' ' << q.z() << ' ' << q.w() << '\n';

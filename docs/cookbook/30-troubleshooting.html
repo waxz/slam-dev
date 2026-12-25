@@ -554,6 +554,21 @@
 <td>no loop can be closed before that. Odometry drift</td>
 </tr>
 <tr>
+<td>it stands still while the robot moves, with many matches</td>
+<td>the driver repeats an image: compare it with the last one, bit for bit; it is no measurement; go on with the IMU</td>
+<td></td>
+</tr>
+<tr>
+<td>everything is ruined after a short gap in the IMU</td>
+<td>was the last sample held, or the gap bridged as if measured?</td>
+<td>mark it as a guess, with a large uncertainty</td>
+</tr>
+<tr>
+<td>the corrected map bends after a blind stretch</td>
+<td>the weight of the link across it</td>
+<td>IMU error grows with the square of the time</td>
+</tr>
+<tr>
 <td>library returns nonsense now and then</td>
 <td>its inliers and its pose, separately</td>
 <td>refine yourself, from your prediction (case 15)</td>
@@ -869,6 +884,16 @@
 <td>tests pass, the bundle adjustment &quot;does not converge&quot;</td>
 <td>the <em>test world</em>: keyframes without observations</td>
 <td>cost to zero? Then look at the test</td>
+</tr>
+<tr>
+<td>simulation passes, the real rig fails</td>
+<td>the simulated sensors are too equal, the recording too tidy</td>
+<td>unequal cameras; a file that starts and ends in the middle</td>
+</tr>
+<tr>
+<td>memory grows with every image</td>
+<td>pairs that never meet, a queue nobody empties</td>
+<td>plot memory against images; count what goes in and out</td>
 </tr>
 <tr>
 <td>everything is still, or times jump by minutes</td>

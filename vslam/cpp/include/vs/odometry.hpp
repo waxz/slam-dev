@@ -33,6 +33,7 @@ struct FrameResult {
   bool ok = false, keyframe = false, blind = false;  // blind: known by the IMU alone
   int candidates = 0, matched = 0, inliers = 0, old = 0;  // old: inliers from keyframes outside the window
   double rms = 0;
+  bool frozen = false;    // the same image as before
   bool loop = false;      // an old place was recognised and the map corrected
   std::vector<std::array<float, 3>> tracks;
 };
@@ -41,7 +42,10 @@ class StereoOdometry {
 public:
   Map map;
   Options opt;
-  Pose T;               // of camera 0 in the world, at the last frame
+  int eye = 0;          // the camera in use: 0, or 1 while camera 0 is blind
+  Pose T;               // of that camera in the world, at the last frame
+  const Camera &lens() const { return map.rig.cam[eye]; }
+  Pose body() const { return T * map.from_imu(eye); }  // of the IMU
   Vec3 vel = Vec3::Zero();
   Nav nav;              // with an IMU: the inertial state, and its covariance
   Mat15 P = Mat15::Identity();
@@ -54,24 +58,45 @@ public:
   int globals = 0;
   double global_ms = 0;
   // After the last image: the whole map once more, for the path after all corrections.
-  void finish_map() {
+  void finish_map(bool anyway = false) {
     if (waiting.kf >= 0) old_places();
     if (whole.valid()) merge();
-    if (!loops.empty() && opt.global) begin_global(), merge();
+    if (anyway || (!loops.empty() && opt.global)) begin_global(), merge();
   }
-  Pose corrected(const Seen &s) const { return map.kfs[s.kf].T * s.rel; }
+  Pose corrected(const Seen &s) const { return map.kfs[s.kf].T * s.rel; }  // of the IMU
 
   explicit StereoOdometry(const Rig &rig) { map.rig = rig; }
 
   FrameResult process(const Record &r) {
     FrameResult out;
     if (waiting.kf >= 0) out.loop = old_places();  // of the last keyframe: not in the same image as its bundle adjustment
-    const Pyramid im = pyramid(r.im[0]);
-    for (const Imu &s : r.imu) imu.push_back(s);
+    const bool sees[2] = {seeing(r.im[0]), seeing(r.im[1])};
+    if (const int now = sees[0] || !sees[1] ? 0 : 1; now != eye) {  // the same body, the other camera
+      T = body() * map.from_imu(now).inverse();
+      eye = now;
+    }
+    const cv::Mat &image = r.im[eye];
+    pair = sees[0] && sees[1];
+    // the very same image again is no measurement of standing still: the driver hangs
+    out.frozen = !last_im.empty() && last_im.size() == image.size() && cv::norm(last_im, image, cv::NORM_INF) == 0;
+    last_im = image;
+    const Pyramid im = pyramid(image);
+    for (const Imu &s : r.imu) {
+      while (!imu.empty() && imu.back().guess && imu.back().t >= s.t) imu.pop_back();  // the truth has come after all
+      if (imu.empty() || s.t > imu.back().t) imu.push_back(s);
+    }
+    if (map.inertial)  // silent IMU: go on as the images saw us move, and say that it is a guess
+      for (double s = map.rig.t_imu_minus_cam; imu.back().t < r.t + s - 0.02;) {
+        Imu q;
+        q.t = imu.back().guess ? r.t + s : std::min(r.t + s, imu.back().t + 0.005);
+        q.gyro = rate + nav.bg, q.acc = nav.ba - nav.T.R.transpose() * map.gravity(), q.guess = true;
+        imu.push_back(q);
+      }
     if (map.kfs.empty()) {
+      if (!pair) return out;  // the map starts with depth
       t_first = r.t;
       add_keyframe(r, im, {}, out);
-      if (opt.loops) places.add(look(im[0], map.rig.cam[0], Vec3::UnitY())), blind_kf.push_back(false);
+      if (opt.loops) places.add(look(im[0], lens(), Vec3::UnitY())), blind_kf.push_back(false);
       out.ok = out.keyframe = true;
       return finish(r, out);
     }
@@ -83,7 +108,7 @@ public:
       Mat15 F, Q;
       q.jacobian(nav, map.noise, F, Q);
       nav = q.forward(nav, map.gravity()), P = F * P * F.transpose() + Q;
-      T = nav.T * map.rig.T0i.inverse();
+      T = nav.T * map.from_imu(eye).inverse();
     } else {
       T.R = T.R * turn(t_last, r.t);
       T.p += vel * dt;
@@ -95,12 +120,13 @@ public:
     auto pose = [&](std::vector<Match> &q, Pose &to, Nav &n, Mat15 &cov, double loose) {
       if (!map.inertial) return solve(q, to, loose);
       n = seen0;  // always from the prediction: the coarse matches are the same images
-      n.T = to * map.rig.T0i;
+      n.T = to * map.from_imu(eye);
       const int k = solve(q, n, seen0, info, cov, loose);
-      to = n.T * map.rig.T0i.inverse();
+      to = n.T * map.from_imu(eye).inverse();
       return k;
     };
-    std::vector<Match> m = candidates();
+    std::vector<Match> m;
+    if (!out.frozen) m = candidates();
     out.candidates = (int)m.size();
     // coarse: the points of the last frame, from small images to larger ones
     std::vector<Match> c;
@@ -128,7 +154,7 @@ public:
       if (out.inliers >= 4) {
         nav = x, P = P1;
       } else {
-        nav = seen0, T = nav.T * map.rig.T0i.inverse(), out.inliers = 0;
+        nav = seen0, T = nav.T * map.from_imu(eye).inverse(), out.inliers = 0;
         for (Match &q : m) q.in = false;
       }
       out.blind = out.inliers < opt.min_inliers;
@@ -155,10 +181,11 @@ public:
     if (map.inertial) vel = nav.v;
     else if (out.ok) vel = (T.p - T0.p) / dt;
     else vel *= 0.95;
+    if (map.inertial && dt > 0) rate = Log((T0 * map.from_imu(eye)).R.transpose() * nav.T.R) / dt;
     bool begin = false;
     if (opt.imu && !map.inertial) {
       if (!out.ok) past.clear();
-      else past.emplace_back(r.t, T * map.rig.T0i);
+      else past.emplace_back(r.t, T * map.from_imu(eye));
       while (!past.empty() && past.front().first < r.t - 1.5 * opt.start) past.pop_front();
       begin = !past.empty() && r.t - past.front().first >= opt.start && start_inertial(r.t);
     }
@@ -166,12 +193,12 @@ public:
       if (!used) m.clear();
       if (opt.loops) {
         const Vec3 down = map.inertial ? Vec3(T.R.transpose() * map.gravity().normalized()) : Vec3(Vec3::UnitY());
-        waiting.looks = std::async(std::launch::async, [this, im0 = im[0], down] { return look(im0, map.rig.cam[0], down); });
+        waiting.looks = std::async(std::launch::async, [this, im0 = im[0], down] { return look(im0, lens(), down); });
       }
       add_keyframe(r, im, m, out);
       out.keyframe = true;
       blind_kf.push_back(out.inliers < opt.min_inliers);
-      waiting.kf = opt.loops ? map.kfs.back().id : -1, waiting.right = r.im[1];
+      waiting.kf = opt.loops ? map.kfs.back().id : -1, waiting.right = pair ? r.im[1] : cv::Mat();
     }
     return finish(r, out);
   }
@@ -184,10 +211,21 @@ public:
       const double s = std::max(a, imu[i].t), e = std::min(b, imu[i + 1].t);
       if (e > s) R = R * Exp(0.5 * (imu[i].gyro + imu[i + 1].gyro) * (e - s));
     }
-    return map.rig.T0i.R * R * map.rig.T0i.R.transpose();
+    const Mat3 I = map.from_imu(eye).R;
+    return I * R * I.transpose();
   }
 
 private:
+  bool pair = true;  // both cameras see
+  // Is there anything in the image? Not in the dark, under a cap, in full glare, or when it never came.
+  static bool seeing(const cv::Mat &im) {
+    if (im.empty()) return false;
+    cv::Mat s;
+    cv::resize(im, s, cv::Size(im.cols / 8, im.rows / 8), 0, 0, cv::INTER_AREA);
+    cv::Scalar mean, dev;
+    cv::meanStdDev(s, mean, dev);
+    return dev[0] > 2;
+  }
   struct Match {
     int pt;
     Vec2 u;
@@ -196,6 +234,8 @@ private:
     bool in = false;
   };
   std::deque<Imu> imu;
+  cv::Mat last_im;
+  Vec3 rate = Vec3::Zero();  // turn of the IMU between the last two images, rad/s
   double t_last = 0;
   int kf_inliers = 0, kf_frame = 0;
   double kf_t = 0, t_first = 0;
@@ -204,7 +244,7 @@ private:
 
   FrameResult &finish(const Record &r, FrameResult &out) {
     t_last = r.t, ++frame;
-    trail.push_back({r.t, map.kfs.back().id, map.kfs.back().T.inverse() * T, out.ok});
+    trail.push_back({r.t, map.kfs.back().id, map.kfs.back().T.inverse() * body(), out.ok});
     while (imu.size() > 2 && imu[1].t < std::min(kf_t, opt.imu && !map.inertial ? r.t - 1.5 * opt.start : r.t) + map.rig.t_imu_minus_cam - 0.02) imu.pop_front();
     return out;
   }
@@ -233,8 +273,8 @@ private:
         if (p.bad) continue;
         const Vec3 q = map.at(p, T);
         if (q.z() < 0.15 * q.norm()) continue;
-        const Vec2 u = map.rig.cam[0].project(q);
-        if (!map.rig.cam[0].inside(u, 12)) continue;
+        const Vec2 u = lens().project(q);
+        if (!lens().inside(u, 12)) continue;
         (p.last >= frame - 2 ? fresh : other).push_back({o.pt, u});
       }
     fresh.insert(fresh.end(), other.begin(), other.end());
@@ -248,7 +288,7 @@ private:
     const int nx = 9, ny = 7;
     std::vector<std::vector<int>> cell(nx * ny);
     for (int i = 0; i < (int)m.size(); ++i) {
-      const int x = std::min(nx - 1, std::max(0, (int)(m[i].u.x() * nx / map.rig.cam[0].w))), y = std::min(ny - 1, std::max(0, (int)(m[i].u.y() * ny / map.rig.cam[0].h)));
+      const int x = std::min(nx - 1, std::max(0, (int)(m[i].u.x() * nx / lens().w))), y = std::min(ny - 1, std::max(0, (int)(m[i].u.y() * ny / lens().h)));
       cell[y * nx + x].push_back(i);
     }
     std::vector<int> keep;
@@ -265,9 +305,9 @@ private:
   }
 
   // Pixels of the point's keyframe per pixel of a camera at Tc (level 0), by the plane around the point.
-  bool warp(const Point &p, const Pose &Tc, Mat2 &A, int cam = 0) const {
+  bool warp(const Point &p, const Pose &Tc, Mat2 &A) const {
     const Keyframe &K = map.kfs[p.kf];
-    const Camera &c0 = map.rig.cam[0], &c1 = map.rig.cam[cam];
+    const Camera &c0 = map.rig.cam[K.eye], &c1 = lens();
     Mat2 B;
     const double d = 4;
     Vec2 uc;
@@ -275,7 +315,6 @@ private:
       const Vec2 u = p.u + (i < 0 ? Vec2(0, 0) : Vec2(d * Vec2::Unit(i)));
       const Vec3 ray = c0.ray(u);
       Vec3 q = Tc.R.transpose() * (K.T.R * ray * (p.rho / std::max(1e-9, p.surface(ray))) + p.rho * (K.T.p - Tc.p));
-      if (cam) q = map.right(q, p.rho);
       if (q.z() <= 0) return false;
       const Vec2 v = c1.project(q);
       if (i < 0) uc = v;
@@ -294,9 +333,9 @@ private:
       q.s = 0, q.in = false;
       const Vec3 x = map.at(p, T);
       if (x.z() < 0.1 * x.norm()) continue;
-      Vec2 u = map.rig.cam[0].project(x);
+      Vec2 u = lens().project(x);
       Mat2 A;
-      if (!map.rig.cam[0].inside(u, 6) || !warp(p, T, A)) continue;
+      if (!lens().inside(u, 6) || !warp(p, T, A)) continue;
       const Vec2 u0 = u;
       for (int l = L; l >= last; --l) {
         Patch t;
@@ -316,7 +355,7 @@ private:
 
   // The pose from the matches: robust Gauss-Newton; a point whose distance is uncertain counts less along the line on which it would move.
   int solve(std::vector<Match> &m, Pose &P, double loose) const {
-    const Camera &cam = map.rig.cam[0];
+    const Camera &cam = lens();
     int n = 0;
     for (int round = 0; round < 3; ++round) {
       for (int it = 0; it < 8; ++it) {
@@ -355,8 +394,8 @@ private:
   }
   // The same with an inertial state: what the IMU predicts (hat, inverse covariance I) counts like one more measurement.
   int solve(std::vector<Match> &m, Nav &x, const Nav &hat_, const Mat15 &I, Mat15 &cov, double loose) const {
-    const Camera &cam = map.rig.cam[0];
-    const Pose Ti0 = map.rig.T0i.inverse();
+    const Camera &cam = lens();
+    const Pose Ti0 = map.from_imu(eye).inverse();
     int n = 0;
     for (int round = 0; round < 3; ++round) {
       for (int it = 0; it < 8; ++it) {
@@ -366,7 +405,7 @@ private:
         Jp.block<3, 3>(0, 0) = right_jacobian(d0.head<3>()).inverse();
         Mat15 H = Jp.transpose() * I * Jp;
         Vec15 g = Jp.transpose() * I * d0;
-        const Eigen::Matrix<double, 6, 6> L = map.lever(C).inverse();
+        const Eigen::Matrix<double, 6, 6> L = map.lever(C, eye).inverse();
         for (Match &q : m) {
           if (q.s <= 0 || (round && !q.in)) continue;
           const Point &p = map.pts[q.pt];
@@ -425,7 +464,7 @@ private:
     var << Vec3::Constant(0.25), Vec3::Constant(4e-4), Vec3::Constant(0.09);
     for (Keyframe &k : map.kfs) k.v = X.row(1).transpose() + (std::max(k.t, a) - t) * X.row(2).transpose(), k.nav_var = var / map.keep;
     nav = Nav();
-    nav.T = T * map.rig.T0i, nav.v = X.row(1).transpose();
+    nav.T = T * map.from_imu(eye), nav.v = X.row(1).transpose();
     past.clear();
     return true;
   }
@@ -437,6 +476,8 @@ private:
   }
 
   bool want_keyframe(const FrameResult &out, double t) const {
+    if (out.frozen) return false;
+    if (eye != map.kfs.back().eye && t - kf_t > 0.1) return true;  // points of the other camera are seen at an angle: get own ones
     if (map.inertial) {
       if (t - kf_t > 1) return true;  // the IMU's share grows with the time between keyframes
       if (out.inliers < 80 && t - kf_t > opt.kf_pause) return true;
@@ -544,7 +585,7 @@ private:
     M->pts = map.pts;
     for (const Keyframe &k : map.kfs) {
       M->kfs.emplace_back();
-      M->kfs.back().id = k.id, M->kfs.back().T = k.T, M->kfs.back().obs = k.obs;
+      M->kfs.back().id = k.id, M->kfs.back().t = k.t, M->kfs.back().eye = k.eye, M->kfs.back().T = k.T, M->kfs.back().obs = k.obs;
     }
     const double n = map.kfs.size() / 400.0;
     t_merge = map.kfs.back().t + 2 + 4 * n * n * n, fresh_loops = 0;
@@ -575,7 +616,7 @@ private:
   }
   void after_move(const Pose &D) {  // the newest keyframe has been moved by D, and the camera with it
     nav.T = D * nav.T, nav.v = D.R * nav.v, vel = D.R * vel;
-    T = map.inertial ? nav.T * map.rig.T0i.inverse() : D * T;
+    T = map.inertial ? nav.T * map.from_imu(eye).inverse() : D * T;
     kf_T = map.kfs.back().T;
     for (auto &q : past) q.second = D * q.second;
   }
@@ -588,7 +629,7 @@ private:
     if (!map.inertial && opt.imu) return false;
     int before = 0;
     while (before < now && map.kfs[before].t < t - opt.loop_gap) ++before;
-    if (before < 5 || t - t_loop < 1) return false;
+    if (before < 5 || t - t_loop < 1 || waiting.right.empty()) return false;
     const Looks &L = places.all[now];
     const auto found = places.find(L, before);
     // points of which old keyframes are followed already? There the map is one piece
@@ -621,11 +662,11 @@ private:
   // Corners that look alike -> the camera's pose in the old part of the map, roughly.
   bool recognise(int now, int old, const Looks &L, const Pyramid &right, Pose &C, int &same) const {
     const Looks &O = places.all[old];
-    const Camera &c0 = map.rig.cam[0];
+    const Camera &c0 = lens(), &co = map.rig.cam[map.kfs[old].eye];
     std::vector<cv::Point3d> X;  // seen from the camera now (its stereo pair is at hand)
     std::vector<cv::Point2d> y;  // in the old image
     for (auto &[i, j] : alike(L, O)) {
-      const Vec3 a = c0.ray(L.u[i]), b = c0.ray(O.u[j]);
+      const Vec3 a = c0.ray(L.u[i]), b = co.ray(O.u[j]);
       Vec2 ur;
       double var;
       const double rho = b.z() < 0.2 ? -1 : stereo(map.kfs[now], right, L.u[i], a, -1, ur, var);
@@ -661,8 +702,8 @@ private:
         in[o.pt] = 1;
         const Vec3 q = map.at(map.pts[o.pt], C);
         if (q.z() < 0.15 * q.norm()) continue;
-        const Vec2 u = map.rig.cam[0].project(q);
-        if (map.rig.cam[0].inside(u, 12)) m.push_back({o.pt, u});
+        const Vec2 u = lens().project(q);
+        if (lens().inside(u, 12)) m.push_back({o.pt, u});
       }
     thin(m, opt.max_points);
     int n = 0;
@@ -684,7 +725,7 @@ private:
     auto link = [&](int a, int b, double times) {
       const double d = (G[a].p - G[b].p).norm();
       const bool blind = blind_kf[a] || blind_kf[b];
-      e.push_back({a, b, G[a].inverse() * G[b], times * (0.004 + 0.01 * d + (blind ? 0.1 : 0)), times * (0.001 + (blind ? 0.003 : 0)), false});
+      e.push_back({a, b, G[a].inverse() * G[b], times * (0.004 + 0.01 * d + (blind ? 0.1 : 0) + (b == a + 1 ? map.unseen(a, b) : 0)), times * (0.001 + (blind ? 0.003 : 0)), false});
     };
     for (int k = 1; k <= now; ++k) link(k - 1, k, 1);
     std::map<std::pair<int, int>, int> shared;
@@ -717,13 +758,13 @@ private:
   void add_keyframe(const Record &r, const Pyramid &im, const std::vector<Match> &m, FrameResult &out) {
     cv::Mat score;  // where corners are; meanwhile the points followed so far are found in the right image
     std::future<void> corners = std::async(std::launch::async, [&] { cv::cornerMinEigenVal(im[0], score, 5, 3); });
-    const Pyramid right = pyramid(r.im[1]);
+    const Pyramid right = pair ? pyramid(r.im[1]) : Pyramid();
     map.kfs.emplace_back();
     Keyframe &K = map.kfs.back();
-    K.id = (int)map.kfs.size() - 1, K.t = r.t, K.T = T, K.im = im;
+    K.id = (int)map.kfs.size() - 1, K.t = r.t, K.eye = eye, K.T = T, K.im = im;
     K.v = nav.v, K.bg = nav.bg, K.ba = nav.ba;
     if (K.id) K.imu = cut(imu, kf_t + map.rig.t_imu_minus_cam, r.t + map.rig.t_imu_minus_cam);
-    const Camera &c0 = map.rig.cam[0];
+    const Camera &c0 = lens();
     const int nx = c0.w / opt.cell, ny = c0.h / opt.cell;
     cv::Mat taken(c0.h, c0.w, CV_8U, cv::Scalar(0));
     std::vector<int> have(nx * ny, 0);
@@ -743,8 +784,21 @@ private:
       const double rho = map.pts[q.pt].rho / map.at(map.pts[q.pt], T).norm();  // seen from here
       double var;
       Vec2 ur;
-      if (stereo(K, right, q.u, c0.ray(q.u), rho, ur, var) > 0) o.stereo = true, o.ur = ur;
+      if (pair && stereo(K, right, q.u, c0.ray(q.u), rho, ur, var) > 0) o.stereo = true, o.ur = ur;
     }
+    // one camera alone: a new point starts at its neighbours' distance, and is not believed until the way walked has measured it
+    std::vector<std::pair<Vec2, double>> known;
+    if (!pair)
+      for (const Obs &o : K.obs) known.emplace_back(o.u, map.pts[o.pt].rho / map.at(map.pts[o.pt], T).norm());
+    auto guess = [&](const Vec2 &u) {
+      std::vector<std::pair<double, double>> d;
+      for (auto &q : known) d.emplace_back((q.first - u).squaredNorm(), q.second);
+      if (d.size() < 3) return 0.2;
+      std::partial_sort(d.begin(), d.begin() + 3, d.end());
+      double a[3] = {d[0].second, d[1].second, d[2].second};
+      std::sort(a, a + 3);
+      return a[1];
+    };
     // new corners where there are few
     corners.get();
     double top;
@@ -767,13 +821,15 @@ private:
           const Vec3 ray = c0.ray(u);
           double var;
           Vec2 ur;
-          const double rho = stereo(K, right, u, ray, -1, ur, var);
-          if (rho < 0) continue;
+          double rho = pair ? stereo(K, right, u, ray, -1, ur, var) : -1;
+          const bool both = rho > 0;
+          if (!both && pair) continue;
+          if (!both) rho = guess(u), var = 1;
           Point p;
           p.id = (int)map.pts.size(), p.kf = K.id, p.u = u, p.ray = ray, p.rho = rho, p.var = var, p.last = frame;
           map.pts.push_back(p);
           Obs &o = add(p.id, u, opt.sigma);
-          o.stereo = true, o.ur = ur;
+          if (both) o.stereo = true, o.ur = ur;
           out.tracks.push_back({(float)u.x(), (float)u.y(), 0});
         }
       }

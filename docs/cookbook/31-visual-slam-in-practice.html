@@ -53,7 +53,7 @@
 </nav>
 <main>
 <h1 id="31-visual-slam-in-practice-from-a-bag-to-a-baseline">31. Visual SLAM in practice: from a bag to a baseline</h1>
-<details class="toc"><summary>On this page</summary><ul><li><a href="#step-1-are-the-images-fit">Step 1. Are the images fit?</a></li><li><a href="#step-2-is-the-calibration-right-do-not-believe-the-report">Step 2. Is the calibration right? Do not believe the report</a></li><li><a href="#step-3-something-small-that-runs">Step 3. Something small that runs</a></li><li><a href="#step-4-the-baseline-set-up-fairly">Step 4. The baseline, set up fairly</a></li><li><a href="#step-5-a-local-map-and-a-scale-that-crept">Step 5. A local map, and a scale that crept</a></li><li><a href="#step-6-the-imu-carries-the-pose">Step 6. The IMU carries the pose</a></li><li><a href="#step-7-loops-and-the-whole-map-at-once">Step 7. Loops, and the whole map at once</a></li><li><a href="#step-8-what-this-says-about-a-design">Step 8. What this says about a design</a></li><li><a href="#a-checklist">A checklist</a></li><li><a href="#exercises">Exercises</a></li><li><a href="#mirror">Mirror</a></li></ul></details>
+<details class="toc"><summary>On this page</summary><ul><li><a href="#step-1-are-the-images-fit">Step 1. Are the images fit?</a></li><li><a href="#step-2-is-the-calibration-right-do-not-believe-the-report">Step 2. Is the calibration right? Do not believe the report</a></li><li><a href="#step-3-something-small-that-runs">Step 3. Something small that runs</a></li><li><a href="#step-4-the-baseline-set-up-fairly">Step 4. The baseline, set up fairly</a></li><li><a href="#step-5-a-local-map-and-a-scale-that-crept">Step 5. A local map, and a scale that crept</a></li><li><a href="#step-6-the-imu-carries-the-pose">Step 6. The IMU carries the pose</a></li><li><a href="#step-7-loops-and-the-whole-map-at-once">Step 7. Loops, and the whole map at once</a></li><li><a href="#step-8-break-it-on-purpose">Step 8. Break it on purpose</a></li><li><a href="#step-9-what-this-says-about-a-design">Step 9. What this says about a design</a></li><li><a href="#a-checklist">A checklist</a></li><li><a href="#exercises">Exercises</a></li><li><a href="#mirror">Mirror</a></li></ul></details>
 <p><em>Level: advanced. Needs: chapters 15, 16, 18. Code: <a href="https://github.com/waxz/slam-dev/blob/main/docs/cookbook/code/ch31_stereo_calib.py"><code>code/ch31_stereo_calib.py</code></a> (simulation), <a href="https://github.com/waxz/slam-dev/blob/main/docs/cookbook/code/ch31_stereo_vo.py"><code>code/ch31_stereo_vo.py</code></a> (real data, needs OpenCV).</em></p>
 <p>Chapters 15 to 19 give the theory. This one is the week before your first good trajectory: check the images, check the calibration, make something small run, and make the famous system run <em>fairly</em> next to it. Everything here
 happened to us on 24 December 2026, with the Newer College handheld rig: two fisheye cameras 11 cm apart, 720×540, 30 Hz, an IMU at 200 Hz, five recordings.</p>
@@ -698,7 +698,91 @@ A better front end does not cure that. Recognising the place on the next round d
 <li><strong>Lost and found:</strong> in the made-up room the camera is carried on in the dark, no accelerometer: 2.60 m off without loops, 0.01 m with one (<code>tests/test_loop.cc</code>). There is no separate relocalisation: the odometry goes on, and the first place it knows pulls it back.</li>
 <li>Math-hard's distances stay 2 % too long. Every version shows it, there and only there: a hint at that day's calibration, not yet followed.</li>
 </ul>
-<h2 id="step-8-what-this-says-about-a-design">Step 8. What this says about a design</h2>
+<h2 id="step-8-break-it-on-purpose">Step 8. Break it on purpose</h2>
+<p>A clean recording says nothing about faults (chapter 25, case 13). <code>vslam/tools/faults.py</code> puts eleven kinds of damage into a recording, at chosen moments and lengths, and compares with the healthy run and the truth. <strong>It was run on step 7's program before anything was built for it.</strong> Dark, blurred, glaring, noisy, half covered, missing images, for 1 to 3 s: hardly a trace. What failed, nobody had guessed:</p>
+<div class="table"><table>
+<thead>
+<tr>
+<th>fault (quad-hard, from second 60)</th>
+<th>final path before, m</th>
+<th>why</th>
+<th>now, m</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td>the driver repeats one image for 3 s</td>
+<td>3.66</td>
+<td>250 perfect matches say &quot;we stand still&quot;</td>
+<td>0.13</td>
+</tr>
+<tr>
+<td>no IMU samples for 1 s</td>
+<td>5.14</td>
+<td>the last sample was held as if measured</td>
+<td>0.12</td>
+</tr>
+</tbody>
+</table></div>
+<p>(Healthy: 0.12.)</p>
+<p><strong>The cures</strong></p>
+<ul>
+<li><em>The very same image, bit for bit, is not a measurement.</em> No real camera repeats its noise.</li>
+<li><em>A silent IMU:</em> go on as the images last showed the motion, and call it a guess, with an uncertainty to match.</li>
+<li><em>One camera dead:</em> use the one that sees. Each keyframe remembers whose image it is. New points get no stereo partner; they start at their neighbours' distance and are not believed until the way walked has measured them. Error while one is dead for 10 s: 0.1 m, before 4 to 5.</li>
+<li><em>Nothing seen for 10 s:</em> the link between the keyframes on both sides was trusted like any other, and bent the corrected map: quad-easy 0.76 m. The IMU's error grows with the square of the time; now the link says so: 0.09.</li>
+</ul>
+<p><strong>After it</strong> (largest live error meanwhile, and final path; m; healthy final 0.09, 0.12, 0.48, 0.07):</p>
+<div class="table"><table>
+<thead>
+<tr>
+<th></th>
+<th>quad-easy</th>
+<th>quad-hard</th>
+<th>math-hard</th>
+<th>stairs</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td>any fault, up to 3 s</td>
+<td>0.2; 0.09</td>
+<td>0.3; 0.13</td>
+<td>0.4; 0.50</td>
+<td>0.2; 0.15</td>
+</tr>
+<tr>
+<td>10 s one camera dead</td>
+<td>0.2; 0.10</td>
+<td>0.1; 0.11</td>
+<td>0.2; 0.49</td>
+<td>–</td>
+</tr>
+<tr>
+<td>10 s without IMU</td>
+<td>0.1; 0.09</td>
+<td>0.04; 0.10</td>
+<td>0.1; 0.58</td>
+<td>–</td>
+</tr>
+<tr>
+<td>10 s without any image</td>
+<td><strong>2.3</strong>; 0.09</td>
+<td><strong>4.1</strong>; 0.13</td>
+<td><strong>6.6</strong>; 0.64</td>
+<td>–</td>
+</tr>
+</tbody>
+</table></div>
+<p>The largest values of 1 or 2 moments; math-hard and stairs partly from the build before the last two cures. Over 120 runs, no crash. One camera for <em>two minutes</em>: final 0.19 or 0.54 m, depending on which; loops wait until both see again.</p>
+<p>Ten blind seconds cost metres, and no program changes that with this IMU: 0.05 m/s² of bias are 2.5 m after 10 s. What it can do is say so (the images count as lost once the place is uncertain by 0.3 m), and find back.</p>
+<p><strong>Three mistakes of our own on the way</strong></p>
+<ul>
+<li>The background copy of the map did not take along <em>which camera</em> a keyframe came from: 73 000 observations thrown away, 6.4 m. Our simulated rig had two <em>equal</em> cameras, so no test could see it. Now they differ, as real ones do.</li>
+<li>The rewritten reader fell one image out of step on the one recording that begins with a single image of camera 1, and split every pair after it. Found by its memory: 10 GB instead of 1.</li>
+<li>The longest faults were tried last. They found the last bug.</li>
+</ul>
+<h2 id="step-9-what-this-says-about-a-design">Step 9. What this says about a design</h2>
 <ul>
 <li><strong>Outdoors, stereo with 11 cm is a compass with a poor range finder:</strong> <span class="math">$\sigma_Z=Z^2\sigma_d/(fb)$</span> is 0.5 m at 10 m for 0.2 px. Far points give rotation, near points translation. Keep both, weigh them by their uncertainty, throw none away by a fixed angle.</li>
 <li><strong>Failure is the main opponent, not precision:</strong> stairs and shaking. An IMU state with velocity bridges seconds, and must be honest about it.</li>
@@ -717,6 +801,7 @@ aligned to a fraction of a pixel.</li>
 <li>[ ] Final <em>and</em> live, with coverage, three runs.</li>
 <li>[ ] Distances against the truth <em>in pieces of the run</em>: flat, creeping, or one accident?</li>
 <li>[ ] Follow points in a made-up scene without noise and compare with the <em>known</em> pixel, by age. What is left is a bug or a wrong assumption.</li>
+<li>[ ] Break it: repeat an image, silence the IMU, kill a camera. First 1 s, then 10.</li>
 <li>[ ] Every accepted loop against the truth: count the false ones.</li>
 <li>[ ] A published number for the same sensor to compare the baseline with.</li>
 </ul>
@@ -746,7 +831,7 @@ aligned to a fraction of a pixel.</li>
 </tr>
 <tr>
 <td>next</td>
-<td>faults (dropped, dark, blurred images, one camera dead); a recording never used</td>
+<td>a recording never used; then image patches on lidar points</td>
 </tr>
 </tbody>
 </table></div>

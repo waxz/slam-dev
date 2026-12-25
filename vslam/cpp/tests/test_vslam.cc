@@ -51,6 +51,7 @@ static void test_recording(const std::string &dir) {
   std::vector<uchar> png;
   cv::imencode(".png", cv::Mat(20, 30, CV_8U, cv::Scalar(77)), png);
   const double imu[6] = {1, 2, 3, 4, 5, 6};
+  rec(1, 1, -1, png.data(), png.size());  // recordings begin and end anywhere: here with one image of camera 1
   for (int k = 0; k < 5; ++k) {
     for (int j = 0; j < 3; ++j) rec(2, 0, k + 0.1 * j - 0.5, imu, 48);
     rec(1, 0, k, png.data(), png.size());
@@ -65,10 +66,16 @@ static void test_recording(const std::string &dir) {
   std::vector<size_t> n;
   while (r.next(q)) {
     t.push_back(q.t), n.push_back(q.imu.size());
-    CHECK(q.im[1].cols == 30 && q.im[0].at<uchar>(3, 3) == 77 && q.imu[0].acc.z() == 6);
+    if (q.t == -1) {
+      CHECK(q.im[0].empty() && !q.im[1].empty());
+      continue;
+    }
+    CHECK(q.im[0].at<uchar>(3, 3) == 77 && q.imu[0].acc.z() == 6 && q.im[1].empty() == (q.t == 1 || q.t == 3));
   }
-  CHECK(t == std::vector<double>({0, 2, 4}));  // a pair without a partner or with a damaged image is left out
-  CHECK(n.size() == 3 && n[0] == 3 && n[1] == 6);  // the IMU samples of a missing pair are kept
+  CHECK(t == std::vector<double>({-1, 0, 1, 2, 3, 4}));  // without a partner, or with a damaged one: the other image alone
+  size_t all = 0;
+  for (size_t x : n) all += x;
+  CHECK(all == 15);  // no IMU sample is lost
   std::remove(p.c_str());
   bool threw = false;
   try { load_rig("/nonexistent.json"); } catch (const std::exception &) { threw = true; }

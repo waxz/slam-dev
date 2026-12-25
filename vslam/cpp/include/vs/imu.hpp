@@ -22,6 +22,7 @@ inline Mat3 right_jacobian(const Vec3 &x) {  // Exp(x + d) = Exp(x) Exp(J d)
 }
 struct ImuNoise {
   double gyro = 3e-4, acc = 2e-2;            // rad/s, m/s2 per sqrt(Hz). Gyro: as measured; accelerometer: ten times that, for vibration and scale errors
+  double gap = 0.03, gap_gyro = 1, gap_acc = 4;  // s without samples; how a body moves then, compared with a straight line between the ends
   double gyro_walk = 1e-5, acc_walk = 1e-3;  // of the biases, per sqrt(s)
 };
 struct Nav {  // of the IMU, in a world where gravity is g
@@ -49,7 +50,7 @@ inline std::vector<Imu> cut(const std::deque<Imu> &s, double a, double b) {
     if (j != s.end() && j != s.begin() && j->t > t) {
       const Imu &p = *(j - 1);
       const double w = (t - p.t) / (j->t - p.t);
-      r.gyro = (1 - w) * p.gyro + w * j->gyro, r.acc = (1 - w) * p.acc + w * j->acc;
+      r.gyro = (1 - w) * p.gyro + w * j->gyro, r.acc = (1 - w) * p.acc + w * j->acc, r.guess = p.guess || j->guess;
     }
     r.t = t;
     return r;
@@ -87,6 +88,7 @@ struct Preint {  // turn, velocity and way between two moments, seen from the fi
       B = F * B + G;
       Eigen::Matrix<double, 6, 1> q;
       q << Vec3::Constant(n.gyro * n.gyro / h), Vec3::Constant(n.acc * n.acc / h);
+      if (h > n.gap || s[i].guess || s[i + 1].guess) q << Vec3::Constant(n.gap_gyro * n.gap_gyro), Vec3::Constant(n.gap_acc * n.gap_acc);  // no samples: anything may have happened
       C = F * C * F.transpose() + G * q.asDiagonal() * G.transpose();
       p += v * h + 0.5 * h * h * a, v += h * a, R = orthonormal(R1), dt += h;
     }

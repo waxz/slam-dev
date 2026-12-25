@@ -17,7 +17,8 @@ struct Obs {
 struct Keyframe {
   int id = 0;
   double t = 0;
-  Pose T;  // of camera 0 in the world
+  int eye = 0;  // the camera whose image this is: 0, or 1 while camera 0 is blind
+  Pose T;       // of that camera in the world
   Pyramid im;
   std::vector<Obs> obs;
   Vec3 v = Vec3::Zero(), bg = Vec3::Zero(), ba = Vec3::Zero();  // of the IMU, in the world
@@ -54,11 +55,24 @@ struct Map {
   double keep = 8;             // variances are passed on so many times larger: the window has used its data more than once
   Mat15 last_P = Mat15::Identity();  // covariance of the newest keyframe's inertial state
   Vec3 gravity() const { return -9.81 * Rg.col(2); }
-  Nav nav(int k) const { return {kfs[k].T * rig.T0i, kfs[k].v, kfs[k].bg, kfs[k].ba}; }
+  // How far the way between two keyframes may be off because no image was seen for long: the IMU's error grows with the square of the time.
+  // Keyframes are at most a second apart otherwise.
+  double unseen(int a, int b) const {
+    const double t = std::max(0.0, std::abs(kfs[a].t - kfs[b].t) - 1.5);
+    return 0.03 * t * t;
+  }
+  bool pairs(int k) const {  // does the keyframe have stereo points?
+    int n = 0;
+    for (const Obs &o : kfs[k].obs) n += o.pt >= 0 && o.stereo;
+    return n >= 15;
+  }
+  Pose from_imu(int eye) const { return eye ? rig.T10 * rig.T0i : rig.T0i; }  // camera <- IMU
+  Nav nav(int k) const { return {kfs[k].T * from_imu(kfs[k].eye), kfs[k].v, kfs[k].bg, kfs[k].ba}; }
   // the IMU's error (turn, place) by the camera's
-  Eigen::Matrix<double, 6, 6> lever(const Pose &T) const {
+  Eigen::Matrix<double, 6, 6> lever(const Pose &T, int eye) const {
+    const Pose I = from_imu(eye);
     Eigen::Matrix<double, 6, 6> M = Eigen::Matrix<double, 6, 6>::Identity();
-    M.block<3, 3>(0, 0) = rig.T0i.R.transpose(), M.block<3, 3>(3, 0) = -T.R * hat(rig.T0i.p);
+    M.block<3, 3>(0, 0) = I.R.transpose(), M.block<3, 3>(3, 0) = -T.R * hat(I.p);
     return M;
   }
 
@@ -186,7 +200,9 @@ struct Map {
     if (everything)
       for (int i = 0; i + 1 < rep.poses; ++i) {
         const Pose &A = kfs[order[i]].T, &B = kfs[order[i + 1]].T;
-        const double sp = 0.01 + 0.03 * (A.p - B.p).norm(), sr = 0.003;
+        // Where one camera was alone, only the inertial states knew the scale, and they are not here: keep the way as it was measured then.
+        const bool alone = !pairs(order[i]) || !pairs(order[i + 1]);
+        const double d = (A.p - B.p).norm(), sp = (alone ? 0.002 + 0.005 * d : 0.01 + 0.03 * d) + unseen(order[i], order[i + 1]), sr = alone ? 0.001 : 0.003;
         ties.push_back({i, i + 1, A.inverse() * B, 1 / (sp * sp), 1 / (sr * sr)});
       }
     const double huber = 1.5;  // sigmas
@@ -260,7 +276,7 @@ struct Map {
             if (c == 0 ? k == p.kf : !o.stereo) continue;
             const Vec3 y = c ? right(q, p.rho) : q;
             Mat23 J;
-            const Vec2 e = (rig.cam[c].project(y, &J) - (c ? o.ur : o.u)) / (c ? o.s * stereo_s : o.s);
+            const Vec2 e = (rig.cam[c ? 1 : kfs[k].eye].project(y, &J) - (c ? o.ur : o.u)) / (c ? o.s * stereo_s : o.s);
             const double m = e.norm(), w = m <= huber ? 1 : huber / m;
             cost += m <= huber ? m * m : 2 * huber * m - huber * huber;
             ++sum.residuals;
@@ -345,7 +361,7 @@ struct Map {
         cost += e.dot(W * e);
         // in terms of: pose of a, pose of b, rest of a, rest of b, gravity
         Eigen::Matrix<double, 9, 32> J;
-        J << Ja.leftCols<6>() * lever(a.T), Jb.leftCols<6>() * lever(b.T), Ja.rightCols<9>(), Jb.rightCols<9>(), Jg * (9.81 * Rg * hat(Vec3::UnitZ())).leftCols<2>();
+        J << Ja.leftCols<6>() * lever(a.T, a.eye), Jb.leftCols<6>() * lever(b.T, b.eye), Ja.rightCols<9>(), Jb.rightCols<9>(), Jg * (9.81 * Rg * hat(Vec3::UnitZ())).leftCols<2>();
         const int at[5] = {slot(nav0 + i) < 0 ? -1 : 6 * slot(nav0 + i), 6 * slot(nav0 + i + 1), s, s + 9, at_g}, from[5] = {0, 6, 12, 21, 30}, len[5] = {6, 6, 9, 9, 2};
         const Eigen::Matrix<double, 9, 32> WJ = W * J;
         for (int x = 0; x < 5; ++x) {
@@ -438,18 +454,18 @@ struct Map {
       const int b = at_nav + 9 * (navs - 1);
       last_P << P.block<6, 6>(a, a), P.block<6, 9>(a, b), P.block<9, 6>(b, a), P.block<9, 9>(b, b);
       Mat15 L = Mat15::Identity();
-      L.block<6, 6>(0, 0) = lever(kfs[K - 1].T);
+      L.block<6, 6>(0, 0) = lever(kfs[K - 1].T, kfs[K - 1].eye);
       last_P = L * last_P * L.transpose();
     }
     // what does not fit goes; the variance of each inverse distance is kept for the tracking
     for (size_t n = 0; n < ids.size(); ++n) {
       Point &p = pts[ids[n]];
-      p.var = 1 / (lin[n].h + 1e-9);
+      p.var = std::min(1.0, 1 / (lin[n].h + 1e-9));
       const auto seen = p.seen;
       for (auto &[k, i] : seen) {
         const Obs &o = kfs[k].obs[i];
         const Vec3 q = at(p, kfs[k].T);
-        double e2 = k == p.kf ? 0 : ((rig.cam[0].project(q) - o.u) / o.s).squaredNorm();
+        double e2 = k == p.kf ? 0 : ((rig.cam[kfs[k].eye].project(q) - o.u) / o.s).squaredNorm();
         if (o.stereo) e2 = std::max(e2, ((rig.cam[1].project(right(q, p.rho)) - o.ur) / o.s).squaredNorm());
         if (e2 > 9.21 || q.z() <= 0) {
           if (k == p.kf) {  // its first stereo match was wrong: without it the other views may still hold the point

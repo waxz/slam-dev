@@ -174,6 +174,9 @@ A few movers are outliers: robust kernel, map that forgets. A bus that fills the
 | corrected path rougher than the live one | ATE within 10 m, both | old keyframes moved one by one; tie neighbours; then adjust the whole map |
 | pose graph closes the loop, details are wrong | bundle adjustment of everything, once, offline | the graph spreads the error evenly, the pixels know where it belongs |
 | live path far off, final path good | when does the camera first come *back*? | no loop can be closed before that. Odometry drift |
+| it stands still while the robot moves, with many matches | the driver repeats an image: compare it with the last one, bit for bit; it is no measurement; go on with the IMU |
+| everything is ruined after a short gap in the IMU | was the last sample held, or the gap bridged as if measured? | mark it as a guess, with a large uncertainty |
+| the corrected map bends after a blind stretch | the weight of the link across it | IMU error grows with the square of the time |
 | library returns nonsense now and then | its inliers and its pose, separately | refine yourself, from your prediction (case 15) |
 
 Look at the *tracks*, drawn on the image, before anything else. Long, smooth, spread over the image: the front end is well.
@@ -299,6 +302,8 @@ An estimator can be right and its program wrong. All of these happened to us:
 | two runs differ | threads merge "when ready"; sums in the order of a hash table; fused multiply-add | merge at fixed moments of the data; fixed parts, summed in order; `-ffp-contract=off` (case 20) |
 | "it is only scatter" | nobody ran it twice unchanged | first equal input, then small changes of it |
 | tests pass, the bundle adjustment "does not converge" | the *test world*: keyframes without observations | cost to zero? Then look at the test |
+| simulation passes, the real rig fails | the simulated sensors are too equal, the recording too tidy | unequal cameras; a file that starts and ends in the middle |
+| memory grows with every image | pairs that never meet, a queue nobody empties | plot memory against images; count what goes in and out |
 | everything is still, or times jump by minutes | seconds since 1970 in 32 bits: steps of 128 s | 64 bits, or subtract the start |
 | a derivative is zero or noise | step below the resolution: $10^{-8}$ s at $1.6\cdot10^9$ s | differences in relative time |
 | rotation explodes after minutes | products of rotations are never made rotations again | orthonormalise at each update |

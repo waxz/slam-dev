@@ -12,6 +12,7 @@ static Rig rig() {
     c.fx = 176, c.fy = 175.5, c.cx = 178, c.cy = 131, c.w = 360, c.h = 270;
     c.k[0] = -0.036, c.k[1] = -0.006, c.k[2] = 0.003, c.k[3] = -0.001;
   }
+  r.cam[1].cx = 181, r.cam[1].cy = 143, r.cam[1].fx = 175;  // as unequal as a real pair: equal ones hide which camera was meant
   r.T10 = Pose(Exp(Vec3(0.006, -0.007, 0.009)), Vec3(0.11, 0.001, -0.002));
   r.T0i = Pose(Exp(Vec3(-1.2, 1.2, -1.2)), Vec3(-0.05, 0.01, -0.05));
   r.t_imu_minus_cam = 0.002;

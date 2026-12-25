@@ -8,6 +8,7 @@ The next stage of the project ([plan](../docs/plan_visual_slam.md), theory: [coo
 | `tools/calib.py` | camera calibration: `check` and `refine` from ordinary recordings, `board` from nothing with an AprilGrid ([chapter 32](../docs/cookbook/32-camera-calibration.md)) |
 | `tools/make_cam.py`, `tools/make_json.py` | a bag to `NAME.cam`; Kalibr's file to `NAME.json` |
 | `cpp/` | the visual SLAM itself, in C++: stereo and IMU, local map, loops, global adjustment ([how it works](../docs/cookbook/31-visual-slam-in-practice.md), steps 5 to 7) |
+| `tools/faults.py` | what damage does: dark, frozen, missing, blurred images, a dead camera, a silent IMU, put into a recording ([results](../docs/cookbook/31-visual-slam-in-practice.md), step 8) |
 | `tools/score.py` | a run of it against the ground truth |
 | `stereo_vo_stream.py` | the cookbook's stereo odometry (`docs/cookbook/code/ch31_stereo_vo.py`) as a live front end; needs OpenCV |
 | [orbslam3-dev](https://github.com/waxz/orbslam3-dev) `run_cam --stream` | ORB-SLAM3 as a live front end (GPL, separate repository) |
@@ -54,4 +55,4 @@ vslam/cpp/build/vslam REC.cam --out /some/folder/run1        # run1.live.txt (po
 python vslam/tools/score.py REC.cam /some/folder/run1        # needs numpy
 ```
 
-`--speed 1`: as recorded; `--set name=value`: a setting (`Options` in `cpp/include/vs/odometry.hpp`). The same recording gives the same poses, bit for bit. In the web UI: Visual tab, "stereo + IMU + loops". `--set imu=0`: without the inertial state; `--set loops=0`: odometry only.
+`--fault right:60:10`: camera 0 of our rig is dead for 10 s from second 60 (kinds: `cpp/include/vs/faults.hpp`). `--speed 1`: as recorded; `--set name=value`: a setting (`Options` in `cpp/include/vs/odometry.hpp`). The same recording gives the same poses, bit for bit. In the web UI: Visual tab, "stereo + IMU + loops". `--set imu=0`: without the inertial state; `--set loops=0`: odometry only.

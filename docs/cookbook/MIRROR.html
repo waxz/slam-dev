@@ -166,7 +166,7 @@
 <td>16, 31 visual SLAM in practice</td>
 <td><code>vslam/cpp/</code> (<code>patch.hpp</code>, <code>map.hpp</code>, <code>imu.hpp</code>, <code>place.hpp</code>, <code>graph.hpp</code>, <code>odometry.hpp</code>), <code>vslam/tools/score.py</code>, <code>vslam/vso.py</code> (baseline: <code>orbslam3-dev</code>)</td>
 <td><code>docs/cookbook/code/ch31_stereo_vo.py</code>, <code>docs/cookbook/code/ch31_stereo_calib.py</code></td>
-<td>stereo + IMU with loops and global adjustment runs, better than ORB-SLAM3 on the five recordings; faults and an unseen recording next</td>
+<td>stereo + IMU with loops and global adjustment runs, better than ORB-SLAM3 on the five recordings; faults injected and survived; an unseen recording next</td>
 </tr>
 <tr>
 <td>32 calibration</td>
@@ -250,6 +250,7 @@
 <li>A patch bent as if its surface faced the camera is off by half a pixel after eight keyframes, without any noise. The neighbours' distances give the slant and halve it (17, 31).</li>
 <li>Reusing points of 30 earlier keyframes instead of 10 removed the creeping scale (31).</li>
 <li>After a loop, adjusting the whole map cuts the final error by half to two thirds against the pose graph alone (14, 16, 31).</li>
+<li>A repeated image is the most dangerous one: many matches, all saying &quot;we stand still&quot; (30, 31).</li>
 <li>ORB-SLAM3's fisheye mode ignores points beyond 5.5 m on an 11 cm pair (18, 31).</li>
 <li>The median residual against its own level tells a bad match; the RMS does not (30).</li>
 <li>A pose correction is not a motion; a wider search when lost does harm (25, 28).</li>

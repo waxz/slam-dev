@@ -1,6 +1,7 @@
 // Finding old places, the pose graph, and both together after a stretch in the dark.
 #include <cstdio>
 #include "room.hpp"
+#include "vs/faults.hpp"
 
 static void test_graph() {
   const Vec3 up = Vec3(0.05, -1, 0.1).normalized();
@@ -82,17 +83,53 @@ static void test_dark_walk() {
     if (with) {
       double w = 0;
       for (auto &s : vo.trail)
-        if (s.ok) w = std::max(w, ((path(0).inverse() * path(s.t < 204.5 * dt ? s.t : s.t + 25 * dt)).inverse() * vo.corrected(s)).p.norm());
+        if (s.ok) w = std::max(w, ((path(0).inverse() * path(s.t < 204.5 * dt ? s.t : s.t + 25 * dt)).inverse() * vo.corrected(s) * r.T0i.inverse()).p.norm());
       std::printf("carried away in the dark: %.2f m off without loops, %.3f m with %zu; corrected path at most %.3f m off\n", err[0], err[1], vo.loops.size(), w);
       CHECK(w < 0.15);
     }
   }
   CHECK(err[0] > 0.2 && err[1] < 0.08);
 }
+// Every fault for 1.5 s, one camera dead to the end, and the whole map adjusted with keyframes of both cameras in it.
+static void test_faults() {
+  const Rig r = rig();
+  const double dt = 1 / 15.0;
+  std::vector<Record> film;
+  for (int k = 0; k < 230; ++k) film.push_back(shot(r, k, dt));
+  struct { const char *fault; double during, after; } cases[] = {{"none:0:0", 0.08, 0.08}, {"drop:6:1.5", 0.25, 0.1}, {"dark:6:1.5", 0.25, 0.1}, {"freeze:6:1.5", 0.25, 0.1}, {"imu:6:1.5", 0.15, 0.1},
+                                                                 {"blur:6:1.5", 0.15, 0.1}, {"noise:6:1.5", 0.15, 0.1}, {"hand:6:1.5", 0.15, 0.1}, {"right:6:4", 0.15, 0.1}, {"left:6:4", 0.15, 0.1}, {"right:6:99", 0.25, 0.25}, {"left:6:99", 0.25, 0.25}};
+  for (auto &c : cases) {
+    const Fault f = Fault::parse(c.fault);
+    StereoOdometry vo(r);
+    vo.opt.loop_gap = 8;
+    double during = 0, after = 0, whole = 0;
+    std::vector<Imu> late;
+    bool ones = false;
+    for (int k = 0; k < (int)film.size(); ++k) {
+      Record q = film[k];
+      q.im[0] = q.im[0].clone(), q.im[1] = q.im[1].clone();
+      q.imu.insert(q.imu.begin(), late.begin(), late.end()), late.clear();
+      if (!f.hurt(q, 0)) {
+        late = q.imu;
+        continue;
+      }
+      vo.process(q);
+      const double e = ((path(0).inverse() * path(q.t) * r.T0i).inverse() * vo.body()).p.norm();
+      (q.t >= f.from && q.t < f.from + f.len + 0.5 ? during : after) = std::max(q.t >= f.from && q.t < f.from + f.len + 0.5 ? during : after, e);
+      ones |= vo.eye == 1;
+    }
+    vo.finish_map(true);
+    for (auto &s : vo.trail) whole = std::max(whole, ((path(0).inverse() * path(s.t) * r.T0i).inverse() * vo.corrected(s)).p.norm());
+    std::printf("%-14s at most %.3f m off meanwhile, %.3f otherwise, corrected path %.3f; %zu loops\n", c.fault, during, after, whole, vo.loops.size());
+    CHECK(during < c.during && after < c.after && whole < c.during);
+    CHECK(ones == (f.kind == "right"));
+  }
+}
 int main() {
   test_graph();
   test_places();
   test_dark_walk();
+  test_faults();
   std::printf(failures ? "FAILED\n" : "all tests passed\n");
   return failures != 0;
 }

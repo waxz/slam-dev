@@ -5,6 +5,7 @@
 #include <condition_variable>
 #include <cstdint>
 #include <cstring>
+#include <deque>
 #include <fstream>
 #include <iostream>
 #include <map>
@@ -50,6 +51,7 @@ inline Rig load_rig(const std::string &json) {
 struct Imu {
   double t;
   Vec3 gyro, acc;
+  bool guess = false;  // made up while the IMU was silent
 };
 struct Record {  // a stereo pair and the IMU samples since the last one
   double t = 0;
@@ -62,6 +64,31 @@ class CamReader {
   std::vector<char> im[2];
   std::vector<Imu> imu;
 
+  std::deque<Record> ready;
+  bool take(Record &r) {
+    if (ready.empty()) return false;
+    r = std::move(ready.front()), ready.pop_front();
+    return true;
+  }
+  double t_out = -1e300;
+  // The images that wait for a partner go out, those at t only as a pair. Either image may be missing or damaged: then it is empty.
+  void send(double t, bool pair) {
+    Record r;
+    bool any = false;
+    for (int c = 0; c < 2; ++c)
+      if (!im[c].empty() && t_im[c] == t) r.im[c] = cv::imdecode(im[c], cv::IMREAD_GRAYSCALE), any |= !r.im[c].empty(), im[c].clear();
+    if (!any) return;
+    r.t = t_out = t;
+    if (pair) {
+      r.imu = std::move(imu), imu.clear();
+    } else {  // it is late: samples after it belong to the next one
+      size_t n = 0;
+      while (n < imu.size() && imu[n].t <= t) ++n;
+      r.imu.assign(imu.begin(), imu.begin() + n), imu.erase(imu.begin(), imu.begin() + n);
+    }
+    ready.push_back(std::move(r));
+  }
+
 public:
   explicit CamReader(const std::string &path) : f(path, std::ios::binary) {
     char m[8] = {0};
@@ -69,6 +96,7 @@ public:
     if (!f || std::memcmp(m, "CAM1", 4)) throw std::runtime_error(path + ": not a CAM1 recording");
   }
   bool next(Record &r) {
+    if (take(r)) return true;
     struct { uint8_t kind, cam; uint16_t zero; uint32_t size; double t; } h;
     while (f.read((char *)&h, 16)) {
       std::vector<char> d(h.size);
@@ -76,14 +104,18 @@ public:
       if (h.kind == 2 && h.size >= 48) {
         double q[6];
         std::memcpy(q, d.data(), 48);
-        imu.push_back({h.t, Vec3(q[0], q[1], q[2]), Vec3(q[3], q[4], q[5])});
+        imu.push_back({h.t, Vec3(q[0], q[1], q[2]), Vec3(q[3], q[4], q[5]), false});
       } else if (h.kind == 1 && h.cam < 2) {
+        if (h.t <= t_out) continue;  // too late
+        for (int k = 0; k < 2; ++k) {  // an older image will not get its partner any more; the oldest first
+          double old = h.t;
+          for (int c = 0; c < 2; ++c)
+            if (!im[c].empty()) old = std::min(old, t_im[c]);
+          if (old < h.t) send(old, false);
+        }
         im[h.cam] = std::move(d), t_im[h.cam] = h.t;
-        if (t_im[0] != t_im[1]) continue;
-        r.t = h.t, r.imu = std::move(imu), imu.clear();
-        for (int c = 0; c < 2; ++c) r.im[c] = cv::imdecode(im[c], cv::IMREAD_GRAYSCALE);
-        if (r.im[0].empty() || r.im[1].empty()) continue;  // a damaged image: as if it had not come
-        return true;
+        if (!im[0].empty() && !im[1].empty()) send(h.t, true);
+        if (take(r)) return true;
       }
     }
     return false;

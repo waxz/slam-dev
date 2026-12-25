@@ -265,7 +265,42 @@ The lidar (`slam3d`) has 0.05 to 0.07. About 9 ms per image, 95 % within about 4
 - **Lost and found:** in the made-up room the camera is carried on in the dark, no accelerometer: 2.60 m off without loops, 0.01 m with one (`tests/test_loop.cc`). There is no separate relocalisation: the odometry goes on, and the first place it knows pulls it back.
 - Math-hard's distances stay 2 % too long. Every version shows it, there and only there: a hint at that day's calibration, not yet followed.
 
-## Step 8. What this says about a design
+## Step 8. Break it on purpose
+
+A clean recording says nothing about faults (chapter 25, case 13). `vslam/tools/faults.py` puts eleven kinds of damage into a recording, at chosen moments and lengths, and compares with the healthy run and the truth. **It was run on step 7's program before anything was built for it.** Dark, blurred, glaring, noisy, half covered, missing images, for 1 to 3 s: hardly a trace. What failed, nobody had guessed:
+
+| fault (quad-hard, from second 60) | final path before, m | why | now, m |
+|---|---|---|---|
+| the driver repeats one image for 3 s | 3.66 | 250 perfect matches say "we stand still" | 0.13 |
+| no IMU samples for 1 s | 5.14 | the last sample was held as if measured | 0.12 |
+
+(Healthy: 0.12.)
+
+**The cures**
+- *The very same image, bit for bit, is not a measurement.* No real camera repeats its noise.
+- *A silent IMU:* go on as the images last showed the motion, and call it a guess, with an uncertainty to match.
+- *One camera dead:* use the one that sees. Each keyframe remembers whose image it is. New points get no stereo partner; they start at their neighbours' distance and are not believed until the way walked has measured them. Error while one is dead for 10 s: 0.1 m, before 4 to 5.
+- *Nothing seen for 10 s:* the link between the keyframes on both sides was trusted like any other, and bent the corrected map: quad-easy 0.76 m. The IMU's error grows with the square of the time; now the link says so: 0.09.
+
+**After it** (largest live error meanwhile, and final path; m; healthy final 0.09, 0.12, 0.48, 0.07):
+
+| | quad-easy | quad-hard | math-hard | stairs |
+|---|---|---|---|---|
+| any fault, up to 3 s | 0.2; 0.09 | 0.3; 0.13 | 0.4; 0.50 | 0.2; 0.15 |
+| 10 s one camera dead | 0.2; 0.10 | 0.1; 0.11 | 0.2; 0.49 | – |
+| 10 s without IMU | 0.1; 0.09 | 0.04; 0.10 | 0.1; 0.58 | – |
+| 10 s without any image | **2.3**; 0.09 | **4.1**; 0.13 | **6.6**; 0.64 | – |
+
+The largest values of 1 or 2 moments; math-hard and stairs partly from the build before the last two cures. Over 120 runs, no crash. One camera for *two minutes*: final 0.19 or 0.54 m, depending on which; loops wait until both see again.
+
+Ten blind seconds cost metres, and no program changes that with this IMU: 0.05 m/s² of bias are 2.5 m after 10 s. What it can do is say so (the images count as lost once the place is uncertain by 0.3 m), and find back.
+
+**Three mistakes of our own on the way**
+- The background copy of the map did not take along *which camera* a keyframe came from: 73 000 observations thrown away, 6.4 m. Our simulated rig had two *equal* cameras, so no test could see it. Now they differ, as real ones do.
+- The rewritten reader fell one image out of step on the one recording that begins with a single image of camera 1, and split every pair after it. Found by its memory: 10 GB instead of 1.
+- The longest faults were tried last. They found the last bug.
+
+## Step 9. What this says about a design
 
 - **Outdoors, stereo with 11 cm is a compass with a poor range finder:** $\sigma_Z=Z^2\sigma_d/(fb)$ is 0.5 m at 10 m for 0.2 px. Far points give rotation, near points translation. Keep both, weigh them by their uncertainty, throw none away by a fixed angle.
 - **Failure is the main opponent, not precision:** stairs and shaking. An IMU state with velocity bridges seconds, and must be honest about it.
@@ -283,6 +318,7 @@ The lidar (`slam3d`) has 0.05 to 0.07. About 9 ms per image, 95 % within about 4
 - [ ] Final *and* live, with coverage, three runs.
 - [ ] Distances against the truth *in pieces of the run*: flat, creeping, or one accident?
 - [ ] Follow points in a made-up scene without noise and compare with the *known* pixel, by age. What is left is a bug or a wrong assumption.
+- [ ] Break it: repeat an image, silence the IMU, kill a camera. First 1 s, then 10.
 - [ ] Every accepted loop against the truth: count the false ones.
 - [ ] A published number for the same sensor to compare the baseline with.
 
@@ -299,4 +335,4 @@ The lidar (`slam3d`) has 0.05 to 0.07. About 9 ms per image, 95 % within about 4
 | project code | `vslam/`: recordings, the live stream to the web UI, stereo-inertial SLAM (`cpp/`). The baseline is in `orbslam3-dev` (GPL-3, separate) |
 | experiments | the tables above; stereo pair, lidar and ground truth of five recordings |
 | what it changed | chapter 15: which calibration errors can be seen; chapter 18: the hidden 5.5 m limit; chapter 25, case 14 |
-| next | faults (dropped, dark, blurred images, one camera dead); a recording never used |
+| next | a recording never used; then image patches on lidar points |
