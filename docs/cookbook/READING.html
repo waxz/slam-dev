@@ -47,6 +47,7 @@
 <a href="30-troubleshooting.html"><i>30</i>Troubleshooting: the complete guide</a>
 <a href="31-visual-slam-in-practice.html"><i>31</i>Visual SLAM in practice</a>
 <a href="32-camera-calibration.html"><i>32</i>Camera calibration</a>
+<a href="33-slam-in-real-time.html"><i>33</i>SLAM in real time</a>
 <b>More</b>
 <a href="MIRROR.html">Keeping book and project in step</a>
 <a href="READING.html" class=here>Reading list, and how it was read</a>
@@ -288,6 +289,18 @@ source of GenZ-ICP, X-ICP, Traj-LO, RESPLE, STD, OverlapNet, MapClosures, KISS-M
 <td><a href="https://arxiv.org/abs/2312.06741">2312.06741</a></td>
 </tr>
 <tr>
+<td>Kim, Won, InstantGS</td>
+<td><a href="https://arxiv.org/abs/2612.29510">2612.29510</a></td>
+</tr>
+<tr>
+<td>Liu et al., Voxel-SLAM</td>
+<td><a href="https://arxiv.org/abs/2410.08935">2410.08935</a></td>
+</tr>
+<tr>
+<td>FAST-LIVO2 on limited computers</td>
+<td><a href="https://arxiv.org/abs/2501.13876">2501.13876</a></td>
+</tr>
+<tr>
 <td>Wang et al., TartanAir</td>
 <td><a href="https://arxiv.org/abs/2003.14338">2003.14338</a></td>
 </tr>
@@ -506,6 +519,7 @@ source of GenZ-ICP, X-ICP, Traj-LO, RESPLE, STD, OverlapNet, MapClosures, KISS-M
 <p>Chapter 28 rests on two reading notes with file and line numbers (<code>anatomy_lidar.md</code>, <code>anatomy_visual.md</code>), chapter 29 on <code>benchmarks.md</code> (web pages seen on 24 December 2026, with a list of what could not be verified). They are kept with the papers, outside the repository, in <code>~/datasets/slam_library/notes</code>.</p>
 <p>Chapter 30: the guides of Cartographer, GLIM, LIO-SAM, OpenVINS, Kalibr, DSO, RTAB-Map and Ceres (copies in <code>~/datasets/slam_library/guides</code>), six papers on failure detection (<code>diag_*.pdf</code>: CorAl, corruptions, SuperLoc, DLIOM, SLAMFuse, indoor failures; read in the parts that are cited, not in full) and about twenty issue threads of the projects, seen on 24 December 2026.</p>
 <p>Chapter 31: VILENS-MC (2109.05975, tables and evaluation) and the dataset's paper (2112.08854); the rest is our own measurement of 24 December 2026.</p>
+<p>Chapters 21 and 33 (additions of 25 and 26 December 2026): InstantGS <code>e2a14b9</code> and PERF-GS <code>ff964b0</code> were built and run, VIGS-SLAM only read; Voxel-SLAM <code>70fc8a2</code> and FAST-LIVO2 <code>0d2c034</code> were run with unchanged sources (<code>waxz/voxelslam-dev</code>, <code>waxz/fastlivo2-dev</code>). Of the papers added then, the abstracts and tables that are cited, not every page.</p>
 <h2 id="licences-what-you-may-copy">Licences: what you may copy</h2>
 <div class="table"><table>
 <thead>
@@ -517,8 +531,8 @@ source of GenZ-ICP, X-ICP, Traj-LO, RESPLE, STD, OverlapNet, MapClosures, KISS-M
 </thead>
 <tbody>
 <tr>
-<td>KISS-ICP, KISS-SLAM, CT-ICP, DLIO, small_gicp, GLIM, PIN-SLAM, DPVO (MIT); LIO-SAM, DROID-SLAM, GTSAM, most of g2o, Ceres, Kimera-VIO (BSD); Cartographer, NICE-SLAM, LightGlue (Apache-2.0)</td>
-<td>FAST-LIO2, FAST-LIVO2, BALM, HBA (GPL-2); ORB-SLAM3, DSO, VINS-Mono, OpenVINS (GPL-3)</td>
+<td>KISS-ICP, KISS-SLAM, CT-ICP, DLIO, small_gicp, GLIM, PIN-SLAM, DPVO (MIT); LIO-SAM, DROID-SLAM, GTSAM, most of g2o, Ceres, Kimera-VIO (BSD); Cartographer, NICE-SLAM, LightGlue, InstantGS (Apache-2.0)</td>
+<td>FAST-LIO2, FAST-LIVO2, BALM, HBA, Voxel-SLAM (GPL-2); ORB-SLAM3, DSO, VINS-Mono, OpenVINS (GPL-3)</td>
 <td>Scan Context (CC BY-NC-SA), DUSt3R, MASt3R-SLAM, 3DGS, MonoGS, parts of SplaTAM, SuperPoint's weights</td>
 </tr>
 </tbody>

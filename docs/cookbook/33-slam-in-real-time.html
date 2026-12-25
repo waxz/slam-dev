@@ -1,0 +1,409 @@
+<!doctype html>
+<html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+<title>33. SLAM in real time: deadlines, threads, small computers · The SLAM cookbook</title>
+<!-- made by code/build_html.py from 33-slam-in-real-time.md: edit that -->
+<link rel="stylesheet" href="book.css">
+<link rel="stylesheet" href="https://cdn.jsdelivr.net/npm/katex@0.16.11/dist/katex.min.css">
+<script defer src="https://cdn.jsdelivr.net/npm/katex@0.16.11/dist/katex.min.js"></script>
+<script defer src="book.js"></script>
+</head><body>
+<details class="menu"><summary>The SLAM cookbook</summary></details>
+<nav class="book" aria-label="Chapters"><p><a href="../index.html">slam-dev</a></p>
+<a href="index.html">Contents</a>
+<b>I · Foundations</b>
+<a href="01-what-is-slam.html"><i>1</i>What SLAM is</a>
+<a href="02-frames-and-poses.html"><i>2</i>Frames and poses</a>
+<a href="03-probability-and-filters.html"><i>3</i>Uncertainty and filters</a>
+<a href="04-least-squares.html"><i>4</i>Least squares</a>
+<a href="05-lie-groups.html"><i>5</i>SO(3) and SE(3)</a>
+<a href="06-ekf-slam.html"><i>6</i>EKF-SLAM and consistency</a>
+<b>II · A working system</b>
+<a href="07-scan-matching.html"><i>7</i>Scan matching</a>
+<a href="08-sensors.html"><i>8</i>Sensors and clocks</a>
+<a href="09-pose-graphs.html"><i>9</i>Pose graphs and factor graphs</a>
+<a href="10-2d-slam.html"><i>10</i>A complete 2-D SLAM</a>
+<b>III · Lidar in 3-D</b>
+<a href="11-lidar-odometry.html"><i>11</i>Lidar odometry</a>
+<a href="12-imu.html"><i>12</i>IMU: error states, preintegration</a>
+<a href="13-lidar-inertial.html"><i>13</i>Lidar-inertial odometry</a>
+<a href="14-loops-and-global-maps.html"><i>14</i>Loop closure, global mapping</a>
+<b>IV · Cameras</b>
+<a href="15-camera-geometry.html"><i>15</i>Camera geometry</a>
+<a href="16-visual-odometry-and-ba.html"><i>16</i>Visual odometry, bundle adjustment</a>
+<a href="17-direct-methods.html"><i>17</i>Direct methods</a>
+<a href="18-feature-slam.html"><i>18</i>Feature-based SLAM</a>
+<a href="19-visual-inertial.html"><i>19</i>Visual-inertial odometry</a>
+<a href="20-learned-slam.html"><i>20</i>Learned SLAM</a>
+<a href="21-neural-and-gaussian-maps.html"><i>21</i>Neural and Gaussian maps</a>
+<b>V · Research</b>
+<a href="22-robust-and-certifiable.html"><i>22</i>Robust and certifiable estimation</a>
+<a href="23-observability-and-degeneracy.html"><i>23</i>Observability and degeneracy</a>
+<a href="24-evaluation.html"><i>24</i>Evaluation</a>
+<a href="25-case-studies.html"><i>25</i>Case studies</a>
+<a href="26-research.html"><i>26</i>Doing research</a>
+<a href="27-diagnosing-a-gap.html"><i>27</i>Diagnosing a gap to the baseline</a>
+<a href="28-anatomy-of-the-frameworks.html"><i>28</i>Anatomy of the frameworks</a>
+<a href="29-benchmarks-and-datasets.html"><i>29</i>Benchmarks, datasets, challenges</a>
+<a href="30-troubleshooting.html"><i>30</i>Troubleshooting: the complete guide</a>
+<a href="31-visual-slam-in-practice.html"><i>31</i>Visual SLAM in practice</a>
+<a href="32-camera-calibration.html"><i>32</i>Camera calibration</a>
+<a href="33-slam-in-real-time.html" class=here><i>33</i>SLAM in real time</a>
+<b>More</b>
+<a href="MIRROR.html">Keeping book and project in step</a>
+<a href="READING.html">Reading list, and how it was read</a>
+</nav>
+<main>
+<h1 id="33-slam-in-real-time-deadlines-threads-small-computers">33. SLAM in real time: deadlines, threads, small computers</h1>
+<details class="toc"><summary>On this page</summary><ul><li><a href="#1-real-time-is-a-deadline-not-an-average">1. &quot;Real time&quot; is a deadline, not an average</a></li><li><a href="#2-what-happens-when-a-sweep-is-late">2. What happens when a sweep is late</a></li><li><a href="#3-three-levels">3. Three levels</a></li><li><a href="#4-a-late-result-belongs-to-its-own-time">4. A late result belongs to its own time</a></li><li><a href="#5-two-frames-or-the-robot-jerks">5. Two frames, or the robot jerks</a></li><li><a href="#6-giving-way-in-order">6. Giving way in order</a></li><li><a href="#7-live-and-repeatable">7. Live and repeatable</a></li><li><a href="#8-faster-for-free">8. Faster for free</a></li><li><a href="#9-gpu-npu-what-do-they-buy">9. GPU, NPU: what do they buy?</a></li><li><a href="#10-how-fast-are-the-others">10. How fast are the others?</a></li><li><a href="#11-checklist">11. Checklist</a></li><li><a href="#exercises">Exercises</a></li><li><a href="#mirror">Mirror</a></li></ul></details>
+<p><em>Level: advanced. Needs: chapters 11 to 14; 31 for the camera part. Code: <a href="https://github.com/waxz/slam-dev/blob/main/docs/cookbook/code/ch33_realtime.py"><code>code/ch33_realtime.py</code></a> (simulation).</em></p>
+<p>A SLAM that is right but late steers a robot into the wall just like one that is wrong. This chapter turns a good offline program into one that answers in time, on a computer of the size a robot carries. What we built is marked as measured; what we only planned is marked <strong>design</strong>. Nothing here has run on an ARM board yet.</p>
+<h2 id="1-real-time-is-a-deadline-not-an-average">1. &quot;Real time&quot; is a deadline, not an average</h2>
+<div class="table"><table>
+<thead>
+<tr>
+<th>user</th>
+<th>needs</th>
+<th>how late may it be?</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td>controller (balance, steering)</td>
+<td>smooth pose and speed, 100–400 Hz</td>
+<td>a few ms, <strong>always</strong></td>
+</tr>
+<tr>
+<td>local map, obstacle avoidance</td>
+<td>a pose for every sweep</td>
+<td>one sweep: 100 ms</td>
+</tr>
+<tr>
+<td>planner</td>
+<td>the right place in the whole map</td>
+<td>a second</td>
+</tr>
+<tr>
+<td>people, splats, a saved map</td>
+<td>a good-looking, consistent result</td>
+<td>seconds to minutes</td>
+</tr>
+</tbody>
+</table></div>
+<p>One program with one loop gives everybody the worst of these. So never report &quot;30 ms per sweep&quot; alone: give the mean, the 95 % value, the worst, the recording, the number of cores, and what else was running.</p>
+<p><strong>Measure outdoors.</strong> We budgeted <code>slam3d</code> with 8 ms per sweep, measured on a staircase. Outdoors, on math-hard, 15 300 points instead of 1 900 survive the voxel filter: <strong>25.7 ms</strong>, 95 % under 42 (one thread of an i7-8700K). The plan was wrong by a factor of three to four, and no profiler would have told us: the easy recording is the <em>small</em> one. (Case 22 in <a href="25-case-studies.html">chapter 25</a>)</p>
+<p><strong>From PC to ARM.</strong> FAST-LIVO2's authors measured 30.0 ms on a desktop i7 and 78.4 on an ARM Kryo 585, 2.6 times as long. We assume 3 until we have a board. Our 25.7 ms then become 77, and the slowest 5 % miss the deadline of 100 ms on one core.</p>
+<h2 id="2-what-happens-when-a-sweep-is-late">2. What happens when a sweep is late</h2>
+<p>The demo: 10 Hz, 64 ms per sweep on average, so a third of the time is free. For ten seconds the robot crosses an open space, and a sweep takes 2.6 times as long.</p>
+<div class="table"><table>
+<thead>
+<tr>
+<th>the queue</th>
+<th>age of the newest pose: median</th>
+<th>95 %</th>
+<th>worst</th>
+<th>sweeps skipped</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td>first in, first out</td>
+<td>100 ms</td>
+<td>3 800 ms</td>
+<td><strong>5 000 ms</strong></td>
+<td>0</td>
+</tr>
+<tr>
+<td>holds one item, the newest</td>
+<td>100 ms</td>
+<td>300 ms</td>
+<td>500 ms</td>
+<td>33 of 1 200</td>
+</tr>
+</tbody>
+</table></div>
+<p>The first queue loses nothing and is five seconds behind. <strong>A queue between a sensor and an estimator holds one item.</strong> The exception is the IMU: never drop a sample, they are small, and the next prediction needs all of them.</p>
+<p>Skipping needs a method that survives it: predict over the gap with the IMU, and test it by leaving out sweeps on purpose (chapter 28, <code>lio/tools/faults.py</code>).</p>
+<h2 id="3-three-levels">3. Three levels</h2>
+<pre><code> A  every IMU sample, &lt; 1 ms     newest filter state + IMU              odom -&gt; body: smooth, never jumps  ──► controller
+ B  every sweep or image         match lidar, then image patches        corrects A's state                 ──► local map
+ C  when there is time           loops, whole map, levelling, splats    map -&gt; odom: may jump              ──► planner, viewer
+</code></pre>
+<p>A never waits for B, B never waits for C. Each has its own thread, and one-item queues between them. The systems of chapter 28 that behave well have this shape (LOAM, LIO-SAM, DLIO, Cartographer), whatever their estimator. Our visual SLAM has B and C; A, and the two frames of section 5, are <strong>design</strong>.</p>
+<h2 id="4-a-late-result-belongs-to-its-own-time">4. A late result belongs to its own time</h2>
+<p>A lidar pose is ready 80 ms after the sweep. Meanwhile the robot has moved. In the demo a cart drives at about 1 m/s, with a noisy accelerometer:</p>
+<div class="table"><table>
+<thead>
+<tr>
+<th>the late place is …</th>
+<th>error of the live position, median</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td>used as if measured now</td>
+<td>5.0 cm</td>
+</tr>
+<tr>
+<td>put at its own time, then the stored IMU samples are applied again</td>
+<td><strong>0.7 cm</strong></td>
+</tr>
+</tbody>
+</table></div>
+<p>So level A keeps the IMU samples and states of the last half second. A correction goes to the state it belongs to, and the samples after it are replayed: a hundred small matrix products, well under a millisecond. The error of the wrong way is speed × delay: invisible on a bench, 16 cm at 2 m/s.</p>
+<p>The same rule holds for clocks: use the time of measurement, not of arrival (chapter 8).</p>
+<h2 id="5-two-frames-or-the-robot-jerks">5. Two frames, or the robot jerks</h2>
+<p>A loop closure is a good thing for the map and a shock for the controller. In the demo the odometry has slid 40 cm to the side when the loop repairs it:</p>
+<div class="table"><table>
+<thead>
+<tr>
+<th></th>
+<th>largest step of the steering command</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td>the correction is mixed into the pose</td>
+<td>1.60 rad/s</td>
+</tr>
+<tr>
+<td><code>odom → body</code> untouched, correction in <code>map → odom</code></td>
+<td><strong>0.008 rad/s</strong></td>
+</tr>
+</tbody>
+</table></div>
+<p><span class="math">$$T_{map\leftarrow body}=T_{map\leftarrow odom}\;T_{odom\leftarrow body}$$</span></p>
+<p>The right factor drifts and is smooth; the left one is corrected and may jump. The controller lives in <code>odom</code>. The planner moves the <em>goal</em> into <code>odom</code>, as slowly as it likes. ROS prescribes these frames (REP 105), and a commercial module does it as well: Manifold's manual for the Odin1 Lite gives exactly this reason for its <code>map → local_map → odom</code>.</p>
+<p>Our visual SLAM still moves the pose itself, by up to 1.7 m at once (chapter 31). Right for a score, wrong for a robot.</p>
+<h2 id="6-giving-way-in-order">6. Giving way in order</h2>
+<p>When level B is late for a second (average of the last ten sweeps over 70 ms), something has to give. Decide the order <em>before</em> it happens (<strong>design</strong>):</p>
+<ol>
+<li>pictures for the viewer;</li>
+<li>camera images, while the lidar is well;</li>
+<li>a coarser voxel;</li>
+<li>every second sweep;</li>
+<li>never: IMU samples, and never a half-finished map update.</li>
+</ol>
+<p>Each step is logged and shown. A system that silently got worse is one more thing to debug.</p>
+<p>Test it by taking cores away (<code>taskset -c 0,1</code>), not by hoping.</p>
+<h2 id="7-live-and-repeatable">7. Live and repeatable</h2>
+<p>Threads that merge &quot;when ready&quot; make every run different, and then no small change can be judged (case 20). The cure: the result of level C is merged at a fixed moment <strong>of the recording</strong>, chosen when the work starts. In a replay the program waits for it; live, it is merged at the next such moment if it is not ready, and logged. Our visual SLAM does this, and two runs are equal to the last bit.</p>
+<p>How much it matters shows in others' programs, on the same machine:</p>
+<div class="table"><table>
+<thead>
+<tr>
+<th>program</th>
+<th>two runs of the same recording</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td>Voxel-SLAM, real-time pace, three runs</td>
+<td>ATE equal to 0.01 cm</td>
+</tr>
+<tr>
+<td>FAST-LIVO2, camera off (stairs, first 40 s)</td>
+<td>equal</td>
+</tr>
+<tr>
+<td>FAST-LIVO2, camera on (the same)</td>
+<td>up to <strong>17 cm</strong> apart in place</td>
+</tr>
+</tbody>
+</table></div>
+<p>Of the last one, never quote a single run.</p>
+<h2 id="8-faster-for-free">8. Faster for free</h2>
+<p>Before new hardware, look at what the work consists of. For lidar matching the cost is points × iterations × neighbours, and most points repeat what others say.</p>
+<p><code>slam3d</code> with a voxel filter of 0.5 m instead of 0.3 (rules written before the runs; one thread; median of 3, stairs of 7; the two recordings marked * had not been seen with it):</p>
+<div class="table"><table>
+<thead>
+<tr>
+<th>ATE in cm, ms per sweep</th>
+<th>cloister*</th>
+<th>quad-medium*</th>
+<th>math-hard</th>
+<th>stairs</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td>0.3 m</td>
+<td>5.53, 13</td>
+<td>6.11, 22</td>
+<td>5.18, 24</td>
+<td>7.15, 6.3</td>
+</tr>
+<tr>
+<td>0.5 m</td>
+<td><strong>5.08, 9</strong></td>
+<td><strong>5.95, 15</strong></td>
+<td><strong>4.96, 15</strong></td>
+<td>9.10, 7.5</td>
+</tr>
+<tr>
+<td>0.5 m, map spacing as before</td>
+<td>5.22, 9</td>
+<td>5.95, 16</td>
+<td>4.89, 16</td>
+<td><strong>6.23, 6.6</strong></td>
+</tr>
+</tbody>
+</table></div>
+<p>Outdoors a third faster and no worse. On the stairs it failed at first, and was even <em>slower</em>: another part of the program scaled the map by the ratio to the start value (case 21). At 0.8 m it breaks everywhere outdoors (22 to 41 cm). More points are no remedy either: 0.08 m, 55 000 points, gives 6.0 cm on math-hard.</p>
+<h2 id="9-gpu-npu-what-do-they-buy">9. GPU, NPU: what do they buy?</h2>
+<p>We moved the matching of <code>slam3d</code> (neighbour search, plane fits, sums) to CUDA on an RTX 3070, as a proof of concept. Math-hard, ms per sweep:</p>
+<div class="table"><table>
+<thead>
+<tr>
+<th></th>
+<th>CPU, 1 thread</th>
+<th>CPU, 4 threads</th>
+<th>CUDA</th>
+<th>of it: copying the map</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td>matching, 15 300 points</td>
+<td>20.0</td>
+<td>9.1</td>
+<td>7.6</td>
+<td><strong>6.9</strong></td>
+</tr>
+<tr>
+<td>matching, 55 100 points</td>
+<td>52.9</td>
+<td>24.3</td>
+<td>2.5</td>
+<td>1.0</td>
+</tr>
+<tr>
+<td>the whole sweep, 15 300 points</td>
+<td>25.7</td>
+<td>15.5</td>
+<td>13.8</td>
+<td></td>
+</tr>
+</tbody>
+</table></div>
+<ul>
+<li>The arithmetic takes under 1 ms. <strong>Moving data and the part left on the CPU decide</strong>: unpacking and filtering stay at 4 to 10 ms. This is Amdahl's law: with a share <span class="math">$p$</span> of the work made <span class="math">$s$</span> times faster, the whole gains <span class="math">$1/((1-p)+p/s)$</span>, never more than <span class="math">$1/(1-p)$</span>.</li>
+<li>It did not become more accurate. A GPU frees CPU cores; it does not improve the estimate by itself.</li>
+<li>In the camera program 5 of 14 ms per image are patch alignment and would suit a GPU. Its <em>peaks</em> (95 %: 53 ms) come mostly from keyframes and the search for old places, which would not.</li>
+</ul>
+<p><strong>Which accelerator is on the board?</strong></p>
+<div class="table"><table>
+<thead>
+<tr>
+<th></th>
+<th>runs</th>
+<th>does not run</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td>CUDA (Jetson, PC)</td>
+<td>anything parallel</td>
+<td>on any other maker's chip. An RK3588 has a Mali GPU: OpenCL, Vulkan</td>
+</tr>
+<tr>
+<td>NPU (RK3588: RKNN)</td>
+<td>neural networks, best in 8 bits</td>
+<td>hash tables, linear solvers, patch alignment</td>
+</tr>
+</tbody>
+</table></div>
+<p>So the NPU's natural job in SLAM is level C: recognising places. The installer and the readable text of Manifold's host package for the RK3588 point the same way: they name MixVPR and SuperPoint as 8-bit networks for the NPU, and a loop search of 0.5 to 2 Hz. We found no sign of an NPU in the odometry. (What we read, and what we did not: <code>docs/realtime_design.md</code>, section 7.)</p>
+<h2 id="10-how-fast-are-the-others">10. How fast are the others?</h2>
+<div class="table"><table>
+<thead>
+<tr>
+<th></th>
+<th>computer</th>
+<th>ms per frame</th>
+<th>source</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td>FAST-LIO2</td>
+<td>ARM (Khadas VIM3)</td>
+<td>46–100</td>
+<td>its paper</td>
+</tr>
+<tr>
+<td>FAST-LIVO2</td>
+<td>ARM (Qualcomm RB5)</td>
+<td>78</td>
+<td>its paper</td>
+</tr>
+<tr>
+<td>FAST-LIVO2</td>
+<td>RK3588, no accelerator</td>
+<td>76, slimmed 58</td>
+<td><a href="https://arxiv.org/abs/2501.13876">2501.13876</a></td>
+</tr>
+<tr>
+<td>Voxel-SLAM, Newer College settings</td>
+<td>our PC, two runs side by side</td>
+<td>22–51</td>
+<td>measured</td>
+</tr>
+<tr>
+<td>Voxel-SLAM, Hilti settings</td>
+<td>the same</td>
+<td>19–111, not in time on quad-easy</td>
+<td>measured</td>
+</tr>
+<tr>
+<td><code>slam3d</code></td>
+<td>our PC, one thread</td>
+<td>6 (stairs) to 26 (math-hard)</td>
+<td>measured</td>
+</tr>
+</tbody>
+</table></div>
+<p>Read with care: different lidars, point counts and settings. Lidar, camera and IMU in one estimator at 10 Hz <em>is</em> possible on an RK3588 without any accelerator. That is the only conclusion this table carries.</p>
+<h2 id="11-checklist">11. Checklist</h2>
+<ol>
+<li>Who needs the pose, how smooth, how late at most? Write the three numbers down.</li>
+<li>Time per item on your <strong>largest</strong> place: mean, 95 %, worst.</li>
+<li>All queues hold one item, except the IMU's.</li>
+<li>Late results go to their own time; the IMU is replayed.</li>
+<li><code>odom → body</code> never jumps: record a loop closure and look at the largest step.</li>
+<li>The order of giving way is written, and tested with fewer cores.</li>
+<li>Memory after an hour, not after a minute: keyframe images are the first to grow.</li>
+<li>Heat: the speed after 30 minutes, in the closed housing.</li>
+<li>The recording of the raw sensors runs beside it, or you will never find out why it failed.</li>
+</ol>
+<h2 id="exercises">Exercises</h2>
+<ol>
+<li>In <code>serve</code>, let a sweep cost more the longer the last one is ago (the gate must be wider). When does the one-item queue collapse too?</li>
+<li>In <code>late</code>, what does the wrong way cost at 80, 40 and 10 ms? Which delay can you ignore?</li>
+<li>In <code>frames</code>, let the goal move into <code>odom</code> ten times faster. Which speed does your robot bear?</li>
+<li>From section 9: what is the best possible time per sweep if matching cost nothing? What would you speed up next?</li>
+</ol>
+<h2 id="mirror">Mirror</h2>
+<div class="table"><table>
+
+<tbody>
+<tr>
+<td>project code</td>
+<td><code>lidar3d_slam/cpp/src/slam3d_fastmq.cc</code>, <code>vslam/cpp/src/vslam.cc</code> (live programs); <code>vslam/cpp/include/vs/odometry.hpp</code> (<code>begin_global</code>, <code>merge</code>: work merged at a fixed moment of the data)</td>
+</tr>
+<tr>
+<td>experiments</td>
+<td><code>docs/realtime_design.md</code> (budgets, voxel test, CUDA); <code>docs/cases/gap_math_hard.md</code> (Voxel-SLAM, FAST-LIVO2); baselines in <code>waxz/voxelslam-dev</code>, <code>waxz/fastlivo2-dev</code></td>
+</tr>
+<tr>
+<td>state</td>
+<td>measured on a PC only. Level A, the split of the frames, the order of giving way: planned (steps R0 to R5 of the design)</td>
+</tr>
+<tr>
+<td>what it changed</td>
+<td>the budget is measured outdoors; the camera is no longer the next step for the lidar; per-plane uncertainty is a test, not a plan</td>
+</tr>
+</tbody>
+</table></div>
+<nav class="turn" aria-label="Previous and next"><a class="prev" href="32-camera-calibration.html"><small>Previous</small>32. Camera calibration: make it, check it, repair it</a><a class="next" href="MIRROR.html"><small>Next</small>Keeping book and project in step</a></nav>
+<footer><a href="https://github.com/waxz/slam-dev/blob/main/docs/cookbook/33-slam-in-real-time.md">This page on GitHub</a> · text and code: MIT</footer>
+</main></body></html>

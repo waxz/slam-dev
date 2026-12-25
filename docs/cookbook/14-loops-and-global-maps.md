@@ -73,6 +73,9 @@ Full GLIM beats our system on Newer College's *math-hard* (0.048 against 0.056 m
 
 The advantage lies in GLIM's odometry, in one stretch of 100 s. One day of tests saved weeks of work on the wrong part. Chapter 26 makes this a rule.
 
+## Case: a hundred loops, none used
+Voxel-SLAM accepted 23 to 116 loops per run on five of our recordings (BTC, then ICP; none on the stairs) and moved its map for none of them: it corrects only when the drift exceeds 10 cm, and it never did. Its final adjustment does not use those edges either; it is lidar bundle adjustment (HBA) alone. That one gained up to 0.6 cm outdoors, and lost 0.8 cm on the stairs with one of the two settings. The threshold is this chapter's rule "is a loop worth adding?", built in. *Before praising a system's loops, count how often they changed something.*
+
 ## Exercises
 1. Show that $\lambda_{min}(A)$ is unchanged when all points move rigidly. What does it mean for the gauge?
 2. Odometry drifts 0.5 % of distance; registration is good to 4 cm. After how many metres is a loop worth it?
@@ -83,4 +86,5 @@ The advantage lies in GLIM's odometry, in one stretch of 100 s. One day of tests
 |---|---|
 | project code | camera: `vslam/cpp/include/vs/place.hpp`, `graph.hpp` (chapter 31, step 7). Lidar: `CombinedDetector`, `ICPVerifier`, `chain_ok`, `consistent` in `l3d/backend.hpp` |
 | experiments | `docs/cases/backend3d.md`; `lio/tools/l3d_backend_audit.py`; `lio/tools/l3d_backend_eval.py` |
+| compared with | Voxel-SLAM (`waxz/voxelslam-dev`), numbers in `docs/cases/gap_math_hard.md` |
 | state | case closed for Newer College; reopen it for longer runs, where drift exceeds registration error |

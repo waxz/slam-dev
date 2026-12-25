@@ -72,6 +72,9 @@ The PDFs and sources are not in this repository (copyright, licences, size). On 
 | Kerbl et al., 3D Gaussian Splatting | [2308.04079](https://arxiv.org/abs/2308.04079) |
 | Keetha et al., SplaTAM | [2312.02126](https://arxiv.org/abs/2312.02126) |
 | Matsuki et al., Gaussian Splatting SLAM | [2312.06741](https://arxiv.org/abs/2312.06741) |
+| Kim, Won, InstantGS | [2612.29510](https://arxiv.org/abs/2612.29510) |
+| Liu et al., Voxel-SLAM | [2410.08935](https://arxiv.org/abs/2410.08935) |
+| FAST-LIVO2 on limited computers | [2501.13876](https://arxiv.org/abs/2501.13876) |
 | Wang et al., TartanAir | [2003.14338](https://arxiv.org/abs/2003.14338) |
 | Gallego et al., Event-based vision survey | [1904.08405](https://arxiv.org/abs/1904.08405) |
 | Hess et al., Real-time loop closure in 2D lidar SLAM (Cartographer) | ICRA 2016 |
@@ -138,9 +141,11 @@ Chapter 30: the guides of Cartographer, GLIM, LIO-SAM, OpenVINS, Kalibr, DSO, RT
 
 Chapter 31: VILENS-MC (2109.05975, tables and evaluation) and the dataset's paper (2112.08854); the rest is our own measurement of 24 December 2026.
 
+Chapters 21 and 33 (additions of 25 and 26 December 2026): InstantGS `e2a14b9` and PERF-GS `ff964b0` were built and run, VIGS-SLAM only read; Voxel-SLAM `70fc8a2` and FAST-LIVO2 `0d2c034` were run with unchanged sources (`waxz/voxelslam-dev`, `waxz/fastlivo2-dev`). Of the papers added then, the abstracts and tables that are cited, not every page.
+
 ## Licences: what you may copy
 | free to reuse (keep the notice) | copyleft: linking or copying makes your code GPL | not for commercial use |
 |---|---|---|
-| KISS-ICP, KISS-SLAM, CT-ICP, DLIO, small_gicp, GLIM, PIN-SLAM, DPVO (MIT); LIO-SAM, DROID-SLAM, GTSAM, most of g2o, Ceres, Kimera-VIO (BSD); Cartographer, NICE-SLAM, LightGlue (Apache-2.0) | FAST-LIO2, FAST-LIVO2, BALM, HBA (GPL-2); ORB-SLAM3, DSO, VINS-Mono, OpenVINS (GPL-3) | Scan Context (CC BY-NC-SA), DUSt3R, MASt3R-SLAM, 3DGS, MonoGS, parts of SplaTAM, SuperPoint's weights |
+| KISS-ICP, KISS-SLAM, CT-ICP, DLIO, small_gicp, GLIM, PIN-SLAM, DPVO (MIT); LIO-SAM, DROID-SLAM, GTSAM, most of g2o, Ceres, Kimera-VIO (BSD); Cartographer, NICE-SLAM, LightGlue, InstantGS (Apache-2.0) | FAST-LIO2, FAST-LIVO2, BALM, HBA, Voxel-SLAM (GPL-2); ORB-SLAM3, DSO, VINS-Mono, OpenVINS (GPL-3) | Scan Context (CC BY-NC-SA), DUSt3R, MASt3R-SLAM, 3DGS, MonoGS, parts of SplaTAM, SuperPoint's weights |
 
 A reading of the licence files, not legal advice.

@@ -1,4 +1,4 @@
-# 25. Case studies: twenty failures and what found them
+# 25. Case studies: twenty-two failures and what found them
 
 *Level: all. Every case is from this project, with its numbers and its report.*
 
@@ -132,11 +132,26 @@ Read each as a detective story: symptom, what we believed, the test, the truth.
 - **Cure:** `-ffp-contract=off`, one copy of each formula, and background work merged at a fixed moment of the *recording*. Since then two runs are equal to the last bit, and a difference means something.
 - **Lesson:** repeatability is a tool for finding errors, not a luxury. (`docs/odometry_sync_and_threads.md`)
 
+### 21. The coarser filter that made a finer map
+- **Symptom:** a coarser voxel filter (0.5 instead of 0.3 m) made every outdoor recording faster and none worse, but the stairs 2 cm worse and *slower*.
+- **What we believed:** too few points in narrow places. Plausible, and wrong: there the filter refines itself.
+- **The hint:** slower. Fewer points cannot take longer.
+- **Truth:** in narrow places the spacing of the *map* is scaled along, relative to the start value of the filter. A larger start value meant a finer map: 3 cm instead of 4. Two things had been changed with one number.
+- **Test:** the map's scale tied to the old value, the filter at 0.5: 6.2 cm on the stairs instead of 9.1 (median of 7), and before the change 7.2.
+- **Lesson:** a number that is used in two places is two numbers. When a change helps here and harms there, ask what *else* it moved. ([Chapter 33](33-slam-in-real-time.md), section 8)
+
+### 22. The budget from the staircase
+- **Symptom:** none. A design for a small computer promised 8 ms per sweep, and plenty of time to spare.
+- **Truth:** measured on the recording that was open at the moment, a staircase. Outdoors (math-hard) eight times as many points survive the filter: 26 ms, and on one slow core more than the deadline allows.
+- **Found by:** a GPU experiment that happened to use another recording.
+- **Lesson:** a budget is made on the most expensive place the robot will see. Write the recording next to every time. ([Chapter 33](33-slam-in-real-time.md), section 1)
+
 ## The pattern
 
 | what found it | cases |
 |---|---|
-| physical plausibility, or a health number out of range | 1, 9, 11 |
+| physical plausibility, or a health number out of range | 1, 9, 11, 21 |
+| luck: a second recording | 22 |
 | compare the estimator's belief with each new measurement | 16 |
 | a control run: undo the change that gets the praise | 17 |
 | localise in time and component | 3, 8, 12, 18 |

@@ -47,19 +47,20 @@
 <a href="30-troubleshooting.html"><i>30</i>Troubleshooting: the complete guide</a>
 <a href="31-visual-slam-in-practice.html"><i>31</i>Visual SLAM in practice</a>
 <a href="32-camera-calibration.html"><i>32</i>Camera calibration</a>
+<a href="33-slam-in-real-time.html"><i>33</i>SLAM in real time</a>
 <b>More</b>
 <a href="MIRROR.html">Keeping book and project in step</a>
 <a href="READING.html">Reading list, and how it was read</a>
 </nav>
 <main>
 <h1 id="the-slam-cookbook">The SLAM cookbook</h1>
-<p>From &quot;what is a pose?&quot; to open research problems, in 32 chapters: lidar and camera, mathematics, running code, and real failures.</p>
+<p>From &quot;what is a pose?&quot; to open research problems, in 33 chapters: lidar and camera, mathematics, running code, and real failures.</p>
 <p><strong>How it differs from a textbook</strong></p>
 <ul>
 <li><strong>Everything runs.</strong> Each result quoted from the book's own code is printed by a program in <a href="https://github.com/waxz/slam-dev/tree/main/docs/cookbook/code"><code>code/</code></a>, using only NumPy, SciPy and Matplotlib.</li>
 <li><strong>Real data.</strong> A complete 2-D SLAM (200 lines) maps the Intel lab to 1.8 cm. A 3-D lidar-inertial odometry (170 lines) follows a person up a staircase to 7 cm.</li>
 <li><strong>Papers against code.</strong> For the well-known systems we read both, and list where they differ.</li>
-<li><strong>Failures.</strong> <a href="25-case-studies.html">Chapter 25</a>: twenty of ours, with what we wrongly believed first.</li>
+<li><strong>Failures.</strong> <a href="25-case-studies.html">Chapter 25</a>: twenty-two of ours, with what we wrongly believed first.</li>
 </ul>
 <h2 id="the-book-and-the-project-mirror-each-other">The book and the project mirror each other</h2>
 <pre><code>        theory, guidance                       experiments, benchmarks
@@ -264,6 +265,11 @@
 <td>advanced</td>
 </tr>
 <tr>
+<td>33</td>
+<td><a href="33-slam-in-real-time.html">SLAM in real time</a></td>
+<td>advanced</td>
+</tr>
+<tr>
 <td></td>
 <td><a href="READING.html">Reading list and what was read</a></td>
 <td></td>
@@ -276,6 +282,8 @@
 <li><strong>I build a robot with a lidar:</strong> 1–5, 7–9, 11–14, 24, 25, 28.</li>
 <li><strong>I use cameras:</strong> 1–5, 9, 12, 15–19, 32, 31, 24.</li>
 <li><strong>I write or choose a SLAM system:</strong> 8, 28, 29, 24.</li>
+<li><strong>It must run on the robot, in time:</strong> 33, 28, 30.</li>
+<li><strong>I want a map that looks like the place:</strong> 15, 16, 21, then 33.</li>
 <li><strong>It does not work:</strong> 30, then 8, 25.</li>
 <li><strong>My system is a little worse than another:</strong> 24, 29, 27.</li>
 <li><strong>I start a PhD:</strong> all, then 26, then break something.</li>

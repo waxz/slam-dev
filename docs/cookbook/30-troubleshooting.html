@@ -47,6 +47,7 @@
 <a href="30-troubleshooting.html" class=here><i>30</i>Troubleshooting: the complete guide</a>
 <a href="31-visual-slam-in-practice.html"><i>31</i>Visual SLAM in practice</a>
 <a href="32-camera-calibration.html"><i>32</i>Camera calibration</a>
+<a href="33-slam-in-real-time.html"><i>33</i>SLAM in real time</a>
 <b>More</b>
 <a href="MIRROR.html">Keeping book and project in step</a>
 <a href="READING.html">Reading list, and how it was read</a>
@@ -934,6 +935,36 @@
 <td>fast as a benchmark, late on the robot</td>
 <td>mean time is fine, the slowest image is not</td>
 <td>plot time per image; spread keyframe work over the next images</td>
+</tr>
+<tr>
+<td>the pose is right, but seconds old</td>
+<td>a queue that keeps every sweep</td>
+<td>one item, the newest; only the IMU keeps all (<a href="33-slam-in-real-time.html">chapter 33</a>)</td>
+</tr>
+<tr>
+<td>error grows with speed, not with distance</td>
+<td>a late result used as if it were new</td>
+<td>put it at its own time, replay the IMU</td>
+</tr>
+<tr>
+<td>the robot jerks when the map closes</td>
+<td>the loop correction is mixed into the pose</td>
+<td><code>map → odom</code> apart from <code>odom → body</code></td>
+</tr>
+<tr>
+<td>fast indoors, too slow outdoors</td>
+<td>more points survive the voxel filter</td>
+<td>measure on the largest place</td>
+</tr>
+<tr>
+<td>the GPU version is hardly faster</td>
+<td>copying, and the part left on the CPU</td>
+<td>time the parts before porting</td>
+</tr>
+<tr>
+<td>settings have no effect</td>
+<td>the program looks for other names (Voxel-SLAM's own <code>ouster.yaml</code> has old section names, and is ignored without a word)</td>
+<td>print every value the program <em>uses</em></td>
 </tr>
 <tr>
 <td>the display shows a jump</td>

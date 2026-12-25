@@ -66,7 +66,16 @@ For scale: FAST-LIVO2 on the same recording and PC, four threads: 111 ms per upd
 | math-hard | 15,300 | 25.7 (42) | 15.5 (25) | **77 (126)** / 46 (75) |
 | math-hard, `pre.voxel=0.5` | 7,400 | 18.9 (30) | – | 57 (91) / – |
 
-One core is not enough there with today's settings. First remedy, for free: `pre.voxel=0.5` instead of 0.3 gives 4.9, 6.9, 5.2 cm on math-hard, quad-easy, quad-hard (before: 5.2, 6.9, 5.4) and 9.3 on stairs (before 7.2; stairs moves by this much from rounding alone, see section 6). At 0.8 it breaks (22 to 41 cm). To be confirmed on a recording not used here.
+One core is not enough there with today's settings. First remedy: `pre.voxel=0.5` instead of 0.3. Tested by rules written before the runs; one thread, ATE in cm, medians of 3 (stairs: 7) runs with slightly different `pre.rmin`; *: not seen before with this value:
+
+| | cloister* | quad-medium* | quad-hard | quad-easy | math-hard | stairs |
+|---|---|---|---|---|---|---|
+| 0.3 (today) | 5.53, 13 ms | 6.11, 22 ms | 5.36, 18 ms | 6.94, 24 ms | 5.18, 24 ms | 7.15 (6.1 to 9.1), 6.3 ms |
+| 0.5 | **5.08**, 9 ms | 5.95, 15 ms | 5.16, 12 ms | 6.90, 16 ms | 4.96, 15 ms | **9.10** (6.4 to 11.1), 7.5 ms: failed |
+| 0.5, map scale from 0.3 | 5.22, 9 ms | 5.95, 16 ms (1 run) | 5.16, 13 ms (1 run) | 6.90, 17 ms (1 run) | 4.89, 16 ms (1 run) | **6.23** (5.7 to 7.2), 6.6 ms |
+
+Why 0.5 failed on stairs: where few points remain, the filter is refined and the map's spacing with it, *relative to the start value*. A larger start value made the map of narrow places finer by accident (3 cm instead of 4). With the scale taken as min(1, voxel / 0.3) all rules are met.
+The cause was found on stairs, so stairs is no proof; there is no second stairwell to test on. **Not in the program yet** (needs one parameter, `pre.scale_ref`).
 
 ## 3. Design: three levels, by deadline
 

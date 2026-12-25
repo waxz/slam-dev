@@ -26,7 +26,9 @@ Check: `python docs/cookbook/code/check_mirror.py` finds dead links, missing Mir
 | 10 2-D SLAM | `cpp_frontend` | `docs/benchmark.md` | in use |
 | 12 IMU | `lidar3d_slam/cpp/include/l3d/frontend.hpp` | `lidar3d_slam/README.md` | gyro only |
 | 13 lidar-inertial | `lidar3d_slam/cpp/src/slam3d.cc`, `lidar3d_slam/cpp/src/slam3d_fastmq.cc` | `docs/glim_lessons.md` | in use |
-| 15–21 cameras | – | demos; real stereo data in chapter 31 | next stage of the project |
+| 15–20 cameras | – | demos; real stereo data in chapter 31 | next stage of the project |
+| 21 splats | – (trials outside the repository) | InstantGS with the poses of `vslam/cpp`: chapter 21, "Under a second" | 0.83 s on 8 GB; not in the web UI yet |
+| 33 real time | `lidar3d_slam/cpp/src/slam3d_fastmq.cc`, `vslam/cpp/include/vs/odometry.hpp` | `docs/realtime_design.md`, `docs/cookbook/code/ch33_realtime.py` | measured on a PC; the three levels are planned, no ARM board yet |
 | 16, 31 visual SLAM in practice | `vslam/cpp/` (`patch.hpp`, `map.hpp`, `imu.hpp`, `place.hpp`, `graph.hpp`, `odometry.hpp`), `vslam/tools/score.py`, `vslam/vso.py` (baseline: `orbslam3-dev`) | `docs/cookbook/code/ch31_stereo_vo.py`, `docs/cookbook/code/ch31_stereo_calib.py` | stereo + IMU with loops and global adjustment runs, better than ORB-SLAM3 on the five recordings; faults survived; passed on a recording never seen |
 | 32 calibration | `vslam/tools/calib.py`, `vslam/cpp/include/vs/camera.hpp` | `vslam/tests/test_calib.py` | in use |
 | 22 robust | `lidar3d_slam/cpp/include/l3d/backend.hpp` | – | gates only |
@@ -38,7 +40,7 @@ Check: `python docs/cookbook/code/check_mirror.py` finds dead links, missing Mir
 | 24 evaluation | `lio/tools/ate.py`, `lio/tools/eval_ref.py` | `docs/research_workflow.md` | in use |
 
 ## Open questions the book asks the project
-1. Chapter 13: the book's 170 lines reach slam3d's accuracy on two of three recordings. Which options of slam3d still earn their place? And does a per-plane uncertainty beat its flatness threshold on both stairs and math-hard?
+1. Chapter 13: the book's 170 lines reach slam3d's accuracy on two of three recordings. Which options of slam3d still earn their place? And does a per-plane uncertainty beat its flatness threshold on both stairs and math-hard? *A hint, not an answer: two systems that have it win on quad-hard and lose on cloister.*
 2. Chapters 12, 13, 27: gravity against tilt drift. *Answered: on line it does not help; 20 s late it helps all five known recordings (math-hard 4.7 cm) and not the unseen one.* Off by default; `docs/cases/gap_math_hard.md`, section 6.
 3. Chapter 9: a loop weight from the matched points, tested where geometry is poor.
 4. Chapter 22: injected false loops: how many survive our gates?
@@ -46,7 +48,14 @@ Check: `python docs/cookbook/code/check_mirror.py` finds dead links, missing Mir
 
 6. Chapter 28: lost and missing sweeps are fixed, bad matches refused (chapter 30). Next: a dead IMU, a restarted clock, and finding the place again after 3 s or more.
 
+7. Chapter 33: `map → odom` apart from `odom → body`, and the program on an ARM board: does the factor 3 hold?
+8. Chapter 21: a splat map that refreshes beside the running SLAM.
+
 ## What experiments have already changed in the book
+- Splats need not be offline: under a second on 8 GB, with a SLAM's own poses (21).
+- A time per sweep from a staircase says nothing about a quad: 6 ms against 26 (33, case 22).
+- A GPU does the matching's arithmetic in under 1 ms instead of 20; the whole sweep became less than twice as fast, and the result no better (33).
+- Accepted loops may change nothing: count the corrections, not the loops (14).
 - Reference orientation is not to be trusted for relative poses (chapters 14, 24, 25).
 - Textbook RANSAC counts are too small with noisy minimal samples (15).
 - Free brightness parameters can swallow the image error (17).

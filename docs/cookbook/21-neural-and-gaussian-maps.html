@@ -47,15 +47,16 @@
 <a href="30-troubleshooting.html"><i>30</i>Troubleshooting: the complete guide</a>
 <a href="31-visual-slam-in-practice.html"><i>31</i>Visual SLAM in practice</a>
 <a href="32-camera-calibration.html"><i>32</i>Camera calibration</a>
+<a href="33-slam-in-real-time.html"><i>33</i>SLAM in real time</a>
 <b>More</b>
 <a href="MIRROR.html">Keeping book and project in step</a>
 <a href="READING.html">Reading list, and how it was read</a>
 </nav>
 <main>
 <h1 id="21-maps-you-can-render-nerf-and-gaussian-splatting">21. Maps you can render: NeRF and Gaussian splatting</h1>
-<details class="toc"><summary>On this page</summary><ul><li><a href="#one-formula">One formula</a></li><li><a href="#gaussians">Gaussians</a></li><li><a href="#the-systems">The systems</a></li><li><a href="#sober-numbers">Sober numbers</a></li><li><a href="#when-to-use-what">When to use what</a></li><li><a href="#exercises">Exercises</a></li><li><a href="#mirror">Mirror</a></li></ul></details>
+<details class="toc"><summary>On this page</summary><ul><li><a href="#one-formula">One formula</a></li><li><a href="#gaussians">Gaussians</a></li><li><a href="#the-systems">The systems</a></li><li><a href="#sober-numbers">Sober numbers</a></li><li><a href="#when-to-use-what">When to use what</a></li><li><a href="#under-a-second-splats-as-a-map-that-is-refreshed">Under a second: splats as a map that is refreshed</a></li><li><a href="#splats-beside-a-slam">Splats beside a SLAM</a></li><li><a href="#exercises">Exercises</a></li><li><a href="#mirror">Mirror</a></li></ul></details>
 <p><em>Level: PhD. Needs: chapters 4, 17. Code: <a href="https://github.com/waxz/slam-dev/blob/main/docs/cookbook/code/ch21_splat.py"><code>code/ch21_splat.py</code></a>.</em></p>
-<p>Sources: NeRF 2003.08934, iMAP 2103.12352, NICE-SLAM 2112.12130, 3DGS 2308.04079, SplaTAM 2312.02126, MonoGS 2312.06741, PIN-SLAM 2401.09101.</p>
+<p>Sources: NeRF 2003.08934, iMAP 2103.12352, NICE-SLAM 2112.12130, 3DGS 2308.04079, SplaTAM 2312.02126, MonoGS 2312.06741, PIN-SLAM 2401.09101, InstantGS 2612.29510 (its abstract, tables and code). Measured by us: section &quot;Under a second&quot;.</p>
 <h2 id="one-formula">One formula</h2>
 <p>Along a pixel's ray lie semi-transparent things with colour <span class="math">$c_i$</span> and opacity <span class="math">$\alpha_i$</span>, sorted front to back. What reaches the eye:</p>
 <p><span class="math">$$C=\sum_i c_i\,\alpha_i\prod_{j&lt;i}(1-\alpha_j).$$</span></p>
@@ -149,9 +150,143 @@
 </tr>
 </tbody>
 </table></div>
-<p>A good design today: estimate poses with a classical lidar or visual-inertial system, then fit Gaussians offline.</p>
+<p>A good design today: estimate poses with a classical lidar or visual-inertial system, and fit Gaussians <em>behind</em> it. Until 2025 that meant offline. It no longer has to.</p>
+<h2 id="under-a-second-splats-as-a-map-that-is-refreshed">Under a second: splats as a map that is refreshed</h2>
+<p>The first splatting trainers took tens of minutes. Three programs, tried or read on 25 December 2026 for one question: <em>what fits a small GPU?</em> Ours is an RTX 3070 with 8 GB.</p>
+<div class="table"><table>
+<thead>
+<tr>
+<th></th>
+<th>what it is</th>
+<th>time</th>
+<th>GPU memory</th>
+<th>source</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td><strong>InstantGS</strong></td>
+<td>poses known → splats; CUDA; Apache-2.0</td>
+<td><strong>0.24–2.8 s</strong></td>
+<td>1.2–3.5 GB</td>
+<td>measured</td>
+</tr>
+<tr>
+<td>PERF-GS</td>
+<td>the same; Vulkan, so AMD and Apple too</td>
+<td>41 and 79 s (truck, two presets)</td>
+<td>7.4 and 3.2 GB</td>
+<td>measured</td>
+</tr>
+<tr>
+<td>VIGS-SLAM</td>
+<td>camera + IMU + splats in one SLAM</td>
+<td>12 images/s on an RTX 5090</td>
+<td>7.6–9.9 GB</td>
+<td>its paper</td>
+</tr>
+</tbody>
+</table></div>
+<p>InstantGS on the 3070. PSNR on images kept out of the training; <em>fast</em>: our settings, below.</p>
+<div class="table"><table>
+<thead>
+<tr>
+<th>scene</th>
+<th>authors' settings</th>
+<th>fast</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td>truck</td>
+<td>2.76 s, 25.4 dB, 3.0 GB</td>
+<td>0.80 s, 24.2 dB, 1.9 GB</td>
+</tr>
+<tr>
+<td>train</td>
+<td>2.50 s, 21.8 dB, 3.0 GB</td>
+<td>0.74 s, 20.4 dB, 1.9 GB</td>
+</tr>
+<tr>
+<td>drjohnson</td>
+<td>1.90 s, 29.6 dB, 3.5 GB</td>
+<td>0.51 s, 28.0 dB, 2.8 GB</td>
+</tr>
+<tr>
+<td>playroom</td>
+<td>1.30 s, 30.9 dB, 3.0 GB</td>
+<td>0.39 s, 29.5 dB, 2.2 GB</td>
+</tr>
+<tr>
+<td><strong>cloister, poses and points from our SLAM</strong> (200 images, 40 s of walking)</td>
+<td><strong>0.83 s, 25.8 dB, 2.1 GB</strong></td>
+<td>0.24 s, 23.5 dB, 1.2 GB</td>
+</tr>
+</tbody>
+</table></div>
+<p>(Fast: three runs each on the four public scenes, equal within 0.15 dB.)</p>
+<p><strong>Which knob does what</strong> (truck):</p>
+<div class="table"><table>
+<thead>
+<tr>
+<th>change</th>
+<th>time</th>
+<th>PSNR</th>
+<th>memory</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td>authors' settings, 1000 steps</td>
+<td>2.76 s</td>
+<td>25.4</td>
+<td>3.0 GB</td>
+</tr>
+<tr>
+<td>never train at full size, only quarter, then half</td>
+<td>1.93 s</td>
+<td>24.8</td>
+<td>2.5 GB</td>
+</tr>
+<tr>
+<td>… and room for 0.8 instead of 2 million Gaussians</td>
+<td>1.92 s</td>
+<td>24.8</td>
+<td><strong>1.9 GB</strong></td>
+</tr>
+<tr>
+<td>… and 400 steps, learning rates × 1.5</td>
+<td>0.77 s</td>
+<td>24.0</td>
+<td>1.9 GB</td>
+</tr>
+<tr>
+<td>… and the last 10 % of the steps at full size</td>
+<td>0.81 s</td>
+<td><strong>24.2</strong></td>
+<td>1.9 GB</td>
+</tr>
+</tbody>
+</table></div>
+<ul>
+<li><strong>Fewer steps only work if the whole schedule shrinks with them:</strong> when Gaussians split, when they are pruned, when the resolution rises. Cutting the end off instead leaves a half-built scene.</li>
+<li><strong>Small images first.</strong> Coarse structure needs few pixels, and time goes with pixels. A few full-size steps at the end bring back the sharpness.</li>
+<li><strong>Memory is reserved, not used.</strong> The largest saving was a smaller table for Gaussians. Print the count: a scene that reaches the limit has probably lost detail (ours stayed below it).</li>
+<li><strong>&quot;Under a second&quot; is the training loop.</strong> With program start, images and scoring it was 3 s. A server that stays alive saves most of that (not measured).</li>
+</ul>
+<h2 id="splats-beside-a-slam">Splats beside a SLAM</h2>
+<pre><code> SLAM (CPU)  ──►  images + poses + points  ──►  splats, every few seconds (GPU)  ──►  viewer
+</code></pre>
+<ul>
+<li><strong>No COLMAP.</strong> The SLAM has what COLMAP would compute: poses, and points to start from. Remove the fisheye distortion first, or model it; pick images by <em>motion</em>, not by time, or a stop fills the training set with one view.</li>
+<li><strong>The SLAM does not depend on it.</strong> Splats are level C of <a href="33-slam-in-real-time.html">chapter 33</a>: late, optional, on a processor that the poses do not need. If training fails, the robot does not notice.</li>
+<li><strong>After a loop closure</strong> train again. At a second per piece, bending old Gaussians is no longer worth its complexity. (An argument from the times above; not tried.)</li>
+<li><strong>It judges the poses.</strong> Wrong poses blur the picture. But so do moving people, changing exposure and rolling shutters: a sharp image speaks for the trajectory, a blurred one is not yet proof against it.</li>
+</ul>
+<p>Limits of our test: one section of 40 s, grey images, one GPU. Floor and plain walls stay soft: the images show nothing there to hold on to.</p>
 <h2 id="exercises">Exercises</h2>
-<ol>
+<ol start="0">
+<li>(GPU) Train on your SLAM's poses, then with 2 cm of noise on each. How many dB is that? Which noise can you <em>see</em>?</li>
 <li>Derive <span class="math">$\partial C/\partial\alpha_i$</span> and compare with <code>backward</code>.</li>
 <li>Start the shift 15 px off. Where does tracking fail, and which cure from chapter 17 applies?</li>
 <li>Two Gaussians change places in depth order. What happens to the gradient?</li>
@@ -162,11 +297,15 @@
 <tbody>
 <tr>
 <td>project code</td>
-<td>none</td>
+<td>none: the trials are outside the repository (InstantGS, PERF-GS, a converter from <code>vslam</code> to COLMAP's format)</td>
 </tr>
 <tr>
-<td>candidate experiment</td>
-<td>Gaussians on the Newer College images with slam3d's poses: image sharpness is an independent check of our trajectory</td>
+<td>experiment</td>
+<td>InstantGS on cloister with the poses and points of <code>vslam/cpp</code>: 0.83 s, 25.8 dB on unseen views</td>
+</tr>
+<tr>
+<td>next</td>
+<td>a splat map in the web UI that refreshes every few seconds; image sharpness as an independent check of the trajectory (chapter 24)</td>
 </tr>
 </tbody>
 </table></div>

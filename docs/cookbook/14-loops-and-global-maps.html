@@ -47,13 +47,14 @@
 <a href="30-troubleshooting.html"><i>30</i>Troubleshooting: the complete guide</a>
 <a href="31-visual-slam-in-practice.html"><i>31</i>Visual SLAM in practice</a>
 <a href="32-camera-calibration.html"><i>32</i>Camera calibration</a>
+<a href="33-slam-in-real-time.html"><i>33</i>SLAM in real time</a>
 <b>More</b>
 <a href="MIRROR.html">Keeping book and project in step</a>
 <a href="READING.html">Reading list, and how it was read</a>
 </nav>
 <main>
 <h1 id="14-loop-closure-and-global-mapping">14. Loop closure and global mapping</h1>
-<details class="toc"><summary>On this page</summary><ul><li><a href="#1-where-candidates">1. Where: candidates</a></li><li><a href="#2-which-pose-registration">2. Which pose: registration</a></li><li><a href="#3-is-it-true-verification">3. Is it true? Verification</a></li><li><a href="#4-how-sure-weights">4. How sure? Weights</a></li><li><a href="#is-a-loop-worth-adding">Is a loop worth adding?</a></li><li><a href="#beyond-pose-graphs-optimise-the-maps-consistency">Beyond pose graphs: optimise the map's consistency</a></li><li><a href="#case-should-we-build-a-better-back-end">Case: should we build a better back end?</a></li><li><a href="#exercises">Exercises</a></li><li><a href="#mirror">Mirror</a></li></ul></details>
+<details class="toc"><summary>On this page</summary><ul><li><a href="#1-where-candidates">1. Where: candidates</a></li><li><a href="#2-which-pose-registration">2. Which pose: registration</a></li><li><a href="#3-is-it-true-verification">3. Is it true? Verification</a></li><li><a href="#4-how-sure-weights">4. How sure? Weights</a></li><li><a href="#is-a-loop-worth-adding">Is a loop worth adding?</a></li><li><a href="#beyond-pose-graphs-optimise-the-maps-consistency">Beyond pose graphs: optimise the map's consistency</a></li><li><a href="#case-should-we-build-a-better-back-end">Case: should we build a better back end?</a></li><li><a href="#case-a-hundred-loops-none-used">Case: a hundred loops, none used</a></li><li><a href="#exercises">Exercises</a></li><li><a href="#mirror">Mirror</a></li></ul></details>
 <p><em>Level: advanced. Needs: chapters 7, 9, 11. Code: the loop part of <code>ch10_slam2d.py</code>.</em></p>
 <p>A loop closure is four questions. Keep them apart: <strong>where</strong> might I have been? <strong>which pose</strong> relates the two visits? <strong>is it true?</strong> <strong>how sure</strong> am I?</p>
 <h2 id="1-where-candidates">1. Where: candidates</h2>
@@ -136,6 +137,8 @@
 <li><strong>Perfect part.</strong> Give our own graph error-free loops: 0.055 m. No gain.</li>
 </ol>
 <p>The advantage lies in GLIM's odometry, in one stretch of 100 s. One day of tests saved weeks of work on the wrong part. Chapter 26 makes this a rule.</p>
+<h2 id="case-a-hundred-loops-none-used">Case: a hundred loops, none used</h2>
+<p>Voxel-SLAM accepted 23 to 116 loops per run on five of our recordings (BTC, then ICP; none on the stairs) and moved its map for none of them: it corrects only when the drift exceeds 10 cm, and it never did. Its final adjustment does not use those edges either; it is lidar bundle adjustment (HBA) alone. That one gained up to 0.6 cm outdoors, and lost 0.8 cm on the stairs with one of the two settings. The threshold is this chapter's rule &quot;is a loop worth adding?&quot;, built in. <em>Before praising a system's loops, count how often they changed something.</em></p>
 <h2 id="exercises">Exercises</h2>
 <ol>
 <li>Show that <span class="math">$\lambda_{min}(A)$</span> is unchanged when all points move rigidly. What does it mean for the gauge?</li>
@@ -153,6 +156,10 @@
 <tr>
 <td>experiments</td>
 <td><code>docs/cases/backend3d.md</code>; <code>lio/tools/l3d_backend_audit.py</code>; <code>lio/tools/l3d_backend_eval.py</code></td>
+</tr>
+<tr>
+<td>compared with</td>
+<td>Voxel-SLAM (<code>waxz/voxelslam-dev</code>), numbers in <code>docs/cases/gap_math_hard.md</code></td>
 </tr>
 <tr>
 <td>state</td>

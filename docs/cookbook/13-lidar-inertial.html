@@ -47,6 +47,7 @@
 <a href="30-troubleshooting.html"><i>30</i>Troubleshooting: the complete guide</a>
 <a href="31-visual-slam-in-practice.html"><i>31</i>Visual SLAM in practice</a>
 <a href="32-camera-calibration.html"><i>32</i>Camera calibration</a>
+<a href="33-slam-in-real-time.html"><i>33</i>SLAM in real time</a>
 <b>More</b>
 <a href="MIRROR.html">Keeping book and project in step</a>
 <a href="READING.html">Reading list, and how it was read</a>
@@ -138,7 +139,7 @@
 </table></div>
 <p>On the slow staircase walk neither matters (differences of 1 cm from single runs say nothing, chapter 24); in fast motion everything depends on them. <em>Ablate on hard data, or you will conclude that nothing is needed.</em></p>
 <p>It is 5–30 times slower than C++, but the accuracy comes from the geometry, not from the language.</p>
-<p><strong>One line decided between 7 cm and 5 m.</strong> A neighbourhood counts as a plane if <span class="math">$\lambda_0&lt;\kappa\lambda_1$</span>. With <span class="math">$\kappa=0.01$</span> the program tracked two recordings and lost the stairs. Walls hit at right angles show the full range noise of 1–2 cm and failed the test; the floor, hit at a grazing angle, passed. Nearly all votes came from the floor, and nothing held the horizontal position. The hint was a printed number: the weakest direction had <strong>1 %</strong> of the information in an open courtyard. With <span class="math">$\kappa=0.1$</span>: stairs 7.7 cm, and 6.8 with the adaptive filter. <strong>Not a free win:</strong> on math-hard the strict test gave 5.5 cm, the loose one 9.0. A threshold cannot serve both; weighting each plane by its own uncertainty (VoxelMap, chapter 11) is the principled way out.</p>
+<p><strong>One line decided between 7 cm and 5 m.</strong> A neighbourhood counts as a plane if <span class="math">$\lambda_0&lt;\kappa\lambda_1$</span>. With <span class="math">$\kappa=0.01$</span> the program tracked two recordings and lost the stairs. Walls hit at right angles show the full range noise of 1–2 cm and failed the test; the floor, hit at a grazing angle, passed. Nearly all votes came from the floor, and nothing held the horizontal position. The hint was a printed number: the weakest direction had <strong>1 %</strong> of the information in an open courtyard. With <span class="math">$\kappa=0.1$</span>: stairs 7.7 cm, and 6.8 with the adaptive filter. <strong>Not a free win:</strong> on math-hard the strict test gave 5.5 cm, the loose one 9.0. A threshold cannot serve both; weighting each plane by its own uncertainty (VoxelMap, chapter 11) is the principled way out. <em>How much does it bring in practice?</em> Two systems that do it, FAST-LIVO2 (camera off) and Voxel-SLAM, both beat our <code>slam3d</code> on quad-hard (4.6 against 5.4 cm) and both lose on cloister (6.0 against 5.5); on the stairs one wins clearly (4.8 against 7.1), the other hardly (6.8). Promising, not proven: other parts differ too.</p>
 <h2 id="loosely-coupled-lio-sam">Loosely coupled: LIO-SAM</h2>
 <p>Title: &quot;tightly coupled&quot;. The code has <strong>two</strong> graphs. The mapping graph holds poses, loops and GPS. A second small graph holds IMU preintegration with the lidar pose as a <em>prior</em> of fixed size (0.05 rad, 0.1 m). IMU and lidar residuals are never minimised together. GLIM's authors classify it as loosely coupled. It is still a fine design: modular, easy to extend by GPS and loops.
 Also in its code: position deskew is switched off (&quot;walking speed&quot;); at 10 m/s that is 1 m of skew.</p>
@@ -248,7 +249,7 @@ Also in its code: position deskew is switched off (&quot;walking speed&quot;); a
 </tr>
 <tr>
 <td>feedback</td>
-<td>the book's program reaches slam3d's accuracy on two of three recordings: the C++ version's extra options need a fresh justification; and slam3d's own flatness threshold (0.1) should be tested against a per-plane uncertainty</td>
+<td>the book's program reaches slam3d's accuracy on two of three recordings: the C++ version's extra options need a fresh justification; and slam3d's own flatness threshold (0.1) should be tested against a per-plane uncertainty (what two such systems reach: <code>docs/cases/gap_math_hard.md</code>)</td>
 </tr>
 </tbody>
 </table></div>

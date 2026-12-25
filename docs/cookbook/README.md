@@ -1,12 +1,12 @@
 # The SLAM cookbook
 
-From "what is a pose?" to open research problems, in 32 chapters: lidar and camera, mathematics, running code, and real failures.
+From "what is a pose?" to open research problems, in 33 chapters: lidar and camera, mathematics, running code, and real failures.
 
 **How it differs from a textbook**
 - **Everything runs.** Each result quoted from the book's own code is printed by a program in [`code/`](code/), using only NumPy, SciPy and Matplotlib.
 - **Real data.** A complete 2-D SLAM (200 lines) maps the Intel lab to 1.8 cm. A 3-D lidar-inertial odometry (170 lines) follows a person up a staircase to 7 cm.
 - **Papers against code.** For the well-known systems we read both, and list where they differ.
-- **Failures.** [Chapter 25](25-case-studies.md): twenty of ours, with what we wrongly believed first.
+- **Failures.** [Chapter 25](25-case-studies.md): twenty-two of ours, with what we wrongly believed first.
 
 ## The book and the project mirror each other
 
@@ -60,6 +60,7 @@ Every chapter ends with a **Mirror** table: the project code that implements it,
 | 30 | [Troubleshooting: the complete guide](30-troubleshooting.md) | all |
 | 31 | [Visual SLAM in practice](31-visual-slam-in-practice.md) | advanced |
 | 32 | [Camera calibration](32-camera-calibration.md) | advanced |
+| 33 | [SLAM in real time](33-slam-in-real-time.md) | advanced |
 | | [Reading list and what was read](READING.md) | |
 
 ## Paths
@@ -67,6 +68,8 @@ Every chapter ends with a **Mirror** table: the project code that implements it,
 - **I build a robot with a lidar:** 1–5, 7–9, 11–14, 24, 25, 28.
 - **I use cameras:** 1–5, 9, 12, 15–19, 32, 31, 24.
 - **I write or choose a SLAM system:** 8, 28, 29, 24.
+- **It must run on the robot, in time:** 33, 28, 30.
+- **I want a map that looks like the place:** 15, 16, 21, then 33.
 - **It does not work:** 30, then 8, 25.
 - **My system is a little worse than another:** 24, 29, 27.
 - **I start a PhD:** all, then 26, then break something.

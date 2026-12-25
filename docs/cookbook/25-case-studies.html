@@ -1,6 +1,6 @@
 <!doctype html>
 <html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
-<title>25. Case studies: twenty failures and what found them · The SLAM cookbook</title>
+<title>25. Case studies: twenty-two failures and what found them · The SLAM cookbook</title>
 <!-- made by code/build_html.py from 25-case-studies.md: edit that -->
 <link rel="stylesheet" href="book.css">
 <link rel="stylesheet" href="https://cdn.jsdelivr.net/npm/katex@0.16.11/dist/katex.min.css">
@@ -47,12 +47,13 @@
 <a href="30-troubleshooting.html"><i>30</i>Troubleshooting: the complete guide</a>
 <a href="31-visual-slam-in-practice.html"><i>31</i>Visual SLAM in practice</a>
 <a href="32-camera-calibration.html"><i>32</i>Camera calibration</a>
+<a href="33-slam-in-real-time.html"><i>33</i>SLAM in real time</a>
 <b>More</b>
 <a href="MIRROR.html">Keeping book and project in step</a>
 <a href="READING.html">Reading list, and how it was read</a>
 </nav>
 <main>
-<h1 id="25-case-studies-twenty-failures-and-what-found-them">25. Case studies: twenty failures and what found them</h1>
+<h1 id="25-case-studies-twenty-two-failures-and-what-found-them">25. Case studies: twenty-two failures and what found them</h1>
 <p><em>Level: all. Every case is from this project, with its numbers and its report.</em></p>
 <p>Read each as a detective story: symptom, what we believed, the test, the truth.</p>
 <h3 id="1-the-robot-that-turned-86-between-two-scans">1. The robot that turned 86° between two scans</h3>
@@ -203,6 +204,22 @@
 <li><strong>Cure:</strong> <code>-ffp-contract=off</code>, one copy of each formula, and background work merged at a fixed moment of the <em>recording</em>. Since then two runs are equal to the last bit, and a difference means something.</li>
 <li><strong>Lesson:</strong> repeatability is a tool for finding errors, not a luxury. (<code>docs/odometry_sync_and_threads.md</code>)</li>
 </ul>
+<h3 id="21-the-coarser-filter-that-made-a-finer-map">21. The coarser filter that made a finer map</h3>
+<ul>
+<li><strong>Symptom:</strong> a coarser voxel filter (0.5 instead of 0.3 m) made every outdoor recording faster and none worse, but the stairs 2 cm worse and <em>slower</em>.</li>
+<li><strong>What we believed:</strong> too few points in narrow places. Plausible, and wrong: there the filter refines itself.</li>
+<li><strong>The hint:</strong> slower. Fewer points cannot take longer.</li>
+<li><strong>Truth:</strong> in narrow places the spacing of the <em>map</em> is scaled along, relative to the start value of the filter. A larger start value meant a finer map: 3 cm instead of 4. Two things had been changed with one number.</li>
+<li><strong>Test:</strong> the map's scale tied to the old value, the filter at 0.5: 6.2 cm on the stairs instead of 9.1 (median of 7), and before the change 7.2.</li>
+<li><strong>Lesson:</strong> a number that is used in two places is two numbers. When a change helps here and harms there, ask what <em>else</em> it moved. (<a href="33-slam-in-real-time.html">Chapter 33</a>, section 8)</li>
+</ul>
+<h3 id="22-the-budget-from-the-staircase">22. The budget from the staircase</h3>
+<ul>
+<li><strong>Symptom:</strong> none. A design for a small computer promised 8 ms per sweep, and plenty of time to spare.</li>
+<li><strong>Truth:</strong> measured on the recording that was open at the moment, a staircase. Outdoors (math-hard) eight times as many points survive the filter: 26 ms, and on one slow core more than the deadline allows.</li>
+<li><strong>Found by:</strong> a GPU experiment that happened to use another recording.</li>
+<li><strong>Lesson:</strong> a budget is made on the most expensive place the robot will see. Write the recording next to every time. (<a href="33-slam-in-real-time.html">Chapter 33</a>, section 1)</li>
+</ul>
 <h2 id="the-pattern">The pattern</h2>
 <div class="table"><table>
 <thead>
@@ -214,7 +231,11 @@
 <tbody>
 <tr>
 <td>physical plausibility, or a health number out of range</td>
-<td>1, 9, 11</td>
+<td>1, 9, 11, 21</td>
+</tr>
+<tr>
+<td>luck: a second recording</td>
+<td>22</td>
 </tr>
 <tr>
 <td>compare the estimator's belief with each new measurement</td>

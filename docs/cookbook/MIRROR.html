@@ -47,6 +47,7 @@
 <a href="30-troubleshooting.html"><i>30</i>Troubleshooting: the complete guide</a>
 <a href="31-visual-slam-in-practice.html"><i>31</i>Visual SLAM in practice</a>
 <a href="32-camera-calibration.html"><i>32</i>Camera calibration</a>
+<a href="33-slam-in-real-time.html"><i>33</i>SLAM in real time</a>
 <b>More</b>
 <a href="MIRROR.html" class=here>Keeping book and project in step</a>
 <a href="READING.html">Reading list, and how it was read</a>
@@ -157,10 +158,22 @@
 <td>in use</td>
 </tr>
 <tr>
-<td>15–21 cameras</td>
+<td>15–20 cameras</td>
 <td>–</td>
 <td>demos; real stereo data in chapter 31</td>
 <td>next stage of the project</td>
+</tr>
+<tr>
+<td>21 splats</td>
+<td>– (trials outside the repository)</td>
+<td>InstantGS with the poses of <code>vslam/cpp</code>: chapter 21, &quot;Under a second&quot;</td>
+<td>0.83 s on 8 GB; not in the web UI yet</td>
+</tr>
+<tr>
+<td>33 real time</td>
+<td><code>lidar3d_slam/cpp/src/slam3d_fastmq.cc</code>, <code>vslam/cpp/include/vs/odometry.hpp</code></td>
+<td><code>docs/realtime_design.md</code>, <code>docs/cookbook/code/ch33_realtime.py</code></td>
+<td>measured on a PC; the three levels are planned, no ARM board yet</td>
 </tr>
 <tr>
 <td>16, 31 visual SLAM in practice</td>
@@ -221,7 +234,7 @@
 <h2 id="open-questions-the-book-asks-the-project">Open questions the book asks the project</h2>
 <ol>
 <li>
-<p>Chapter 13: the book's 170 lines reach slam3d's accuracy on two of three recordings. Which options of slam3d still earn their place? And does a per-plane uncertainty beat its flatness threshold on both stairs and math-hard?</p>
+<p>Chapter 13: the book's 170 lines reach slam3d's accuracy on two of three recordings. Which options of slam3d still earn their place? And does a per-plane uncertainty beat its flatness threshold on both stairs and math-hard? <em>A hint, not an answer: two systems that have it win on quad-hard and lose on cloister.</em></p>
 </li>
 <li>
 <p>Chapters 12, 13, 27: gravity against tilt drift. <em>Answered: on line it does not help; 20 s late it helps all five known recordings (math-hard 4.7 cm) and not the unseen one.</em> Off by default; <code>docs/cases/gap_math_hard.md</code>, section 6.</p>
@@ -238,9 +251,19 @@
 <li>
 <p>Chapter 28: lost and missing sweeps are fixed, bad matches refused (chapter 30). Next: a dead IMU, a restarted clock, and finding the place again after 3 s or more.</p>
 </li>
+<li>
+<p>Chapter 33: <code>map → odom</code> apart from <code>odom → body</code>, and the program on an ARM board: does the factor 3 hold?</p>
+</li>
+<li>
+<p>Chapter 21: a splat map that refreshes beside the running SLAM.</p>
+</li>
 </ol>
 <h2 id="what-experiments-have-already-changed-in-the-book">What experiments have already changed in the book</h2>
 <ul>
+<li>Splats need not be offline: under a second on 8 GB, with a SLAM's own poses (21).</li>
+<li>A time per sweep from a staircase says nothing about a quad: 6 ms against 26 (33, case 22).</li>
+<li>A GPU does the matching's arithmetic in under 1 ms instead of 20; the whole sweep became less than twice as fast, and the result no better (33).</li>
+<li>Accepted loops may change nothing: count the corrections, not the loops (14).</li>
 <li>Reference orientation is not to be trusted for relative poses (chapters 14, 24, 25).</li>
 <li>Textbook RANSAC counts are too small with noisy minimal samples (15).</li>
 <li>Free brightness parameters can swallow the image error (17).</li>
@@ -260,6 +283,6 @@
 <li>Good geometry does not mean a well-held tilt (23, 27).</li>
 <li>The flatness threshold decides which walls may vote (13, 25).</li>
 </ul>
-<nav class="turn" aria-label="Previous and next"><a class="prev" href="32-camera-calibration.html"><small>Previous</small>32. Camera calibration: make it, check it, repair it</a><a class="next" href="READING.html"><small>Next</small>Reading list, and how it was read</a></nav>
+<nav class="turn" aria-label="Previous and next"><a class="prev" href="33-slam-in-real-time.html"><small>Previous</small>33. SLAM in real time: deadlines, threads, small computers</a><a class="next" href="READING.html"><small>Next</small>Reading list, and how it was read</a></nav>
 <footer><a href="https://github.com/waxz/slam-dev/blob/main/docs/cookbook/MIRROR.md">This page on GitHub</a> · text and code: MIT</footer>
 </main></body></html>

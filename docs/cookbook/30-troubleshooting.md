@@ -312,6 +312,12 @@ An estimator can be right and its program wrong. All of these happened to us:
 | the computer freezes | several runs, each with a map in memory | a memory limit per run (`systemd-run --user --scope -p MemoryMax=16G`) |
 | results gone after a restart | they were in `/tmp` | a folder of their own |
 | fast as a benchmark, late on the robot | mean time is fine, the slowest image is not | plot time per image; spread keyframe work over the next images |
+| the pose is right, but seconds old | a queue that keeps every sweep | one item, the newest; only the IMU keeps all ([chapter 33](33-slam-in-real-time.md)) |
+| error grows with speed, not with distance | a late result used as if it were new | put it at its own time, replay the IMU |
+| the robot jerks when the map closes | the loop correction is mixed into the pose | `map → odom` apart from `odom → body` |
+| fast indoors, too slow outdoors | more points survive the voxel filter | measure on the largest place |
+| the GPU version is hardly faster | copying, and the part left on the CPU | time the parts before porting |
+| settings have no effect | the program looks for other names (Voxel-SLAM's own `ouster.yaml` has old section names, and is ignored without a word) | print every value the program *uses* |
 | the display shows a jump | the program sent it | check the recorded output before the viewer |
 | odometry "at the scan" does not fit | held, interpolated, or stamped on arrival: one format meant three things in three logs | implied speed between messages; refuse what no robot can do |
 | large covariance, and still ruined | the mean was extrapolated over 2.8 s | limit how far the mean goes; no covariance saves a wrong mean |
