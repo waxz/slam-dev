@@ -1,6 +1,6 @@
 # Evaluation of 2-D and 3-D SLAM, and the plan for visual SLAM (24 December 2026)
 
-Follows [research_workflow.md](research_workflow.md). **State: audit, baseline and proof of concept done; V0 to V4 done; next the gate.**
+Follows [research_workflow.md](research_workflow.md). **State: audit, baseline and proof of concept done; V0 to V4 done, the gate passed; next L1.**
 
 ## 1. Are the 2-D and 3-D systems ready to be built on?
 
@@ -41,7 +41,7 @@ Every number: median of three runs (or of small input changes), calibration as a
 | V2 | IMU state in the local bundle adjustment; points without a stereo partner (a wall nearer than 20 cm) | quads ≤ 0.35 m; **math-hard and stairs: at least 95 % covered, no crash, under 1 m and 0.3 m**. *Done: math-hard 0.66 m, stairs 0.09 m, 100 % covered, no crash. **Quads 0.42, 0.46, 0.38 m: target missed.** State alone: NEES 0.99. What is left is slow heading drift and one stretch with nothing near but grass; no setting changes it beyond chance, so it went to V3, which met it: 0.32, 0.17, 0.16 m live ([chapter 31](cookbook/31-visual-slam-in-practice.md), step 6). Points without a stereo partner were not needed* | test the state alone on simulated data, NEES |
 | V3 | loops, relocalisation. *Done: final 0.09, 0.11, 0.12 m; math-hard 0.48, stairs 0.08. Live 0.32, 0.17, 0.16 m (ATE), math-hard 0.58; single moments up to 1.7 m before the first loop. 630 loops, none false ([chapter 31](cookbook/31-visual-slam-in-practice.md), step 7)* | **not worse than ORB-SLAM3's better variant on any quad (0.17, 0.32, 0.29 m)**, live error after start-up under 0.5 m | report the gap with `gap.py` |
 | V4 | faults: dropped, dark, blurred images, one camera dead. *Done: eleven kinds, four recordings, no crash; back after each. Final path as if healthy up to 3 s, and after 10 s on the quads. Found and cured: a repeated image, a silent IMU, a dead camera, long blind gaps ([chapter 31](cookbook/31-visual-slam-in-practice.md), step 8)* | no crash; finds its place again | |
-| **gate** | held-out: a recording never used (cloister; 16 GB, ask first) | V2 and V3 hold | stop, find out why |
+| **gate** | held-out: a recording never used (cloister). *Passed on 25 December: final 0.07 m, live 0.32 m, 100 % covered; ORB-SLAM3 stereo-inertial 0.13 and 1.74 ([chapter 31](cookbook/31-visual-slam-in-practice.md), step 9). Cloister is no longer held out* | V2 and V3 hold | stop, find out why |
 | L1 | the IMU state in `slam3d` (plan P1–P5 of [gap_math_hard.md](cases/gap_math_hard.md)) | math-hard ≤ 4.8 cm, quads not worse | |
 | L2 | FAST-LIVO2 as a baseline, own repository | its published level on its own data | |
 | L3 | image patches on lidar points, one filter | better than `slam3d` where the lidar is weak, not worse elsewhere | off by default |

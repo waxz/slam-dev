@@ -300,7 +300,25 @@ Ten blind seconds cost metres, and no program changes that with this IMU: 0.05 m
 - The rewritten reader fell one image out of step on the one recording that begins with a single image of camera 1, and split every pair after it. Found by its memory: 10 GB instead of 1.
 - The longest faults were tried last. They found the last bug.
 
-## Step 9. What this says about a design
+## Step 9. A place it has never seen
+
+Steps 5 to 8 were tuned on five recordings; good numbers on them prove little. *Cloister* (another day, another place, another calibration file, 426 m) had been kept aside. Before its images were opened, these were written down: the program and its checksum, default settings, the published calibration, three runs, what counts as passed, and that the truth is for scoring only.
+
+ATE in metres, median (smallest to largest) of three runs; same images and calibration for all:
+
+| | ours | ORB-SLAM3 stereo + IMU | ORB-SLAM3 stereo |
+|---|---|---|---|
+| **final** | **0.07** (0.066–0.069) | 0.13 (0.12–0.17) | 1.23 (0.34–1.92) |
+| **live** | **0.32** (0.15–0.37) | 1.74 (0.89–2.74) | 1.59 (0.97–2.36) |
+| covered | 100 % | 99–100 % | 100 % |
+
+**Passed**, and better than on any quad: no sign that the settings fit only the five. The calibration was checked too, without the truth: matches 0.14 px from the epipolar line; no correction needed or made.
+
+*What it does not show:* it is the same rig. Another camera pair, another way of moving, another light are open. And cloister is used up now: whoever tunes on it needs the next one.
+
+**No copy needed.** The program reads the bags directly (`vs/bag.hpp`): the compressed chunks hold all topics, a few threads unpack them ahead of time. Bit-identical to the extracted file on all four recordings tried; from the disk 7.8 ms per pair where 33 are allowed.
+
+## Step 10. What this says about a design
 
 - **Outdoors, stereo with 11 cm is a compass with a poor range finder:** $\sigma_Z=Z^2\sigma_d/(fb)$ is 0.5 m at 10 m for 0.2 px. Far points give rotation, near points translation. Keep both, weigh them by their uncertainty, throw none away by a fixed angle.
 - **Failure is the main opponent, not precision:** stairs and shaking. An IMU state with velocity bridges seconds, and must be honest about it.
@@ -320,6 +338,7 @@ Ten blind seconds cost metres, and no program changes that with this IMU: 0.05 m
 - [ ] Follow points in a made-up scene without noise and compare with the *known* pixel, by age. What is left is a bug or a wrong assumption.
 - [ ] Break it: repeat an image, silence the IMU, kill a camera. First 1 s, then 10.
 - [ ] Every accepted loop against the truth: count the false ones.
+- [ ] One recording kept shut until everything is frozen, with the rules written down first.
 - [ ] A published number for the same sensor to compare the baseline with.
 
 ## Exercises
@@ -335,4 +354,4 @@ Ten blind seconds cost metres, and no program changes that with this IMU: 0.05 m
 | project code | `vslam/`: recordings, the live stream to the web UI, stereo-inertial SLAM (`cpp/`). The baseline is in `orbslam3-dev` (GPL-3, separate) |
 | experiments | the tables above; stereo pair, lidar and ground truth of five recordings |
 | what it changed | chapter 15: which calibration errors can be seen; chapter 18: the hidden 5.5 m limit; chapter 25, case 14 |
-| next | a recording never used; then image patches on lidar points |
+| next | the inertial state for the lidar; then image patches on lidar points |

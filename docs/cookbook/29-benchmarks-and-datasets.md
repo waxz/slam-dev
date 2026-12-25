@@ -137,7 +137,7 @@ $$T^{cam}=T_{cam\leftarrow velo}\;T^{velo}\;T_{cam\leftarrow velo}^{-1}$$
 We have used the Freiburg logs (2-D), OpenLORIS, and Newer College 2021: five recordings, one campus, one lidar type, one kind of motion. Two of the five served once as a blind test. We have never entered a hidden-truth benchmark, so our claim is "level with FAST-LIO2 and GLIM *on this set*", not more.
 
 Suggested order, by what each would teach (downloads need the owner's agreement: the disk is nearly full):
-1. **Newer College cloister:** the same sensor in an unseen place. 16 GB.
+1. **Newer College cloister:** the same sensor in an unseen place. 16 GB. *Used on 25 December 2026 for the cameras (chapter 31, step 9); for the lidar still unopened.*
 2. **NTU VIRAL,** one flight: another lidar (16 beams), a drone, a truth not made by lidar. 4–9 GB.
 3. **Hilti 2022,** one bag: surveyed points at the millimetre level. From 6 GB.
 4. **GrandTour,** one mission: legs. The robot we also simulate.

@@ -27,7 +27,7 @@ Check: `python docs/cookbook/code/check_mirror.py` finds dead links, missing Mir
 | 12 IMU | `lidar3d_slam/cpp/include/l3d/frontend.hpp` | `lidar3d_slam/README.md` | gyro only |
 | 13 lidar-inertial | `lidar3d_slam/cpp/src/slam3d.cc`, `lidar3d_slam/cpp/src/slam3d_fastmq.cc` | `docs/glim_lessons.md` | in use |
 | 15–21 cameras | – | demos; real stereo data in chapter 31 | next stage of the project |
-| 16, 31 visual SLAM in practice | `vslam/cpp/` (`patch.hpp`, `map.hpp`, `imu.hpp`, `place.hpp`, `graph.hpp`, `odometry.hpp`), `vslam/tools/score.py`, `vslam/vso.py` (baseline: `orbslam3-dev`) | `docs/cookbook/code/ch31_stereo_vo.py`, `docs/cookbook/code/ch31_stereo_calib.py` | stereo + IMU with loops and global adjustment runs, better than ORB-SLAM3 on the five recordings; faults injected and survived; an unseen recording next |
+| 16, 31 visual SLAM in practice | `vslam/cpp/` (`patch.hpp`, `map.hpp`, `imu.hpp`, `place.hpp`, `graph.hpp`, `odometry.hpp`), `vslam/tools/score.py`, `vslam/vso.py` (baseline: `orbslam3-dev`) | `docs/cookbook/code/ch31_stereo_vo.py`, `docs/cookbook/code/ch31_stereo_calib.py` | stereo + IMU with loops and global adjustment runs, better than ORB-SLAM3 on the five recordings; faults survived; passed on a recording never seen |
 | 32 calibration | `vslam/tools/calib.py`, `vslam/cpp/include/vs/camera.hpp` | `vslam/tests/test_calib.py` | in use |
 | 22 robust | `lidar3d_slam/cpp/include/l3d/backend.hpp` | – | gates only |
 | 23 degeneracy | `lio/tools/diagnose.py` | `docs/glim_lessons.md` | in use |
@@ -42,7 +42,7 @@ Check: `python docs/cookbook/code/check_mirror.py` finds dead links, missing Mir
 2. Chapters 12, 13, 27: gravity inside the estimator. Measured so far: the accelerometer sees our tilt error; fitted offline it helps three recordings of four; as a simple causal filter it fails. Plan P1–P5 in `docs/cases/gap_math_hard.md`.
 3. Chapter 9: a loop weight from the matched points, tested where geometry is poor.
 4. Chapter 22: injected false loops: how many survive our gates?
-5. Chapters 15–19, 31: a visual-inertial SLAM on the Newer College cameras, against ORB-SLAM3. *Answered: better than ORB-SLAM3 on the quads and math-hard, level on the stairs (chapter 31). Open: a recording never used.*
+5. Chapters 15–19, 31: a visual-inertial SLAM on the Newer College cameras, against ORB-SLAM3. *Answered: better than ORB-SLAM3 on the quads and math-hard, level on the stairs (chapter 31). A recording never used: passed (step 9). Open: another rig.*
 
 6. Chapter 28: lost and missing sweeps are fixed, bad matches refused (chapter 30). Next: a dead IMU, a restarted clock, and finding the place again after 3 s or more.
 

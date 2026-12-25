@@ -166,7 +166,7 @@
 <td>16, 31 visual SLAM in practice</td>
 <td><code>vslam/cpp/</code> (<code>patch.hpp</code>, <code>map.hpp</code>, <code>imu.hpp</code>, <code>place.hpp</code>, <code>graph.hpp</code>, <code>odometry.hpp</code>), <code>vslam/tools/score.py</code>, <code>vslam/vso.py</code> (baseline: <code>orbslam3-dev</code>)</td>
 <td><code>docs/cookbook/code/ch31_stereo_vo.py</code>, <code>docs/cookbook/code/ch31_stereo_calib.py</code></td>
-<td>stereo + IMU with loops and global adjustment runs, better than ORB-SLAM3 on the five recordings; faults injected and survived; an unseen recording next</td>
+<td>stereo + IMU with loops and global adjustment runs, better than ORB-SLAM3 on the five recordings; faults survived; passed on a recording never seen</td>
 </tr>
 <tr>
 <td>32 calibration</td>
@@ -233,7 +233,7 @@
 <p>Chapter 22: injected false loops: how many survive our gates?</p>
 </li>
 <li>
-<p>Chapters 15–19, 31: a visual-inertial SLAM on the Newer College cameras, against ORB-SLAM3. <em>Answered: better than ORB-SLAM3 on the quads and math-hard, level on the stairs (chapter 31). Open: a recording never used.</em></p>
+<p>Chapters 15–19, 31: a visual-inertial SLAM on the Newer College cameras, against ORB-SLAM3. <em>Answered: better than ORB-SLAM3 on the quads and math-hard, level on the stairs (chapter 31). A recording never used: passed (step 9). Open: another rig.</em></p>
 </li>
 <li>
 <p>Chapter 28: lost and missing sweeps are fixed, bad matches refused (chapter 30). Next: a dead IMU, a restarted clock, and finding the place again after 3 s or more.</p>

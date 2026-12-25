@@ -53,7 +53,7 @@
 </nav>
 <main>
 <h1 id="31-visual-slam-in-practice-from-a-bag-to-a-baseline">31. Visual SLAM in practice: from a bag to a baseline</h1>
-<details class="toc"><summary>On this page</summary><ul><li><a href="#step-1-are-the-images-fit">Step 1. Are the images fit?</a></li><li><a href="#step-2-is-the-calibration-right-do-not-believe-the-report">Step 2. Is the calibration right? Do not believe the report</a></li><li><a href="#step-3-something-small-that-runs">Step 3. Something small that runs</a></li><li><a href="#step-4-the-baseline-set-up-fairly">Step 4. The baseline, set up fairly</a></li><li><a href="#step-5-a-local-map-and-a-scale-that-crept">Step 5. A local map, and a scale that crept</a></li><li><a href="#step-6-the-imu-carries-the-pose">Step 6. The IMU carries the pose</a></li><li><a href="#step-7-loops-and-the-whole-map-at-once">Step 7. Loops, and the whole map at once</a></li><li><a href="#step-8-break-it-on-purpose">Step 8. Break it on purpose</a></li><li><a href="#step-9-what-this-says-about-a-design">Step 9. What this says about a design</a></li><li><a href="#a-checklist">A checklist</a></li><li><a href="#exercises">Exercises</a></li><li><a href="#mirror">Mirror</a></li></ul></details>
+<details class="toc"><summary>On this page</summary><ul><li><a href="#step-1-are-the-images-fit">Step 1. Are the images fit?</a></li><li><a href="#step-2-is-the-calibration-right-do-not-believe-the-report">Step 2. Is the calibration right? Do not believe the report</a></li><li><a href="#step-3-something-small-that-runs">Step 3. Something small that runs</a></li><li><a href="#step-4-the-baseline-set-up-fairly">Step 4. The baseline, set up fairly</a></li><li><a href="#step-5-a-local-map-and-a-scale-that-crept">Step 5. A local map, and a scale that crept</a></li><li><a href="#step-6-the-imu-carries-the-pose">Step 6. The IMU carries the pose</a></li><li><a href="#step-7-loops-and-the-whole-map-at-once">Step 7. Loops, and the whole map at once</a></li><li><a href="#step-8-break-it-on-purpose">Step 8. Break it on purpose</a></li><li><a href="#step-9-a-place-it-has-never-seen">Step 9. A place it has never seen</a></li><li><a href="#step-10-what-this-says-about-a-design">Step 10. What this says about a design</a></li><li><a href="#a-checklist">A checklist</a></li><li><a href="#exercises">Exercises</a></li><li><a href="#mirror">Mirror</a></li></ul></details>
 <p><em>Level: advanced. Needs: chapters 15, 16, 18. Code: <a href="https://github.com/waxz/slam-dev/blob/main/docs/cookbook/code/ch31_stereo_calib.py"><code>code/ch31_stereo_calib.py</code></a> (simulation), <a href="https://github.com/waxz/slam-dev/blob/main/docs/cookbook/code/ch31_stereo_vo.py"><code>code/ch31_stereo_vo.py</code></a> (real data, needs OpenCV).</em></p>
 <p>Chapters 15 to 19 give the theory. This one is the week before your first good trajectory: check the images, check the calibration, make something small run, and make the famous system run <em>fairly</em> next to it. Everything here
 happened to us on 24 December 2026, with the Newer College handheld rig: two fisheye cameras 11 cm apart, 720×540, 30 Hz, an IMU at 200 Hz, five recordings.</p>
@@ -782,7 +782,43 @@ A better front end does not cure that. Recognising the place on the next round d
 <li>The rewritten reader fell one image out of step on the one recording that begins with a single image of camera 1, and split every pair after it. Found by its memory: 10 GB instead of 1.</li>
 <li>The longest faults were tried last. They found the last bug.</li>
 </ul>
-<h2 id="step-9-what-this-says-about-a-design">Step 9. What this says about a design</h2>
+<h2 id="step-9-a-place-it-has-never-seen">Step 9. A place it has never seen</h2>
+<p>Steps 5 to 8 were tuned on five recordings; good numbers on them prove little. <em>Cloister</em> (another day, another place, another calibration file, 426 m) had been kept aside. Before its images were opened, these were written down: the program and its checksum, default settings, the published calibration, three runs, what counts as passed, and that the truth is for scoring only.</p>
+<p>ATE in metres, median (smallest to largest) of three runs; same images and calibration for all:</p>
+<div class="table"><table>
+<thead>
+<tr>
+<th></th>
+<th>ours</th>
+<th>ORB-SLAM3 stereo + IMU</th>
+<th>ORB-SLAM3 stereo</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td><strong>final</strong></td>
+<td><strong>0.07</strong> (0.066–0.069)</td>
+<td>0.13 (0.12–0.17)</td>
+<td>1.23 (0.34–1.92)</td>
+</tr>
+<tr>
+<td><strong>live</strong></td>
+<td><strong>0.32</strong> (0.15–0.37)</td>
+<td>1.74 (0.89–2.74)</td>
+<td>1.59 (0.97–2.36)</td>
+</tr>
+<tr>
+<td>covered</td>
+<td>100 %</td>
+<td>99–100 %</td>
+<td>100 %</td>
+</tr>
+</tbody>
+</table></div>
+<p><strong>Passed</strong>, and better than on any quad: no sign that the settings fit only the five. The calibration was checked too, without the truth: matches 0.14 px from the epipolar line; no correction needed or made.</p>
+<p><em>What it does not show:</em> it is the same rig. Another camera pair, another way of moving, another light are open. And cloister is used up now: whoever tunes on it needs the next one.</p>
+<p><strong>No copy needed.</strong> The program reads the bags directly (<code>vs/bag.hpp</code>): the compressed chunks hold all topics, a few threads unpack them ahead of time. Bit-identical to the extracted file on all four recordings tried; from the disk 7.8 ms per pair where 33 are allowed.</p>
+<h2 id="step-10-what-this-says-about-a-design">Step 10. What this says about a design</h2>
 <ul>
 <li><strong>Outdoors, stereo with 11 cm is a compass with a poor range finder:</strong> <span class="math">$\sigma_Z=Z^2\sigma_d/(fb)$</span> is 0.5 m at 10 m for 0.2 px. Far points give rotation, near points translation. Keep both, weigh them by their uncertainty, throw none away by a fixed angle.</li>
 <li><strong>Failure is the main opponent, not precision:</strong> stairs and shaking. An IMU state with velocity bridges seconds, and must be honest about it.</li>
@@ -803,6 +839,7 @@ aligned to a fraction of a pixel.</li>
 <li>[ ] Follow points in a made-up scene without noise and compare with the <em>known</em> pixel, by age. What is left is a bug or a wrong assumption.</li>
 <li>[ ] Break it: repeat an image, silence the IMU, kill a camera. First 1 s, then 10.</li>
 <li>[ ] Every accepted loop against the truth: count the false ones.</li>
+<li>[ ] One recording kept shut until everything is frozen, with the rules written down first.</li>
 <li>[ ] A published number for the same sensor to compare the baseline with.</li>
 </ul>
 <h2 id="exercises">Exercises</h2>
@@ -831,7 +868,7 @@ aligned to a fraction of a pixel.</li>
 </tr>
 <tr>
 <td>next</td>
-<td>a recording never used; then image patches on lidar points</td>
+<td>the inertial state for the lidar; then image patches on lidar points</td>
 </tr>
 </tbody>
 </table></div>
