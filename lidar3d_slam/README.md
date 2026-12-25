@@ -357,6 +357,22 @@ same density as 1.0 / 60). ATE (m), median [min .. max], front end only, `map.re
 Off by default (`pre.target_n=0`; `config/lidar_imu.conf` sets 1500). It was developed on this stairs recording; the next section scores
 unseen ones, but no unseen stairwell.
 
+**A coarser filter for open places (26 December 2026).** `lidar_imu.conf` now has `pre.voxel=0.5` (before: 0.3) and `pre.scale_ref=0.3`: the map's spacing shrinks where the filter in use gets finer than `scale_ref`. Without it, the spacing followed
+the ratio to `pre.voxel`, and a coarser start value made the map of narrow places finer by accident (stairs 9.1 cm). ATE in cm, one run each; the back end is the final graph:
+
+| | stairs | cloister | quad-medium | quad-hard | quad-easy | math-hard |
+|---|---|---|---|---|---|---|
+| odometry, 0.3 → 0.5 | 7.15 → **6.01** | 5.55 → **5.22** | 6.11 → **5.95** | 5.36 → **5.16** | 6.94 → **6.90** | 5.18 → **4.89** |
+| with back end | 7.65 → **6.20** | 5.28 → **4.96** | 5.99 → **5.84** | 5.32 → **5.03** | 6.94 → **6.91** | 5.16 → **4.91** |
+
+A third less time per sweep outdoors. Cloister and quad-medium had not been seen with 0.5 before; the rules were written first (`docs/realtime_design.md`, section 2). Stairs varies by 1 to 3 cm with any small change: medians of 7 are 7.15 and 6.23.
+With `--set pre.voxel=0.3` the poses are those of the version before, byte for byte.
+
+*The price: long losses.* Sweeps missing for 1 to 2 s, or useless for 1 or 3 s, at four start times on math-hard and stairs (32 cases). Up to 2 s nothing got worse in kind. After **3 s without a usable sweep** 2 of 8 cases end within 0.5 m instead of 4 of 8
+(two new misses of 0.7 and 0.8 m). Few cases, but fewer points do give less to hold on to when the prediction is far off. That case needs relocalisation in any event (`docs/cases/lost_sweeps.md`).
+
+The tables below and above are from the time of 0.3.
+
 ## Against the published results, and on held-out recordings (24 December 2026)
 
 ATE RMSE (m), IMU against ground truth, `config/lidar_imu.conf`. Published: GLIM paper (arXiv 2407.10344), Table V; its authors ran FAST-LIO2.

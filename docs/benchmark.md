@@ -16,7 +16,7 @@
 ## Results
 
 > The current numbers (rerun 2026-12-20, commit `17a7607`), the datasets with a ground-truth trajectory, the error
-> definitions and the figures are in the [README](../README.md#benchmark). The table below is the earlier published one.
+> definitions and the figures are in the [README](../README.md#benchmark-2-d-slam). The table below is the earlier published one.
 
 Translation (cm) / rotation (deg), mean over all relations; the worst relation in brackets where known.
 

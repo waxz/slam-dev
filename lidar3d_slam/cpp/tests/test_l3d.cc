@@ -381,6 +381,28 @@ static void test_adaptive_voxel() {
   };
   CHECK(kept(2, 400) > 1.7 * kept(2, 0)); // small scene: refined
   CHECK(kept(12, 400) == kept(12, 0));  // large scene: unchanged
+  // The map's scale follows the voxel in use, not the ratio to the start value:
+  // two start values that end at about the same voxel give the same map.
+  auto scale = [](double size, double voxel, double ref) {
+    Frame f;
+    for (int i = 0; i < 100; ++i)
+      for (int j = 0; j < 100; ++j)
+        f.points.push_back(Vec3(2, size * i / 100, size * j / 100)),
+            f.frac.push_back(0);
+    Params p;
+    p.num["voxel"] = voxel, p.num["target_n"] = 400;
+    if (ref > 0)
+      p.num["scale_ref"] = ref;
+    Cloud c;
+    std::vector<double> fr;
+    VoxelPreprocessor pre(p);
+    pre.run(f, c, fr);
+    return pre.scale();
+  };
+  CHECK(scale(12, 0.5, 0.3) == 1 && scale(12, 0.3, 0) == 1); // open: as configured
+  const double tied = scale(2, 0.5, 0.3), loose = scale(2, 0.5, 0);
+  CHECK(tied < 1 && std::abs(tied * 0.3 - loose * 0.5) < 1e-12); // the same voxel in use, measured from 0.3
+  CHECK(scale(2, 0.3, 0) == scale(2, 0.3, 0.3));       // default: unchanged
 }
 // A turn whose rate changes: the prediction between mid-sweep poses and the
 // deskewed cloud must follow the samples, not the previous sweep.

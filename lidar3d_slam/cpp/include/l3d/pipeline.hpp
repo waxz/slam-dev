@@ -55,7 +55,8 @@ public:
     Params lp = sub(p, "map.");
     if (p.get("pre.target_n", 0) > 0) // room for the finest scale
       lp.num["scale_min"] = std::min(
-          1.0, p.get("pre.voxel_min", 0.1) / p.get("pre.voxel", 0.3));
+          1.0, p.get("pre.voxel_min", 0.1) /
+                   p.get("pre.scale_ref", p.get("pre.voxel", 0.3)));
     lmap_ = Registry<ILocalMap>::get().build(p.gets("local_map", "ivox"), lp);
     policy_ = Registry<IKeyframePolicy>::get().build(
         p.gets("keyframe_policy", "dist_angle"), sub(p, "kf."));

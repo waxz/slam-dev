@@ -210,7 +210,7 @@
 </tr>
 </tbody>
 </table></div>
-<p>Of the last one, never quote a single run.</p>
+<p>Over whole recordings the last one's ATE agrees within 0.03 cm, but on the stairs it goes from 4.4 to 5.1. Where a program does not repeat, quote the spread.</p>
 <h2 id="8-faster-for-free">8. Faster for free</h2>
 <p>Before new hardware, look at what the work consists of. For lidar matching the cost is points × iterations × neighbours, and most points repeat what others say.</p>
 <p><code>slam3d</code> with a voxel filter of 0.5 m instead of 0.3 (rules written before the runs; one thread; median of 3, stairs of 7; the two recordings marked * had not been seen with it):</p>
@@ -248,7 +248,7 @@
 </tr>
 </tbody>
 </table></div>
-<p>Outdoors a third faster and no worse. On the stairs it failed at first, and was even <em>slower</em>: another part of the program scaled the map by the ratio to the start value (case 21). At 0.8 m it breaks everywhere outdoors (22 to 41 cm). More points are no remedy either: 0.08 m, 55 000 points, gives 6.0 cm on math-hard.</p>
+<p>Outdoors a third faster and no worse. On the stairs it failed at first, and was even <em>slower</em>: another part of the program scaled the map by the ratio to the start value (case 21). The third line is now the default (<code>pre.scale_ref</code>). Its price: after 3 s without a usable sweep, 2 instead of 4 of 8 cases find back to within 0.5 m. <em>Test a cheaper setting on damaged data too; healthy recordings do not show what the spare points were for.</em> At 0.8 m it breaks everywhere outdoors (22 to 41 cm). More points are no remedy either: 0.08 m, 55 000 points, gives 6.0 cm on math-hard.</p>
 <h2 id="9-gpu-npu-what-do-they-buy">9. GPU, NPU: what do they buy?</h2>
 <p>We moved the matching of <code>slam3d</code> (neighbour search, plane fits, sums) to CUDA on an RTX 3070, as a proof of concept. Math-hard, ms per sweep:</p>
 <div class="table"><table>

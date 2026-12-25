@@ -96,7 +96,7 @@ How much it matters shows in others' programs, on the same machine:
 | FAST-LIVO2, camera off (stairs, first 40 s) | equal |
 | FAST-LIVO2, camera on (the same) | up to **17 cm** apart in place |
 
-Of the last one, never quote a single run.
+Over whole recordings the last one's ATE agrees within 0.03 cm, but on the stairs it goes from 4.4 to 5.1. Where a program does not repeat, quote the spread.
 
 ## 8. Faster for free
 
@@ -110,7 +110,7 @@ Before new hardware, look at what the work consists of. For lidar matching the c
 | 0.5 m | **5.08, 9** | **5.95, 15** | **4.96, 15** | 9.10, 7.5 |
 | 0.5 m, map spacing as before | 5.22, 9 | 5.95, 16 | 4.89, 16 | **6.23, 6.6** |
 
-Outdoors a third faster and no worse. On the stairs it failed at first, and was even *slower*: another part of the program scaled the map by the ratio to the start value (case 21). At 0.8 m it breaks everywhere outdoors (22 to 41 cm). More points are no remedy either: 0.08 m, 55 000 points, gives 6.0 cm on math-hard.
+Outdoors a third faster and no worse. On the stairs it failed at first, and was even *slower*: another part of the program scaled the map by the ratio to the start value (case 21). The third line is now the default (`pre.scale_ref`). Its price: after 3 s without a usable sweep, 2 instead of 4 of 8 cases find back to within 0.5 m. *Test a cheaper setting on damaged data too; healthy recordings do not show what the spare points were for.* At 0.8 m it breaks everywhere outdoors (22 to 41 cm). More points are no remedy either: 0.08 m, 55 000 points, gives 6.0 cm on math-hard.
 
 ## 9. GPU, NPU: what do they buy?
 

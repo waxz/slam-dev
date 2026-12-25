@@ -1,6 +1,6 @@
 # slam-dev
 
-Lidar SLAM in C++ without ROS, and its evaluation:
+Lidar and visual SLAM in C++ without ROS, and its evaluation:
 
 - **2-D** (`cpp_frontend/`): a continuous-time scan-to-map front end with a keyframe / submap pose graph, scored on the
   Freiburg benchmark logs, with Cartographer and GMapping as baselines;
@@ -8,7 +8,7 @@ Lidar SLAM in C++ without ROS, and its evaluation:
 - **visual** (`vslam/`): stereo-inertial SLAM with loops in C++, calibration, recordings, live front ends in the web UI, ORB-SLAM3 as the baseline ([plan](docs/plan_visual_slam.md));
 - a **web UI** ([viser-webui](https://github.com/waxz/viser-webui)) that starts, replays and inspects the runs.
 
-**Start here:** [install](#install) · [web UI](#web-ui) · [2-D SLAM](#2-d-slam-from-the-command-line) · [3-D SLAM](#3-d-slam-from-the-command-line)
+**Start here:** [install](#install) · [web UI](#web-ui) · [2-D SLAM](#2-d-slam-from-the-command-line) · [3-D SLAM](#3-d-slam-from-the-command-line) · [visual SLAM](#visual-slam-from-the-command-line) · [benchmarks](#benchmark-3-d-visual-and-lidar-visual-slam)
 
 > **The guide to this project is [the SLAM cookbook](https://waxz.github.io/slam-dev/cookbook/)** ([source](docs/cookbook/README.md)): theory from beginner to PhD, running code and our case studies. The code here is its experiment;
 > results go back into its chapters ([how](docs/cookbook/MIRROR.md)).
@@ -57,7 +57,7 @@ this project's workstation paths). `--host 0.0.0.0` opens it to the network: any
   | GLIM, odometry alone or with its back end | [glim-dev](https://github.com/waxz/glim-dev) built as its README says, `--glim-ref ../glim-dev` |
 
   On Newer College's stairs the default configurations of FAST-LIO2 and GLIM drift away; there use `os0_128_blind1.yaml` (0.42 m) and
-  `gpu_adaptive` (about 0.2 m). slam3d's default scores 0.074 m there (it was developed on that recording).
+  `gpu_adaptive` (about 0.2 m). slam3d's default scores 0.06 m there (it was developed on that recording).
 
 - **Visual SLAM: the Visual tab.** Put camera recordings (`NAME.cam` with `NAME.json`, [vslam/README.md](vslam/README.md)) under `--cam-data`, choose one, a front end and press Play: the image with its tracked points, the map, the path and its error appear live.
   Front ends: our stereo-inertial SLAM in C++ (`vslam/cpp`, cmake), the cookbook's short one (needs a Python with OpenCV, scipy and pyyaml: `--vslam-python`) and ORB-SLAM3 ([orbslam3-dev](https://github.com/waxz/orbslam3-dev), `--orbslam3 ../orbslam3-dev`).
@@ -98,12 +98,59 @@ lidar3d_slam/cpp/build/slam3d stairs.bag --config lidar3d_slam/config/lidar_imu.
   `.venv/bin/python lio/tools/lid.py stream BAG | slam3d - ...`, or convert it once with `lid.py convert BAG out.lid`.
 - `--set key=value` after `--config` changes one setting.
 - With a ground truth, `lio/tools/l3d_eval.py REC GT --slam3d lidar3d_slam/cpp/build/slam3d --config lidar3d_slam/config/lidar_imu.conf
-  --stamp-shift 0.05 --out DIR` runs and scores it (a bag also needs `--extrinsics JSON`). Newer College stairs: 0.074 m front end, 0.077 m with
-  the pose graph.
+  --stamp-shift 0.05 --out DIR` runs and scores it (a bag also needs `--extrinsics JSON`). Newer College stairs: 0.060 m front end, 0.062 m with
+  the pose graph (medians of three; this recording varies by a centimetre or two).
 - A bag is read as if its IMU and lidar axes were parallel; a `.lid` recording carries the rotation between them.
 - `slam3d_fastmq` is the same SLAM on live topics; it is what the web UI runs.
 
-## Benchmark
+## Visual SLAM from the command line
+
+`vslam` needs a stereo pair, an IMU and their calibration ([formats and calibration](vslam/README.md)), and OpenCV 4 to build.
+
+```bash
+cmake -S vslam/cpp -B vslam/cpp/build && cmake --build vslam/cpp/build -j
+vslam/cpp/build/vslam REC.bag --json REC.json --out run1      # run1.live.txt: poses as they were known; run1.final.txt: after all corrections
+```
+
+## Benchmark: 3-D, visual and lidar-visual SLAM
+
+Six recordings of Newer College 2021 (handheld lidar, stereo cameras, IMU; 57 to 429 m), all systems scored by the same function against the dataset's ground truth. Position error (ATE) in **cm**, median of three runs; bold: the lowest.
+Spread, settings, commits and what the numbers do *not* show: **[docs/benchmark_3d.md](docs/benchmark_3d.md)**.
+
+**Lidar + IMU**
+
+| | quad-easy | quad-medium | quad-hard | math-hard | cloister | stairs |
+|---|---:|---:|---:|---:|---:|---:|
+| **slam3d (ours)** | 6.90 | 5.95 | 5.17 | **4.96** | 5.22 | 6.01 |
+| **slam3d + back end** | 6.91 | 5.84 | 5.06 | 4.98 | **4.96** | 6.20 |
+| FAST-LIO2 | 6.79 | 5.62 ¹ | 7.76 ¹ | 5.55 | – | 42.7 |
+| FAST-LIVO2, camera off ¹ | 7.05 | 6.02 ² | 4.63 | 6.16 | 6.03 | **4.78** |
+| Voxel-SLAM, Hilti settings, live | 6.90 | 5.71 | **4.55** | late start ³ | 5.97 | 6.79 |
+| Voxel-SLAM, Newer College settings, final | **6.78** | **5.59** | 4.86 | late start ³ | 6.23 | failed |
+
+**Stereo cameras + IMU** (final path, after loops and global adjustment)
+
+| | quad-easy | quad-medium | quad-hard | math-hard | cloister (held out) | stairs |
+|---|---:|---:|---:|---:|---:|---:|
+| **vslam (ours)** | **9.0** | **10.9** | **11.5** | **46** | **6.9** | **8.0** |
+| ORB-SLAM3 stereo + IMU | 17 | 32 | 47 | 92 | 13 | 8 (2 of 3 crashed) |
+| ORB-SLAM3 stereo | 21 | 86 | 29 | lost | 123 | lost |
+
+**Lidar + camera + IMU**
+
+| | quad-easy | quad-medium | quad-hard | math-hard | cloister | stairs |
+|---|---:|---:|---:|---:|---:|---:|
+| FAST-LIVO2 | 7.06 | 6.02 ² | 4.65 | 5.62 | 5.72 | 4.80 |
+| change by its camera | 0 | 0 | 0 | −0.54 | −0.31 | 0 |
+| ours | *planned* ([L3](docs/plan_visual_slam.md)) | | | | | |
+
+¹ One run. ² Aborts 6 s before the end; 97 % scored. ³ Covers 88 % (Newer College) or 57 % (Hilti) of the walk; over the same 88 % its final path has 4.38, slam3d 4.96 and 4.92 with back end.
+
+- **No lidar system wins everywhere**, and most differences on the quads are millimetres. GLIM's published numbers (4.3 on quad-hard, 4.8 on math-hard, 4.6 on stairs) are lower than ours on those three.
+- **Cameras alone** are 1.3 to 9 times less accurate here than the lidar.
+- **slam3d and vslam were developed on some of these recordings.** Only cloister was kept back for vslam. On the stairs, differences under 2 cm mean little.
+
+## Benchmark: 2-D SLAM
 
 All numbers below come from one build (commit `17a7607`) and one configuration per kind of odometry, rerun on
 2026-12-20. Every dataset is scored against an independent reference, never against another SLAM output.
@@ -342,6 +389,7 @@ recording 2 localized (8,140 scans, 408 s). Error against the truth in cm, p50 /
 |---|---|
 | `cpp_frontend/` | the 2-D SLAM system (`ct_frontend.cpp`, `ct_kfmap.hpp`), map cleaning, localisation evaluation, simulators, matcher benchmark |
 | `lidar3d_slam/` | the 3-D SLAM system (`cpp/`: `slam3d`), its Python reference and simulator |
+| `vslam/` | visual SLAM: stereo-inertial with loops (`cpp/`), calibration, recordings, faults, scoring |
 | `lio/` | 3-D recordings: conversion, replay over fastmq, scoring and diagnosis tools |
 | `slam_viewer/` | the run manager the web UI uses, and the older 2-D viewer |
 | `scripts/` | readers, evaluation, simulation, plots and experiment scripts |
@@ -349,5 +397,5 @@ recording 2 localized (8,140 scans, 408 s). Error against the truth in cm, p50 /
 | `tools/analysis/` | the analysis scripts behind [docs/findings-2026-12.md](docs/findings-2026-12.md) |
 | [cartographer-dev](https://github.com/waxz/cartographer-dev) | Cartographer without ROS (and the older ROS 2 way), its own repository |
 | `tests/` | `pytest tests` |
-| `docs/` | benchmark, options, findings, design notes, reading list |
+| `docs/` | benchmarks ([2-D](docs/benchmark.md), [3-D and cameras](docs/benchmark_3d.md)), options, findings, design notes, reading list |
 | `legacy/` | superseded experiments, kept for reference |

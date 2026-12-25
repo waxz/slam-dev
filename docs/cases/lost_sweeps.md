@@ -42,7 +42,7 @@ Faults at 4 to 5 start times on math-hard and stairs. **Harm** = distance from t
 
 ## What it does not fix
 - **Bad sweeps that match: solved in the next case, [match_quality.md](match_quality.md).** Noise, or a covered sensor at close walls (stairs, 20 s), can pass as a match and is not marked lost. Of five starts with 1 s of noise four end 1.5–4.7 m off, as before.
-- **Long losses.** After 3 s or more the walker is often too far from the prediction (over 1 m). That needs relocalisation.
+- **Long losses** (a little more frequent since `pre.voxel=0.5`: 2 instead of 4 of 8 cases of 3 s end within 0.5 m). After 3 s or more the walker is often too far from the prediction (over 1 m). That needs relocalisation.
 - **Stairs is slightly worse in small numbers:** 1 s of missing sweeps 0.03 / 0.06 → 0.07 / 0.17 m at two of four starts, 3 s of empty sweeps 0.07 / 0.11 → 0.13 / 0.18 m. This recording reacts to any small change by several centimetres (chapter 24), so four starts cannot tell noise from harm.
 - One start of math-hard (32 s, 1 s of noise): 3.5 → 4.7 m.
 - The edge of the pose graph that spans a loss keeps its normal weight.

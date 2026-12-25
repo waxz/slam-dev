@@ -79,13 +79,17 @@ struct VoxelPreprocessor : IPreprocessor {
   // stairwell), the voxel is refined in steps of 0.75, down to voxel_min.
   // Open scenes keep `voxel`.
   double voxel_min;
+  // The voxel at which the map has its configured spacing (default: `voxel`);
+  // below it the spacing shrinks along. Its own number, so that a coarser
+  // `voxel` for open scenes does not make the map of narrow ones finer.
+  double scale_ref;
   size_t target_n;
   mutable double last_scale = 1;
   double scale() const override { return last_scale; }
   explicit VoxelPreprocessor(const Params &p)
       : voxel(p.get("voxel", 0.3)), rmin(p.get("rmin", 0.8)),
         rmax(p.get("rmax", 25.0)), voxel_min(p.get("voxel_min", 0.1)),
-        target_n((size_t)p.get("target_n", 0)) {}
+        scale_ref(p.get("scale_ref", voxel)), target_n((size_t)p.get("target_n", 0)) {}
   void run(const Frame &f, Cloud &pts,
            std::vector<double> &frac) const override {
     Cloud c;
@@ -101,11 +105,11 @@ struct VoxelPreprocessor : IPreprocessor {
     }
     pts.clear();
     frac.clear();
-    last_scale = 1;
+    last_scale = std::min(1.0, voxel / scale_ref);
     auto keep = voxel_first(c, voxel);
     for (double v = 0.75 * voxel; keep.size() < target_n && v >= voxel_min;
          v *= 0.75)
-      keep = voxel_first(c, v), last_scale = v / voxel;
+      keep = voxel_first(c, v), last_scale = std::min(1.0, v / scale_ref);
     for (int i : keep) {
       pts.push_back(c[i]);
       frac.push_back(fr[i]);
