@@ -212,7 +212,7 @@ Lidar SLAM, 2 slow cores, math-hard: 95 % of the poses within 45 ms of the quick
 4. Late results go to their own time; the IMU is replayed.
 5. `odom → body` never jumps: record a loop closure and look at the largest step.
 6. The order of giving way is written, and tested with fewer cores.
-7. Memory after an hour, not after a minute: keyframe images are the first to grow.
+7. Memory after an hour, not after a minute. No such recording? Play one forwards, backwards in time (turns negated), forwards again: `vslam --laps 18`. Ours went from 9 GB in 26 minutes to 0.5 GB for the hour, by retiring keyframes where three older ones look the same way ([the case](https://github.com/waxz/slam-dev/blob/main/docs/cases/bounded_memory.md)). And look at the *error* of each lap: the same test showed a map that shrinks slowly, which no short walk had.
 8. Heat: the speed after 30 minutes, in the closed housing.
 9. The recording of the raw sensors runs beside it, or you will never find out why it failed.
 
@@ -227,5 +227,5 @@ Lidar SLAM, 2 slow cores, math-hard: 95 % of the poses within 45 ms of the quick
 |---|---|
 | project code | `lidar3d_slam/cpp/src/slam3d_fastmq.cc`, `vslam/cpp/src/vslam.cc` (live programs); `vslam/cpp/include/vs/odometry.hpp` (`begin_global`, `merge`: work merged at a fixed moment of the data; `carry`: the two frames), `vslam/cpp/include/vs/follow.hpp` |
 | experiments | `docs/realtime_design.md` (budgets, voxel test, CUDA); `docs/cases/gap_math_hard.md` (Voxel-SLAM, FAST-LIVO2); baselines in `waxz/voxelslam-dev`, `waxz/fastlivo2-dev` |
-| state | measured on a PC only. Level A and the two frames: in `vslam` (`docs/cases/smooth_pose.md`), delay simulated. Giving way: in `vslam` (`docs/cases/falling_behind.md`), on a PC made slow. Bounded memory: planned |
+| state | measured on a PC only. Level A and the two frames: in `vslam` (`docs/cases/smooth_pose.md`), delay simulated. Giving way: in `vslam` (`docs/cases/falling_behind.md`), on a PC made slow. Bounded memory: in `vslam` (`docs/cases/bounded_memory.md`); the scale over an hour is open |
 | what it changed | the budget is measured outdoors; the camera is no longer the next step for the lidar; per-plane uncertainty is a test, not a plan |

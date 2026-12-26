@@ -142,7 +142,7 @@ We have used the Freiburg logs (2-D), OpenLORIS, and Newer College 2021: six rec
 |---|---|---|---|---|---|---|
 | lidar + IMU: ours, with back end | 6.9 | 5.8 | 5.1 | 5.0 | **5.0** | 6.2 |
 | lidar + IMU: the best other | **6.8** | **5.6** | **4.6** | 5.6 | 6.0 | **4.8** |
-| stereo + IMU: ours | **9.0** | **10.9** | **11.5** | **46** | **6.9** | 8.0 |
+| stereo + IMU: ours | **8.0** | **11.0** | **12.0** | **49** | **7.1** | 8.6 |
 | stereo + IMU: ORB-SLAM3, better variant | 17 | 32 | 29 | 92 | 13 | 8 (2 of 3 crashed) |
 | lidar + camera + IMU: FAST-LIVO2 | 7.1 | 6.0 | 4.7 | 5.6 | 5.7 | 4.8 |
 

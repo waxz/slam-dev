@@ -25,6 +25,10 @@ struct Options {
   double start = 1.0;          // s of vision before the inertial state starts
   bool loops = true;           // recognise old places and correct the map
   bool global = true;          // after loops, adjust the whole map in the background
+  int most = 3;                // a keyframe that has so many older ones around it, looking the same way, is retired; 0: all are kept
+  int roomy = 150;             // while fewer keyframes than this are active, none is retired. Not more: two layers of one place pull at each other (docs/cases/bounded_memory.md)
+  int rest = 0;                // so many keyframes long one is left alone after its time in the window
+  double near_p = 1, near_r = 0.45;  // m, rad: "around it"
   double loop_gap = 10;        // s: younger keyframes are not an old place
   int loop_votes = 12;         // corners that look alike, to try a place
   int loop_inliers = 40;       // old patches that must fit in the new image, to believe it
@@ -303,6 +307,7 @@ private:
     for (int k = std::max(0, K - opt.window); k < K; ++k) ks.push_back(k);
     std::vector<std::pair<double, int>> far;
     for (int k = 0; k < K - opt.window; ++k) {
+      if (map.kfs[k].retired) continue;
       const Pose &A = map.kfs[k].T;
       const double d = (A.p - T.p).norm(), c = A.R.col(2).dot(T.R.col(2));
       if (d < 8 && c > 0.6) far.emplace_back(d + 5 * (1 - c), k);
@@ -651,6 +656,33 @@ private:
       return out;
     });
   }
+  int next_old = 1;  // the next keyframe to be looked at
+  void retire() {
+    int end = (int)map.kfs.size() - opt.window - 4 - opt.rest, active = map.active();
+    if (!waiting.empty()) end = std::min(end, waiting.front().kf - 8);
+    if (opt.most <= 0) return;
+    for (; next_old < end && active >= opt.roomy; ++next_old) {
+      const Keyframe &K = map.kfs[next_old];
+      int n = 0, ref = -1;
+      double best = 1e9;
+      for (int k = 0; k < next_old; ++k) {
+        const Keyframe &A = map.kfs[k];
+        if (A.retired || A.eye != K.eye) continue;
+        const double d = (A.T.p - K.T.p).norm();
+        if (d > opt.near_p || A.T.R.col(2).dot(K.T.R.col(2)) < std::cos(opt.near_r)) continue;
+        ++n;
+        if (d < best) best = d, ref = k;
+      }
+      if (n < opt.most) continue;
+      for (Edge &e : closed) {  // its loops go over to the neighbour
+        const Pose r = map.kfs[ref].T.inverse() * K.T;
+        if (e.a == next_old) e.a = ref, e.Z = r * e.Z;
+        if (e.b == next_old) e.b = ref, e.Z = e.Z * r.inverse();
+      }
+      map.retire(next_old, ref, frame), --active;
+      places.drop(next_old);
+    }
+  }
   bool old_places() {
     const double t = map.kfs.back().t;
     const std::vector<Found> found_ = waiting.front().found.get();
@@ -661,6 +693,7 @@ private:
       else ++put_off;
     }
     const bool found = close_loop(now, before, found_);
+    retire();  // (here nobody else reads `places`)
     if (!waiting.empty()) search();
     fresh_loops += found;
     if (opt.global && fresh_loops && !whole.valid() && t >= t_merge + 3) begin_global();
@@ -668,7 +701,7 @@ private:
   }
   // The adjustment of the whole map works on a copy. It is merged at a moment of the recording fixed when it starts (later for a larger map),
   // and waited for if need be: the result does not depend on the computer's speed.
-  struct Whole { std::vector<Pose> T; std::vector<double> rho, var; double ms; };
+  struct Whole { std::vector<Pose> T; std::vector<double> rho, var; double ms; int frame; };
   std::future<Whole> whole;
   double t_merge = -1e9;
   int fresh_loops = 0;
@@ -682,13 +715,16 @@ private:
     for (const Keyframe &k : map.kfs) {
       M->kfs.emplace_back();
       M->kfs.back().id = k.id, M->kfs.back().t = k.t, M->kfs.back().eye = k.eye, M->kfs.back().T = k.T, M->kfs.back().obs = k.obs;
+      M->kfs.back().retired = k.retired, M->kfs.back().ref = k.ref, M->kfs.back().rel = k.rel;
     }
-    const double n = map.kfs.size() / 400.0;
+    const double n = map.active() / 400.0;
     t_merge = map.kfs.back().t + 2 + 4 * n * n * n, fresh_loops = 0;
-    whole = std::async(std::launch::async, [M] {
+    whole = std::async(std::launch::async, [M, now = frame] {
       const auto a = std::chrono::steady_clock::now();
       M->adjust(1 << 30, 5, true);
+      M->follow();
       Whole w;
+      w.frame = now;
       for (const Keyframe &k : M->kfs) w.T.push_back(k.T);
       for (const Point &p : M->pts) w.rho.push_back(p.rho), w.var.push_back(p.var);
       w.ms = std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - a).count();
@@ -704,7 +740,9 @@ private:
       const Pose N = k < n ? w.T[k] : D * K.T;
       K.v = N.R * K.T.R.transpose() * K.v, K.T = Pose(orthonormal(N.R), N.p);
     }
-    for (size_t i = 0; i < w.rho.size(); ++i) map.pts[i].rho = w.rho[i], map.pts[i].var = w.var[i];
+    map.follow();
+    for (size_t i = 0; i < w.rho.size(); ++i)
+      if (map.pts[i].made < w.frame) map.pts[i].rho = w.rho[i], map.pts[i].var = w.var[i];  // (else: another point by now, or another keyframe's)
     for (size_t i = 0; i < closed.size(); ++i)
       if (Edge &e = closed[i]; e.b < n && i < loops_then) e.Z = map.kfs[e.a].T.inverse() * map.kfs[e.b].T;  // these loops are in the map now
     Pose E;
@@ -795,7 +833,13 @@ private:
     eye = map.kfs[now].eye;
     std::vector<char> in(map.pts.size(), 0);
     m.clear();
-    for (int k = std::max(0, old - 6); k <= std::min(before - 1, old + 6); ++k)
+    std::vector<int> around;  // the keyframe, and six on both sides that are still there
+    for (int k = old, n = 0; k >= 0 && n < 7; --k)
+      if (!map.kfs[k].retired) around.push_back(k), ++n;
+    std::reverse(around.begin(), around.end());
+    for (int k = old + 1, n = 0; k < before && n < 6; ++k)
+      if (!map.kfs[k].retired) around.push_back(k), ++n;
+    for (const int k : around)
       for (const Obs &o : map.kfs[k].obs) {
         if (o.pt < 0 || in[o.pt] || map.pts[o.pt].bad || map.pts[o.pt].kf >= before) continue;
         in[o.pt] = 1;
@@ -821,15 +865,20 @@ private:
     const Vec3 up = map.inertial ? Vec3(-map.gravity().normalized()) : Vec3(-Vec3::UnitY());
     const int last = (int)map.kfs.size() - 1;  // live: keyframes may have come after `now`
     const int now = closed.back().b, old = closed.back().a;
+    std::vector<int> node(last + 1, -1), who;  // retired keyframes are not in it
+    for (int k = 0; k <= last; ++k)
+      if (!map.kfs[k].retired) node[k] = (int)who.size(), who.push_back(k);
     std::vector<Edge> e;
     std::vector<size_t> unseen;  // links across stretches without images
     auto link = [&](int a, int b, double times) {
       const double d = (G[a].p - G[b].p).norm();
-      const bool blind = blind_kf[a] || blind_kf[b];
+      bool blind = blind_kf[a] || blind_kf[b];
+      const bool next = node[b] == node[a] + 1;  // for a link in time: what the retired ones between them went through
+      for (int k = a + 1; next && k < b; ++k) blind |= blind_kf[k];
       if (blind) unseen.push_back(e.size());
-      e.push_back({a, b, G[a].inverse() * G[b], times * (0.004 + 0.01 * d + (blind ? 0.1 : 0) + (b == a + 1 ? map.unseen(a, b) : 0)), times * (0.001 + (blind ? 0.003 : 0)), false});
+      e.push_back({node[a], node[b], G[a].inverse() * G[b], times * (0.004 + 0.01 * d + (blind ? 0.1 : 0) + (next ? map.unseen(a, b) : 0)), times * (0.001 + (blind ? 0.003 : 0)), false});
     };
-    for (int k = 1; k <= last; ++k) link(k - 1, k, 1);
+    for (size_t i = 1; i < who.size(); ++i) link(who[i - 1], who[i], 1);
     std::map<std::pair<int, int>, int> shared;
     for (const Point &p : map.pts)
       if (!p.bad)
@@ -837,17 +886,27 @@ private:
           if (q.first > p.kf + 1) ++shared[{p.kf, q.first}];
     for (auto &[k, n] : shared)
       if (n >= 15) link(k.first, k.second, 2);
-    e.insert(e.end(), closed.begin(), closed.end());
+    for (Edge q : closed)
+      if (q.a != q.b) q.a = node[q.a], q.b = node[q.b], e.push_back(q);
+    std::vector<Pose> A;
+    for (int k : who) A.push_back(G[k]);
     std::vector<Pose> N = G;
-    relax(N, e, up);
+    auto solve = [&](int iterations, double wide) {
+      std::vector<Pose> B = A;
+      relax(B, e, up, iterations, wide);
+      for (size_t i = 0; i < who.size(); ++i) N[who[i]] = B[i];
+      for (int k = 0; k <= last; ++k)
+        if (map.kfs[k].retired) N[k] = N[map.kfs[k].ref] * map.kfs[k].rel;
+    };
+    solve(10, 1);
     // The images have confirmed this loop. If the graph has set it aside all the same, then what lies between is wrong: a stretch without images (carried away
     // in the dark, or no IMU) is no evidence against it. Once more without those, and with the loop pulling first.
     auto off = [&]() -> Vec3 { return (N[old].inverse() * N[now]).p - closed.back().Z.p; };
     // (Live only: in a replay the next window adjustment comes in time, and the published numbers stay what they are.)
     if (was_live && off().norm() > 10 * closed.back().sp && !unseen.empty()) {
-      N = G, ++stubborn;
+      ++stubborn;
       for (const size_t i : unseen) e[i].sp = std::max(e[i].sp, 10.0), e[i].sy = std::max(e[i].sy, 1.0);
-      relax(N, e, up, 25, std::max(1.0, ((G[old].inverse() * G[now]).p - closed.back().Z.p).norm() / closed.back().sp / 3));
+      solve(25, std::max(1.0, ((G[old].inverse() * G[now]).p - closed.back().Z.p).norm() / closed.back().sp / 3));
     }
     return N;
   }
@@ -945,8 +1004,9 @@ private:
           if (!both && pair) continue;
           if (!both) rho = guess(u), var = 1;
           Point p;
-          p.id = (int)map.pts.size(), p.kf = K.id, p.u = u, p.ray = ray, p.rho = rho, p.var = var, p.last = frame;
-          map.pts.push_back(p);
+          p.id = (int)map.pts.size(), p.kf = K.id, p.u = u, p.ray = ray, p.rho = rho, p.var = var, p.last = p.made = frame;
+          if (map.spare.empty()) map.pts.push_back(p);
+          else p.id = map.spare.back(), map.spare.pop_back(), map.pts[p.id] = p;
           Obs &o = add(p.id, u, opt.sigma);
           if (both) o.stereo = true, o.ur = ur;
           out.tracks.push_back({(float)u.x(), (float)u.y(), 0});
@@ -959,6 +1019,7 @@ private:
       if (ladder.level > 0) map.soft_max = std::min(map.soft_max, 15);
       map.adjust(ladder.level > 1 ? std::min(opt.window, 5) : opt.window, ladder.level > 1 ? std::min(opt.iterations, 3) : opt.iterations);
       map.soft_max = keep_soft;
+      map.follow();
       if (opt.odom_ref > 0) carry(map.kfs[ref].T * A.inverse(), body().p);
     }
     if (opt.slant)

@@ -4,7 +4,7 @@
 
 **In short**
 - **Lidar + IMU:** no system wins everywhere. Ours is best on cloister and on math-hard among the runs that cover it; others are better on quad-hard and on the stairs.
-- **Stereo cameras + IMU:** ours is ahead of ORB-SLAM3 on five of six and level on the stairs. It is still up to ten times less accurate than a lidar.
+- **Stereo cameras + IMU:** ours is ahead of ORB-SLAM3 on five of six; on the stairs both have about 8 cm, where two of its three runs crashed. It is still up to ten times less accurate than a lidar.
 - **Lidar + camera + IMU:** we have no such system yet. With FAST-LIVO2 the camera brings 0.5 cm on math-hard and 0.3 on cloister, and nothing on the others.
 
 Position error in cm (ATE, RMSE), **median of three runs** unless marked. Bold: the lowest measured here in the column.
@@ -39,16 +39,17 @@ Position error in cm (ATE, RMSE), **median of three runs** unless marked. Bold: 
 
 | | quad-easy | quad-medium | quad-hard | math-hard | cloister | stairs |
 |---|---|---|---|---|---|---|
-| **vslam** (ours), final | **9.0** | **10.9** | **11.5** | **46** | **6.9** | **8.0** |
+| **vslam** (ours), final | **8.0** | **11.0** | **12.0** | **49** | **7.1** | 8.6 |
 | ORB-SLAM3 stereo + IMU, final | 17 | 32 | 47 | 92 | 13 | 8, two of three crashed |
 | ORB-SLAM3 stereo, final | 21 | 86 | 29 | lost, 29 % covered | 123 | lost, 27 % covered |
-| **vslam** (ours), live | **32** | **17** | **16** | **69** | **32** | **7** |
+| **vslam** (ours), live | **28** | **18** | **19** | **69** | **35** | **9** |
 | ORB-SLAM3 stereo + IMU, live | 134 | 560 | 109 | 140 | 174 | 140 |
 
 *Final:* the path after all loops and the adjustment of the whole map. *Live:* each pose as it was known at that moment, which is what a robot gets.
 
 - Same images, same corrected calibration for both. ORB-SLAM3 with the settings of its TUM-VI example, not tuned, played at real time.
-- Spread, ours: final 8.2–9.2, 9.9–11.0, 10.6–11.6, 46.2–47.5, 6.7–6.9, 7.3–9.6; live 26–36, 17–20, 15–17, 55–72, **15–37**, 7–10 (three values of `max_points`: 280, 300, 320).
+- Spread, ours: final 7.9–**17.3**, 10.6–11.2, 11.3–13.3, 47–59, 6.9–7.3, 6.9–12.2; live 27–33, 18–20, 15–24, 63–75, **13–40**, 7–12. Three values of `max_points` (280, 300, 320); quad-hard, math-hard and stairs ten.
+- *These are the numbers since the map is bounded* (26 December, [case](cases/bounded_memory.md)). Before, keeping every keyframe: 9.0, 10.9, 11.5, 46, 6.9, 8.0. The run with 17.3 is a map 0.4 % too small: an open problem, worse in walks of an hour.
 - Our settings were chosen on the first four and the stairs. **Cloister was held out:** program, settings and pass rule were fixed before its images were opened ([chapter 31](cookbook/31-visual-slam-in-practice.md), step 9).
 
 ## Lidar + camera + IMU

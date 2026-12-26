@@ -134,7 +134,7 @@ Spread, settings, commits and what the numbers do *not* show: **[docs/benchmark_
 
 | | quad-easy | quad-medium | quad-hard | math-hard | cloister (held out) | stairs |
 |---|---:|---:|---:|---:|---:|---:|
-| **vslam (ours)** | **9.0** | **10.9** | **11.5** | **46** | **6.9** | **8.0** |
+| **vslam (ours)** | **8.0** | **11.0** | **12.0** | **49** | **7.1** | 8.6 |
 | ORB-SLAM3 stereo + IMU | 17 | 32 | 47 | 92 | 13 | 8 (2 of 3 crashed) |
 | ORB-SLAM3 stereo | 21 | 86 | 29 | lost | 123 | lost |
 
@@ -149,8 +149,8 @@ Spread, settings, commits and what the numbers do *not* show: **[docs/benchmark_
 ¹ One run. ² Aborts 6 s before the end; 97 % scored. ³ Covers 88 % (Newer College) or 57 % (Hilti) of the walk; over the same 88 % its final path has 4.38, slam3d 4.96 and 4.92 with back end.
 
 - **No lidar system wins everywhere**, and most differences on the quads are millimetres. GLIM's published numbers (4.3 on quad-hard, 4.8 on math-hard, 4.6 on stairs) are lower than ours on those three.
-- **Cameras alone** are 1.3 to 9 times less accurate here than the lidar.
-- **slam3d and vslam were developed on some of these recordings.** Only cloister was kept back for vslam. On the stairs, differences under 2 cm mean little.
+- **Cameras alone** are 1.2 to 10 times less accurate here than the lidar.
+- **slam3d and vslam were developed on some of these recordings.** Cloister was kept back for vslam until its test of 25 December (6.9 cm). On the stairs, differences under 2 cm mean little.
 
 ## Benchmark: 2-D SLAM
 

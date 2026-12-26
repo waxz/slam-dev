@@ -24,6 +24,9 @@ struct Keyframe {
   Vec3 v = Vec3::Zero(), bg = Vec3::Zero(), ba = Vec3::Zero();  // of the IMU, in the world
   Vec9 nav_var = Vec9::Zero();                                  // their variances after the last adjustment
   std::vector<Imu> imu;                                         // from the keyframe before to this one
+  bool retired = false;  // nothing is left of it but its place, fixed to keyframe `ref`: T = T_ref rel
+  int ref = -1;
+  Pose rel;
 };
 struct Point {
   int id = 0, kf = 0;  // the keyframe it is a direction of
@@ -36,6 +39,7 @@ struct Point {
   std::vector<std::pair<int, int>> seen;  // (keyframe, index in its obs)
   int hits = 0, misses = 0, last = -1;    // frames in which it was matched / should have been; the last one
   int age = 0;                            // frames in a row
+  int made = 0;                           // the frame in which it came into being, or was given to another keyframe
   bool bad = false;
 };
 struct Map {
@@ -60,8 +64,12 @@ struct Map {
   // How far the way between two keyframes may be off because no image was seen for long: the IMU's error grows with the square of the time.
   // Keyframes are at most a second apart otherwise.
   double unseen(int a, int b) const {
-    const double t = std::max(0.0, std::abs(kfs[a].t - kfs[b].t) - 1.5);
-    return 0.03 * t * t;
+    double s = 0;  // step by step: between two there may be retired ones
+    for (int k = std::min(a, b); k < std::max(a, b); ++k) {
+      const double t = std::max(0.0, std::abs(kfs[k].t - kfs[k + 1].t) - 1.5);
+      s += 0.03 * t * t;
+    }
+    return s;
   }
   bool pairs(int k) const {  // does the keyframe have stereo points?
     int n = 0;
@@ -84,6 +92,59 @@ struct Map {
     return T.R.transpose() * (A.R * p.ray + p.rho * (A.p - T.p));
   }
   Vec3 right(const Vec3 &q, double rho) const { return rig.T10.R * q + rho * rig.T10.p; }
+  // After keyframes have moved: the retired ones with them.
+  void follow() {
+    for (Keyframe &k : kfs)
+      if (k.retired) k.T = kfs[k.ref].T * k.rel;
+  }
+  std::vector<int> spare;  // points that nobody refers to any more: their places are used again
+  // Keyframe k gives up everything but its place, which is fixed to `ref`. Points that began in it go on from another keyframe that sees them, if one does.
+  void retire(int k, int ref, int frame) {
+    Keyframe &K = kfs[k];
+    for (int i = 0; i < (int)K.obs.size(); ++i) {
+      if (K.obs[i].pt < 0) continue;
+      Point &p = pts[K.obs[i].pt];
+      p.seen.erase(std::remove(p.seen.begin(), p.seen.end(), std::make_pair(k, i)), p.seen.end());
+      if (p.kf == k && !p.bad) {
+        const std::pair<int, int> *best = nullptr;
+        double near = 0;
+        for (auto &q : p.seen) {  // where it is seen largest; a stereo match counts more
+          const Obs &o = kfs[q.first].obs[q.second];
+          const Vec3 x = at(p, kfs[q.first].T);
+          if (x.z() < 0.1 * x.norm()) continue;
+          const double c = (o.stereo ? 2 : 1) / (x.norm() * o.s);
+          if (c > near) near = c, best = &q;
+        }
+        if (best) {
+          Keyframe &N = kfs[best->first];
+          const Obs &o = N.obs[best->second];
+          const Vec3 x = at(p, N.T);
+          const double m = x.norm();
+          if (!p.n.isZero()) {  // the plane n . x = 1, carried over
+            const Pose R = K.T.inverse() * N.T;
+            const Vec3 a = p.n * (p.rho / p.ray.dot(p.n));
+            const double d = 1 - a.dot(R.p);
+            p.n = d > 1e-3 ? Vec3(R.R.transpose() * a / d) : Vec3(Vec3::Zero());
+          }
+          p.kf = best->first, p.u = o.u, p.ray = rig.cam[N.eye].ray(o.u), p.rho /= m, p.var /= m * m, p.made = frame;
+          if (!p.n.isZero() && !(p.ray.dot(p.n) > 1e-6)) p.n.setZero();
+        }
+        if (!best) p.bad = true;
+      }
+      // seen by one keyframe with one eye: nothing holds its distance
+      if (p.seen.size() == 1 && !kfs[p.seen[0].first].obs[p.seen[0].second].stereo) p.bad = true;
+      if (p.bad) {
+        for (auto &q : p.seen) kfs[q.first].obs[q.second].pt = -1;
+        std::vector<std::pair<int, int>>().swap(p.seen);
+        spare.push_back(p.id);
+      }
+    }
+    std::vector<Obs>().swap(K.obs), Pyramid().swap(K.im), std::vector<Imu>().swap(K.imu);
+    for (Keyframe &q : kfs)
+      if (q.retired && q.ref == k) q.ref = ref, q.rel = kfs[ref].T.inverse() * q.T;
+    K.retired = true, K.ref = ref, K.rel = kfs[ref].T.inverse() * K.T;
+  }
+  int active() const { return (int)std::count_if(kfs.begin(), kfs.end(), [](const Keyframe &k) { return !k.retired; }); }
   Vec3 world(const Point &p) const { return kfs[p.kf].T * (p.ray / p.rho); }
   void remove_obs(int kf, int i) {
     Obs &o = kfs[kf].obs[i];
@@ -166,11 +227,12 @@ struct Map {
       if ((int)older.size() > soft_max) older.resize(soft_max);
       for (auto &q : older) order.push_back(q.second);
       std::sort(order.begin(), order.end());
-      for (int k = first; k < K; ++k) order.push_back(k);
+      for (int k = first; k < K; ++k)
+        if (!kfs[k].retired) order.push_back(k);  // (none in the window)
       for (size_t i = 0; i < order.size(); ++i) slots[order[i]] = (int)i;
     }
     rep.poses = (int)order.size();
-    const int soft = rep.poses - (K - first), nav0 = first - 1, navs = inertial ? K - nav0 : 0, at_nav = 6 * rep.poses, at_g = at_nav + 9 * navs;
+    const int soft = (int)std::count_if(order.begin(), order.end(), [&](int k) { return k < first; }), nav0 = first - 1, navs = inertial ? K - nav0 : 0, at_nav = 6 * rep.poses, at_g = at_nav + 9 * navs;
     const int np = at_g + (inertial ? 2 : 0);
     std::vector<Preint> pre;  // from keyframe nav0 + i to the next
     for (int i = 0; i + 1 < navs; ++i) pre.emplace_back(kfs[nav0 + i + 1].imu, kfs[nav0 + i].bg, kfs[nav0 + i].ba, noise);
@@ -190,7 +252,7 @@ struct Map {
     }
     std::vector<Vec3> down;
     if (everything && this->inertial)
-      for (int k = first; k < K; ++k) down.push_back(kfs[k].T.R.transpose() * gravity().normalized());
+      for (int k : order) down.push_back(kfs[k].T.R.transpose() * gravity().normalized());
     std::vector<Pose> prior;
     for (int i = 0; i < soft; ++i) prior.push_back(kfs[order[i]].T);
     struct Tie { int a, b; Pose Z; double wp, wr; };
@@ -321,7 +383,7 @@ struct Map {
         g.segment<3>(6 * i) += wr * er, g.segment<3>(6 * i + 3) += wp * ep;
       }
       for (size_t i = 0; i < down.size(); ++i) {  // gravity from here, within half a degree
-        const Vec3 q = kfs[first + i].T.R.transpose() * gravity().normalized(), e = q - down[i];
+        const Vec3 q = kfs[order[i]].T.R.transpose() * gravity().normalized(), e = q - down[i];
         const Mat3 J = hat(q);
         const double w = 1 / (0.01 * 0.01);
         cost += w * e.squaredNorm();

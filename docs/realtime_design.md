@@ -105,7 +105,7 @@ Cores on an RK3588: A76 #1 level B lidar, #2 level B camera, #3 level C, #4 free
 | R0 | both programs on the board: time per part, memory, heat after 30 minutes | `slam3d` 95 % under 80 ms outdoors, `vslam` at 10 Hz 95 % under 80 | **an RK3588 board** |
 | R1 | `map -> odom` apart from `odom -> body`; level A from the IMU. **Done for `vslam`** ([case](cases/smooth_pose.md)); `slam3d` gives out `map -> odom`, its level A waits for R4 | no step in `odom` over 2 cm at any loop: **15 mm**; A at 200 Hz, under 1 ms: **0.03 ms** | |
 | R2 | the ladder of rule 5, tested on a slow board made of cgroups (`scripts/arm`). **Done** ([case](cases/falling_behind.md)) | never more than one item waiting; accuracy within 20 % on 2 cores three times slower: **at most +18 %**, 95 % of the poses under 160 ms old | |
-| R3 | bounded memory | under 1.5 GB on one hour of repeated recordings, same accuracy | |
+| R3 | bounded memory. **Memory done** ([case](cases/bounded_memory.md)): 0.5 GB for an hour, before 9 GB after 26 minutes; on the slow board too. **Open:** there the map shrinks by up to 0.8 % | under 1.5 GB on one hour of repeated recordings, same accuracy | |
 | R3b | planes with uncertainty in `slam3d` (own code, from the paper) | stairs and quad-hard at FAST-LIVO2's level, nothing worse, **confirmed on a recording not used before** | |
 | R4 | lidar and image patches in one filter (= L3) | no worse than `slam3d` anywhere, better where the lidar is weak; 95 % under 70 ms on the board | R0, L2 |
 | R5 | save, load, find itself | 20 random starts in a mapped place: right within 5 s, none wrong | |

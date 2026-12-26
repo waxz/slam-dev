@@ -56,6 +56,8 @@ vslam/cpp/build/vslam REC.cam --out /some/folder/run1        # run1.live.txt (po
 python vslam/tools/score.py REC.cam /some/folder/run1        # needs numpy
 ```
 
+**Long walks:** where three older keyframes stand within 1 m and look the same way, a keyframe is retired once more than 150 are active: it keeps its place and gives up the rest. An hour in one courtyard takes 0.5 GB. `--set most=0` keeps everything. `--laps N` makes a long walk from a short `.cam`. [Measured](../docs/cases/bounded_memory.md); open: over an hour the scale may creep by up to 0.8 %.
+
 **For a robot:** `run1.odom.txt` holds a pose and velocity per IMU sample (stamp, place, quaternion x y z w, velocity, age of the last image result) in a frame that no loop moves, and `run1.map_odom.txt` that frame's place in the map, whenever it changes. Results count as 50 ms late (`--delay MS`); steps fade out (`--fade S`). In a program of your own: `Follower` in `cpp/include/vs/follow.hpp`, fed with `odom_nav()` and `odom_gravity()`. [How well it works](../docs/cases/smooth_pose.md).
 
 **Too slow a computer** (`--speed 1`, or a live source): one image waits at most, loops and the whole map are taken when they are ready, and the window adjustment shrinks when keyframes take over 0.1 s (`--set budget=S`). The summary counts it: `skipped`, `age_ms` (median, 95 %, worst), `keyframes_by_level`. `--all`: every image, however late. Played as fast as possible (the default) nothing is left out. [Measured](../docs/cases/falling_behind.md) with `scripts/arm/arm.sh 2 3 2G vslam ...`: like two cores three times slower, with 2 GB.

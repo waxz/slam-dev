@@ -1,4 +1,4 @@
-# 25. Case studies: twenty-eight failures and what found them
+# 25. Case studies: twenty-nine failures and what found them
 
 *Level: all. Every case is from this project, with its numbers and its report.*
 
@@ -185,6 +185,13 @@ Read each as a detective story: symptom, what we believed, the test, the truth.
 - **Symptom:** the pose on one slow core was 0.15 s old in one run and 0.55 s in the next.
 - **Truth:** three jobs ran side by side the second time. Accuracy hardly noticed; time did.
 - **Lesson:** time is measured alone, accuracy may be measured in company. Write down which it was. ([Chapter 33](33-slam-in-real-time.md))
+
+### 29. The cure that was one run
+- **Symptom:** a visual map that shrinks over an hour, by 0.5 %. Retiring old keyframes early: 0.1 %, for the whole hour. Cause found, one would think, and it was written down so.
+- **Test:** the same program on a slower computer: 0.8 %.
+- **Truth:** the map has two states, right or too small, and falls into one of them in the second lap. One run shows one state. What decides is not known yet.
+- **How it had stayed hidden:** no test was longer than five minutes. The first version *without* the change had it too.
+- **Lesson:** when results come in two groups, one run per variant says nothing about the variant. Count how often each group occurs. (`docs/cases/bounded_memory.md`)
 
 ## The pattern
 

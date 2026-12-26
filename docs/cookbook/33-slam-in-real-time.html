@@ -555,7 +555,7 @@
 <li>Late results go to their own time; the IMU is replayed.</li>
 <li><code>odom → body</code> never jumps: record a loop closure and look at the largest step.</li>
 <li>The order of giving way is written, and tested with fewer cores.</li>
-<li>Memory after an hour, not after a minute: keyframe images are the first to grow.</li>
+<li>Memory after an hour, not after a minute. No such recording? Play one forwards, backwards in time (turns negated), forwards again: <code>vslam --laps 18</code>. Ours went from 9 GB in 26 minutes to 0.5 GB for the hour, by retiring keyframes where three older ones look the same way (<a href="https://github.com/waxz/slam-dev/blob/main/docs/cases/bounded_memory.md">the case</a>). And look at the <em>error</em> of each lap: the same test showed a map that shrinks slowly, which no short walk had.</li>
 <li>Heat: the speed after 30 minutes, in the closed housing.</li>
 <li>The recording of the raw sensors runs beside it, or you will never find out why it failed.</li>
 </ol>
@@ -580,7 +580,7 @@
 </tr>
 <tr>
 <td>state</td>
-<td>measured on a PC only. Level A and the two frames: in <code>vslam</code> (<code>docs/cases/smooth_pose.md</code>), delay simulated. Giving way: in <code>vslam</code> (<code>docs/cases/falling_behind.md</code>), on a PC made slow. Bounded memory: planned</td>
+<td>measured on a PC only. Level A and the two frames: in <code>vslam</code> (<code>docs/cases/smooth_pose.md</code>), delay simulated. Giving way: in <code>vslam</code> (<code>docs/cases/falling_behind.md</code>), on a PC made slow. Bounded memory: in <code>vslam</code> (<code>docs/cases/bounded_memory.md</code>); the scale over an hour is open</td>
 </tr>
 <tr>
 <td>what it changed</td>

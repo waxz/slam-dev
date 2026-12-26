@@ -146,8 +146,46 @@ static void test_faults() {
     CHECK(ones == (f.kind == "right"));
   }
 }
+// Round after round in one room: the map must stop growing, stay whole, and stay right.
+static void test_retire() {
+  const Rig r = rig();
+  const double dt = 1 / 15.0;
+  size_t active[2], points[2];
+  double err[2] = {0, 0};
+  for (const int with : {0, 1}) {
+    StereoOdometry vo(r);
+    vo.opt.loop_gap = 5, vo.opt.most = with ? 3 : 0, vo.opt.roomy = 20;
+    for (int k = 0; k < 760; ++k) {  // four rounds
+      const Record q = shot(r, k, dt);
+      vo.process(q);
+      if (k > 380) err[with] = std::max(err[with], ((path(0).inverse() * path(q.t) * r.T0i).inverse() * vo.body()).p.norm());
+    }
+    vo.finish_map(true);
+    const Map &m = vo.map;
+    active[with] = m.active(), points[with] = m.pts.size() - m.spare.size();
+    for (const Keyframe &K : m.kfs) {
+      if (K.retired) {
+        CHECK(K.obs.empty() && K.im.empty() && K.ref >= 0 && !m.kfs[K.ref].retired);
+        CHECK(((m.kfs[K.ref].T * K.rel).inverse() * K.T).p.norm() < 1e-9);
+      }
+      for (int i = 0; i < (int)K.obs.size(); ++i)
+        if (const int id = K.obs[i].pt; id >= 0) CHECK(std::count(m.pts[id].seen.begin(), m.pts[id].seen.end(), std::make_pair(K.id, i)) == 1);
+    }
+    for (const Point &p : m.pts)
+      for (auto &q : p.seen) CHECK(!m.kfs[q.first].retired && m.kfs[q.first].obs[q.second].pt == p.id);
+    for (const Point &p : m.pts)
+      if (!p.bad && !p.seen.empty()) CHECK(!m.kfs[p.kf].retired && p.rho > 0);
+    double path_err = 0;
+    for (auto &q : vo.trail) path_err = std::max(path_err, ((path(0).inverse() * path(q.t) * r.T0i).inverse() * vo.corrected(q)).p.norm());
+    std::printf("four rounds, %s: %zu of %zu keyframes left, %zu points; at most %.3f m off from the second round on, corrected path %.3f\n", with ? "retiring" : "keeping all", active[with], m.kfs.size(), points[with], err[with], path_err);
+    CHECK(path_err < 0.08);
+  }
+  CHECK(active[1] < 0.6 * active[0] && points[1] < points[0] && err[1] < err[0] + 0.02);
+}
+
 int main() {
   test_graph();
+  test_retire();
   test_places();
   test_dark_walk();
   test_faults();

@@ -66,6 +66,18 @@ public:
     for (int i = 0; i < l.d.rows; ++i)
       for (int t = 0; t < T; ++t) table[t][key(l.d.ptr(i), t)].emplace_back(id, i);
   }
+  void drop(int id) {  // forget an image
+    Looks &l = all[id];
+    for (int i = 0; i < l.d.rows; ++i)
+      for (int t = 0; t < T; ++t) {
+        const auto b = table[t].find(key(l.d.ptr(i), t));
+        if (b == table[t].end()) continue;
+        auto &v = b->second;
+        v.erase(std::remove_if(v.begin(), v.end(), [&](auto &q) { return q.first == id; }), v.end());
+        if (v.empty()) table[t].erase(b);
+      }
+    l = Looks();
+  }
   // Images before `before`, by the number of corners that look alike, with their neighbours' help; best first.
   std::vector<std::pair<int, int>> find(const Looks &l, int before, int most = 45) const {
     std::vector<int> votes(std::max(0, before), 0), stamp(votes.size(), -1);

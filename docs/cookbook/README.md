@@ -6,7 +6,7 @@ From "what is a pose?" to open research problems, in 33 chapters: lidar and came
 - **Everything runs.** Each result quoted from the book's own code is printed by a program in [`code/`](code/), using only NumPy, SciPy and Matplotlib.
 - **Real data.** A complete 2-D SLAM (200 lines) maps the Intel lab to 1.8 cm. A 3-D lidar-inertial odometry (170 lines) follows a person up a staircase to 7 cm.
 - **Papers against code.** For the well-known systems we read both, and list where they differ.
-- **Failures.** [Chapter 25](25-case-studies.md): twenty-eight of ours, with what we wrongly believed first.
+- **Failures.** [Chapter 25](25-case-studies.md): twenty-nine of ours, with what we wrongly believed first.
 
 ## The book and the project mirror each other
 

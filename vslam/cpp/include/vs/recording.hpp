@@ -71,8 +71,41 @@ struct Record {  // a stereo pair and the IMU samples since the last one
 class CamReader {
   std::ifstream f;
   std::unique_ptr<BagSource> bag;  // or straight from a bag
+  // A long walk from a short one: forwards, backwards in time (the turns reversed; gravity and accelerations stay), forwards ...
+  struct At { double t; uint64_t pos; uint32_t size; uint8_t kind, cam; };
+  std::vector<At> all;
+  std::vector<std::pair<double, uint32_t>> plan;  // of this lap: new time, record
+  size_t step = 0;
+  int lap = 0, laps = 1;
+  double shift = 0;  // IMU clock minus the images'
+  Vec3 bias = Vec3::Zero();
+  bool walk(RawRecord &r) {
+    while (step == plan.size()) {
+      if (lap == laps) return false;
+      const double a = all.front().t, b = all.back().t, d = b - a;
+      plan.clear(), step = 0;
+      for (uint32_t i = 0; i < all.size(); ++i) {
+        const double o = all[i].kind == 2 ? shift : 0, x = all[i].t - o - a;  // the moment, by the images' clock
+        plan.emplace_back(a + lap * d + (lap % 2 ? d - x : x) + o, i);
+      }
+      std::sort(plan.begin(), plan.end(), [&](auto &p, auto &q) { return p.first != q.first ? p.first < q.first : all[p.second].cam < all[q.second].cam; });
+      ++lap;
+    }
+    const At &q = all[plan[step].second];
+    r.kind = q.kind, r.cam = q.cam, r.t = plan[step++].first, r.data.resize(q.size);
+    f.clear(), f.seekg((std::streamoff)q.pos);
+    if (!f.read(r.data.data(), q.size)) return false;
+    if (q.kind == 2 && lap % 2 == 0) {
+      double g[3];
+      std::memcpy(g, r.data.data(), 24);
+      for (int i = 0; i < 3; ++i) g[i] = -(g[i] - bias[i]) + bias[i];
+      std::memcpy(r.data.data(), g, 24);
+    }
+    return true;
+  }
   bool raw(RawRecord &r) {
     if (bag) return bag->next(r);
+    if (laps > 1) return walk(r);
     struct { uint8_t kind, cam; uint16_t zero; uint32_t size; double t; } h;
     if (!f.read((char *)&h, 16)) return false;
     r.kind = h.kind, r.cam = h.cam, r.t = h.t, r.data.resize(h.size);
@@ -118,6 +151,14 @@ public:
     char m[8] = {0};
     f.read(m, 8);
     if (!f || std::memcmp(m, "CAM1", 4)) throw std::runtime_error(path + ": not a CAM1 recording");
+  }
+  void repeat(int n, double imu_minus_cam, const Vec3 &gyro_bias) {
+    if (bag) throw std::runtime_error("--laps needs a .cam");
+    laps = n, shift = imu_minus_cam, bias = gyro_bias;
+    struct { uint8_t kind, cam; uint16_t zero; uint32_t size; double t; } h;
+    while (f.read((char *)&h, 16)) all.push_back({h.t, (uint64_t)f.tellg(), h.size, h.kind, h.cam}), f.seekg(h.size, std::ios::cur);
+    while (!all.empty() && all.back().kind != 1) all.pop_back();  // from an image to an image
+    while (!all.empty() && all.front().kind != 1) all.erase(all.begin());
   }
   bool next(Record &r) {
     if (take(r)) return true;
