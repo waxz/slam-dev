@@ -387,10 +387,80 @@
 </ul>
 <p><strong>Tools:</strong> <a href="https://github.com/MichaelGrupp/evo">evo</a> (metrics and plots; KITTI, TUM, EuRoC, bags), <a href="https://github.com/contagon/evalio">evalio</a> (lidar-inertial systems on many datasets), <a href="https://github.com/VSLAM-LAB/VSLAM-LAB">VSLAM-LAB</a> (the same for cameras), the KITTI devkit. Test any tool on a trajectory with a known error first.</p>
 <h2 id="8-where-this-project-stands">8. Where this project stands</h2>
-<p>We have used the Freiburg logs (2-D), OpenLORIS, and Newer College 2021: five recordings, one campus, one lidar type, one kind of motion. Two of the five served once as a blind test. We have never entered a hidden-truth benchmark, so our claim is &quot;level with FAST-LIO2 and GLIM <em>on this set</em>&quot;, not more.</p>
+<p>We have used the Freiburg logs (2-D), OpenLORIS, and Newer College 2021: six recordings, one campus, one lidar type, one kind of motion. We have never entered a hidden-truth benchmark.</p>
+<p><strong>Our own benchmark</strong> (<a href="https://github.com/waxz/slam-dev/blob/main/docs/benchmark_3d.md">full tables</a>): eight systems, one scoring function, medians of three runs, position error in cm:</p>
+<div class="table"><table>
+<thead>
+<tr>
+<th></th>
+<th>quad-easy</th>
+<th>quad-medium</th>
+<th>quad-hard</th>
+<th>math-hard</th>
+<th>cloister</th>
+<th>stairs</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td>lidar + IMU: ours, with back end</td>
+<td>6.9</td>
+<td>5.8</td>
+<td>5.1</td>
+<td>5.0</td>
+<td><strong>5.0</strong></td>
+<td>6.2</td>
+</tr>
+<tr>
+<td>lidar + IMU: the best other</td>
+<td><strong>6.8</strong></td>
+<td><strong>5.6</strong></td>
+<td><strong>4.6</strong></td>
+<td>5.6</td>
+<td>6.0</td>
+<td><strong>4.8</strong></td>
+</tr>
+<tr>
+<td>stereo + IMU: ours</td>
+<td><strong>9.0</strong></td>
+<td><strong>10.9</strong></td>
+<td><strong>11.5</strong></td>
+<td><strong>46</strong></td>
+<td><strong>6.9</strong></td>
+<td>8.0</td>
+</tr>
+<tr>
+<td>stereo + IMU: ORB-SLAM3, better variant</td>
+<td>17</td>
+<td>32</td>
+<td>29</td>
+<td>92</td>
+<td>13</td>
+<td>8 (2 of 3 crashed)</td>
+</tr>
+<tr>
+<td>lidar + camera + IMU: FAST-LIVO2</td>
+<td>7.1</td>
+<td>6.0</td>
+<td>4.7</td>
+<td>5.6</td>
+<td>5.7</td>
+<td>4.8</td>
+</tr>
+</tbody>
+</table></div>
+<p>What making it taught us, beyond the numbers:</p>
+<ul>
+<li><em>No lidar system wins everywhere.</em> Whoever shows one recording can show any winner.</li>
+<li><em>Broken runs score.</em> A crash left half a line, and the half line was scored (chapter 25, case 26). Demand that a run ends, and say what share of the way it covers.</li>
+<li><em>A setting can be ignored in silence:</em> one system's own file for this very dataset has section names that its program no longer reads.</li>
+<li><em>Repeat runs:</em> some programs repeat to the last digit, others differ by centimetres. Three runs, median and range.</li>
+<li><em>Accuracy and time are two benchmarks.</em> The second is in chapter 33, section 11, with its own rules.</li>
+</ul>
+<p>So the claim is &quot;level with the good ones <em>on this set</em>&quot;, not more.</p>
 <p>Suggested order, by what each would teach (downloads need the owner's agreement: the disk is nearly full):</p>
 <ol>
-<li><strong>Newer College cloister:</strong> the same sensor in an unseen place. 16 GB. <em>Used on 25 December 2026 for the cameras (chapter 31, step 9); for the lidar still unopened.</em></li>
+<li><strong>Newer College cloister:</strong> the same sensor in an unseen place. 16 GB. <em>Used since 25 December 2026, for cameras and lidar.</em></li>
 <li><strong>NTU VIRAL,</strong> one flight: another lidar (16 beams), a drone, a truth not made by lidar. 4–9 GB.</li>
 <li><strong>Hilti 2022,</strong> one bag: surveyed points at the millimetre level. From 6 GB.</li>
 <li><strong>GrandTour,</strong> one mission: legs. The robot we also simulate.</li>
@@ -412,7 +482,7 @@
 </tr>
 <tr>
 <td>experiments</td>
-<td>Newer College against published numbers: <code>lidar3d_slam/README.md</code></td>
+<td>eight systems on six recordings: <code>docs/benchmark_3d.md</code>; against published numbers: <code>lidar3d_slam/README.md</code></td>
 </tr>
 <tr>
 <td>what it changed</td>

@@ -28,7 +28,7 @@ Check: `python docs/cookbook/code/check_mirror.py` finds dead links, missing Mir
 | 13 lidar-inertial | `lidar3d_slam/cpp/src/slam3d.cc`, `lidar3d_slam/cpp/src/slam3d_fastmq.cc` | `docs/glim_lessons.md` | in use |
 | 15–20 cameras | – | demos; real stereo data in chapter 31 | next stage of the project |
 | 21 splats | – (trials outside the repository) | InstantGS with the poses of `vslam/cpp`: chapter 21, "Under a second" | 0.83 s on 8 GB; not in the web UI yet |
-| 33 real time | `lidar3d_slam/cpp/src/slam3d_fastmq.cc`, `vslam/cpp/include/vs/odometry.hpp` | `docs/realtime_design.md`, `docs/cookbook/code/ch33_realtime.py` | measured on a PC; the three levels run in the visual SLAM (`docs/cases/smooth_pose.md`), no ARM board yet |
+| 33 real time | `lidar3d_slam/cpp/src/slam3d_fastmq.cc`, `vslam/cpp/include/vs/odometry.hpp` | `docs/realtime_design.md`, `docs/cookbook/code/ch33_realtime.py` | measured on a PC; the three levels run in the visual SLAM (`docs/cases/smooth_pose.md`), and give way on a computer made slow (`docs/cases/falling_behind.md`, `scripts/arm`); no ARM board yet |
 | 16, 31 visual SLAM in practice | `vslam/cpp/` (`patch.hpp`, `map.hpp`, `imu.hpp`, `place.hpp`, `graph.hpp`, `odometry.hpp`), `vslam/tools/score.py`, `vslam/vso.py` (baseline: `orbslam3-dev`) | `docs/cookbook/code/ch31_stereo_vo.py`, `docs/cookbook/code/ch31_stereo_calib.py` | stereo + IMU with loops and global adjustment runs, better than ORB-SLAM3 on the five recordings; faults survived; passed on a recording never seen |
 | 32 calibration | `vslam/tools/calib.py`, `vslam/cpp/include/vs/camera.hpp` | `vslam/tests/test_calib.py` | in use |
 | 22 robust | `lidar3d_slam/cpp/include/l3d/backend.hpp` | – | gates only |
@@ -52,6 +52,8 @@ Check: `python docs/cookbook/code/check_mirror.py` finds dead links, missing Mir
 8. Chapter 21: a splat map that refreshes beside the running SLAM.
 
 ## What experiments have already changed in the book
+- Fewer points do not make tracking faster, but slower and wrong; the order of giving way is measured, not guessed (33).
+- Two ways to lose a right loop show only when its result is late (25, 33).
 - Gravity is constant, its estimate is not: enforced at once, it turned the pose by 4.7° (25, 33).
 - A loop's correction arrives in two parts; the second, with the next window adjustment, was up to 57 cm (33).
 - Splats need not be offline: under a second on 8 GB, with a SLAM's own poses (21).

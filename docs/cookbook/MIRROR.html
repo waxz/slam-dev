@@ -173,7 +173,7 @@
 <td>33 real time</td>
 <td><code>lidar3d_slam/cpp/src/slam3d_fastmq.cc</code>, <code>vslam/cpp/include/vs/odometry.hpp</code></td>
 <td><code>docs/realtime_design.md</code>, <code>docs/cookbook/code/ch33_realtime.py</code></td>
-<td>measured on a PC; the three levels run in the visual SLAM (<code>docs/cases/smooth_pose.md</code>), no ARM board yet</td>
+<td>measured on a PC; the three levels run in the visual SLAM (<code>docs/cases/smooth_pose.md</code>), and give way on a computer made slow (<code>docs/cases/falling_behind.md</code>, <code>scripts/arm</code>); no ARM board yet</td>
 </tr>
 <tr>
 <td>16, 31 visual SLAM in practice</td>
@@ -260,6 +260,8 @@
 </ol>
 <h2 id="what-experiments-have-already-changed-in-the-book">What experiments have already changed in the book</h2>
 <ul>
+<li>Fewer points do not make tracking faster, but slower and wrong; the order of giving way is measured, not guessed (33).</li>
+<li>Two ways to lose a right loop show only when its result is late (25, 33).</li>
 <li>Gravity is constant, its estimate is not: enforced at once, it turned the pose by 4.7° (25, 33).</li>
 <li>A loop's correction arrives in two parts; the second, with the next window adjustment, was up to 57 cm (33).</li>
 <li>Splats need not be offline: under a second on 8 GB, with a SLAM's own poses (21).</li>

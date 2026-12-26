@@ -314,6 +314,9 @@ An estimator can be right and its program wrong. All of these happened to us:
 | results gone after a restart | they were in `/tmp` | a folder of their own |
 | fast as a benchmark, late on the robot | mean time is fine, the slowest image is not | plot time per image; spread keyframe work over the next images |
 | the pose is right, but seconds old | a queue that keeps every sweep | one item, the newest; only the IMU keeps all ([chapter 33](33-slam-in-real-time.md)) |
+| fewer points make it slower | weak tracking makes more keyframes, and those are the work | save in the adjustment first ([chapter 33](33-slam-in-real-time.md), section 6) |
+| a loop is accepted and changes nothing, or is undone seconds later | a link that claims too much (dark, no IMU); a result computed on an older copy of the map | print how far each loop moves the pose; slow the background down in a test (case 27) |
+| a test fails now and then | a race, or a result that comes late | make the delay permanent until it always fails |
 | error grows with speed, not with distance | a late result used as if it were new | put it at its own time, replay the IMU |
 | the robot jerks when the map closes | the loop correction is mixed into the pose | `map → odom` apart from `odom → body` |
 | it still jerks, about half a second after a loop | the next window adjustment brings the rest of the correction | hang the odometry's frame on the keyframe before the newest (case 23) |

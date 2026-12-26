@@ -4,6 +4,7 @@
 #include <future>
 #include <memory>
 #include <opencv2/calib3d.hpp>
+#include <thread>
 #include "graph.hpp"
 #include "map.hpp"
 #include "place.hpp"
@@ -13,6 +14,7 @@ struct Options {
   int cell = 60, per_cell = 3; // new corners: so many per square of this size
   double corner = 1e-4;        // weakest corner taken (smaller eigenvalue, OpenCV's scale)
   int window = 8;              // keyframes whose poses the bundle adjustment moves
+  int iterations = 6;          // of that adjustment
   int old_keyframes = 30;      // older ones near the camera whose points are tried again
   double sigma = 0.6;          // pixels, of an alignment at full size
   float zncc = 0.8f;
@@ -26,6 +28,9 @@ struct Options {
   double loop_gap = 10;        // s: younger keyframes are not an old place
   int loop_votes = 12;         // corners that look alike, to try a place
   int loop_inliers = 40;       // old patches that must fit in the new image, to believe it
+  bool live = false;           // work of the background is taken when it is ready, not waited for: never late, not repeatable
+  double budget = 0.1;         // s, live: an image that becomes a keyframe should take no longer; else less is adjusted (Ladder)
+  double search_pause = 0;     // s, live, for tests: the search for old places takes so much longer
   double kf_pause = 0.4;       // s between keyframes when points are few
   int odom_ref = 1;            // the odometry's frame hangs on the keyframe so many before the newest: what moves that one is a correction of the map
   double odom_level = 10;      // s: so slowly the odometry's frame follows the estimate of gravity
@@ -66,23 +71,44 @@ public:
   struct Loop { int old, now, alike, inliers; double t, moved, turned, seconds_apart; };
   std::vector<Loop> loops;
   int tried = 0, refused = 0;
+  // Live, on a computer that is too slow: what is given up, in the order of what it costs in accuracy for the time it saves (measured: docs/cases/falling_behind.md).
+  // 0: nothing; 1: 15 instead of 40 older keyframes in the window adjustment; 2: a window of 5 instead of 8 as well, and 3 iterations.
+  // Never the points that are followed: half of them cost three times the error.
+  struct Ladder {
+    int level = 0, since = 0;
+    double mean = 0;          // s per keyframe, of about the last five
+    size_t at[3] = {0, 0, 0}; // keyframes made at each level
+    void keyframe(double s, double budget) {
+      ++at[level], ++since;
+      mean = mean > 0 ? 0.8 * mean + 0.2 * s : s;
+      if (since < 5) return;
+      if (mean > budget && level < 2) ++level, since = 0;
+      else if (mean < 0.5 * budget && level > 0) --level, since = 0;
+    }
+  } ladder;
+  int stubborn = 0;            // loops that the graph took only at the second try
+  int put_off = 0;             // live: how often the result of the whole-map adjustment was not ready when it was due
   struct Seen { double t; int kf; Pose rel; bool ok; };
   std::vector<Seen> trail;  // every image, relative to a keyframe: the path after all corrections
   int globals = 0;
   double global_ms = 0;
   // After the last image: the whole map once more, for the path after all corrections.
   void finish_map(bool anyway = false) {
-    if (waiting.kf >= 0) old_places();
+    opt.live = false;
+    while (!waiting.empty()) old_places();
     if (whole.valid()) merge();
     if (anyway || (!loops.empty() && opt.global)) begin_global(), merge();
   }
+  size_t pending() const { return waiting.size(); }  // keyframes whose old places are still being searched
   Pose corrected(const Seen &s) const { return map.kfs[s.kf].T * s.rel; }  // of the IMU
 
   explicit StereoOdometry(const Rig &rig) { map.rig = rig; }
 
   FrameResult process(const Record &r) {
+    const auto begun = std::chrono::steady_clock::now();
     FrameResult out;
-    if (waiting.kf >= 0) out.loop = old_places();  // of the last keyframe: not in the same image as its bundle adjustment
+    was_live |= opt.live;
+    if (!waiting.empty() && !(opt.live && waiting.front().found.wait_for(std::chrono::seconds(0)) != std::future_status::ready)) out.loop = old_places();  // of the last keyframe: not in the same image as its bundle adjustment
     const bool sees[2] = {seeing(r.im[0]), seeing(r.im[1])};
     if (const int now = sees[0] || !sees[1] ? 0 : 1; now != eye) {  // the same body, the other camera
       T = body() * map.from_imu(now).inverse();
@@ -204,16 +230,21 @@ public:
       while (!past.empty() && past.front().first < r.t - 1.5 * opt.start) past.pop_front();
       begin = !past.empty() && r.t - past.front().first >= opt.start && start_inertial(r.t);
     }
-    if (begin || want_keyframe(out, r.t)) {
+    std::future<Looks> looks;
+    if (begin || (want_keyframe(out, r.t) && !(opt.live && out.loop))) {  // live: not both in one image
       if (!used) m.clear();
       if (opt.loops) {
         const Vec3 down = map.inertial ? Vec3(T.R.transpose() * map.gravity().normalized()) : Vec3(Vec3::UnitY());
-        waiting.looks = std::async(std::launch::async, [this, im0 = im[0], down] { return look(im0, lens(), down); });
+        looks = std::async(std::launch::async, [this, im0 = im[0], down, cam = lens()] { return look(im0, cam, down); });
       }
       add_keyframe(r, im, m, out);
       out.keyframe = true;
+      if (opt.live) ladder.keyframe(std::chrono::duration<double>(std::chrono::steady_clock::now() - begun).count(), opt.budget);
       blind_kf.push_back(out.inliers < opt.min_inliers);
-      waiting.kf = opt.loops ? map.kfs.back().id : -1, waiting.right = pair ? r.im[1] : cv::Mat();
+      if (opt.loops) {
+        waiting.push_back({map.kfs.back().id, std::move(looks), pair ? r.im[1] : cv::Mat(), {}, 0});
+        if (waiting.size() == 1) search();  // else after the one before (live only)
+      }
     }
     return finish(r, out);
   }
@@ -578,13 +609,59 @@ private:
   std::vector<bool> blind_kf;  // the keyframe was reached by the IMU alone
   std::vector<Edge> closed;    // loops accepted so far
   double t_loop = -1e9;
-  struct { int kf = -1; std::future<Looks> looks; cv::Mat right; } waiting;
+  // The search for old places runs beside the images: from the descriptors to the rough pose of the camera as seen from the old keyframe. It does not
+  // look at the map: what it needs of it is copied. Until it is waited for, nobody else touches `places`.
+  struct Found { int old, same; Pose rel; bool ok; };  // rel: old camera <- camera now
+  struct Waiting { int kf; std::future<Looks> looks; cv::Mat right; std::future<std::vector<Found>> found; int before; };
+  std::deque<Waiting> waiting;  // keyframes whose old places are not known yet; the first one's are being searched
+  void search() {
+    Waiting &W = waiting.front();
+    const int now = W.kf;
+    const double t = map.kfs[now].t;
+    int before = 0;
+    while (before < now && map.kfs[before].t < t - opt.loop_gap) ++before;
+    W.before = before;
+    const bool want = !(!map.inertial && opt.imu) && before >= 5 && !(t - t_loop < 1) && !W.right.empty();
+    // points of which old keyframes are followed already? There the map is one piece
+    std::map<int, int> joined;
+    for (const Obs &o : map.kfs[now].obs)
+      if (o.pt >= 0 && map.pts[o.pt].kf < before) ++joined[map.pts[o.pt].kf];
+    Keyframe K;  // what stereo() looks at
+    K.im = map.kfs[now].im, K.eye = map.kfs[now].eye;
+    std::vector<int> eyes;
+    for (int k = 0; k < before; ++k) eyes.push_back(map.kfs[k].eye);
+    W.found = std::async(std::launch::async, [this, K, eyes, joined, before, want, image = W.right, looks = std::move(W.looks)]() mutable {
+      std::vector<Found> out;
+      places.add(looks.get());
+      if (opt.live && opt.search_pause > 0) std::this_thread::sleep_for(std::chrono::duration<double>(opt.search_pause));
+      if (!want) return out;
+      const Looks L = places.all.back();
+      Pyramid right;
+      for (auto &[votes, old] : places.find(L, before)) {
+        if (votes < opt.loop_votes || out.size() >= 2) break;
+        int j = 0;
+        for (auto &[k, n] : joined)
+          if (std::abs(k - old) <= 8) j += n;
+        if (j >= 40) continue;
+        if (right.empty()) right = pyramid(image);
+        Found f{old, 0, Pose(), false};
+        f.ok = recognise(K, eyes[old], L, places.all[old], right, f.rel, f.same);
+        out.push_back(f);
+      }
+      return out;
+    });
+  }
   bool old_places() {
     const double t = map.kfs.back().t;
-    waiting.kf = -1;
-    places.add(waiting.looks.get());
-    if (whole.valid() && t >= t_merge) merge();
-    const bool found = close_loop();
+    const std::vector<Found> found_ = waiting.front().found.get();
+    const int now = waiting.front().kf, before = waiting.front().before;
+    waiting.pop_front();
+    if (whole.valid() && t >= t_merge) {
+      if (!opt.live || whole.wait_for(std::chrono::seconds(0)) == std::future_status::ready) merge();
+      else ++put_off;
+    }
+    const bool found = close_loop(now, before, found_);
+    if (!waiting.empty()) search();
     fresh_loops += found;
     if (opt.global && fresh_loops && !whole.valid() && t >= t_merge + 3) begin_global();
     return found;
@@ -595,7 +672,10 @@ private:
   std::future<Whole> whole;
   double t_merge = -1e9;
   int fresh_loops = 0;
+  size_t loops_then = 0;  // accepted when the copy was made
+  bool was_live = false;
   void begin_global() {
+    loops_then = closed.size();
     auto M = std::make_shared<Map>();
     M->rig = map.rig, M->inertial = map.inertial, M->Rg = map.Rg, M->stereo_s = map.stereo_s;
     M->pts = map.pts;
@@ -625,9 +705,17 @@ private:
       K.v = N.R * K.T.R.transpose() * K.v, K.T = Pose(orthonormal(N.R), N.p);
     }
     for (size_t i = 0; i < w.rho.size(); ++i) map.pts[i].rho = w.rho[i], map.pts[i].var = w.var[i];
-    for (Edge &e : closed)
-      if (e.b < n) e.Z = map.kfs[e.a].T.inverse() * map.kfs[e.b].T;  // these loops are in the map now
-    after_move(D);
+    for (size_t i = 0; i < closed.size(); ++i)
+      if (Edge &e = closed[i]; e.b < n && i < loops_then) e.Z = map.kfs[e.a].T.inverse() * map.kfs[e.b].T;  // these loops are in the map now
+    Pose E;
+    if (was_live && closed.size() > loops_then) {  // the copy did not know the loops accepted since, and has just undone them: once more
+      std::vector<Pose> G;
+      for (const Keyframe &k : map.kfs) G.push_back(k.T);
+      const std::vector<Pose> N = graph(G);
+      for (int k = 0; k <= last; ++k) map.kfs[k].v = N[k].R * G[k].R.transpose() * map.kfs[k].v, map.kfs[k].T = N[k];
+      E = N[last] * G[last].inverse();
+    }
+    after_move(E * D);
     ++globals, global_ms = std::max(global_ms, w.ms);
   }
   // The map near the camera has been moved by D (the camera has not yet, or is about to be, by its own amount): that is no motion of the body.
@@ -653,55 +741,32 @@ private:
     for (auto &q : past) q.second = D * q.second;
   }
 
-  // Does the newest keyframe show a place of an older keyframe? Then the map is corrected.
-  bool close_loop() {
-    const int now = (int)map.kfs.size() - 1;
-    const double t = map.kfs[now].t;
-    const Pyramid im = map.kfs[now].im;
-    if (!map.inertial && opt.imu) return false;
-    int before = 0;
-    while (before < now && map.kfs[before].t < t - opt.loop_gap) ++before;
-    if (before < 5 || t - t_loop < 1 || waiting.right.empty()) return false;
-    const Looks &L = places.all[now];
-    const auto found = places.find(L, before);
-    // points of which old keyframes are followed already? There the map is one piece
-    std::map<int, int> joined;
-    for (const Obs &o : map.kfs[now].obs)
-      if (o.pt >= 0 && map.pts[o.pt].kf < before) ++joined[map.pts[o.pt].kf];
-    int tries = 0;
-    Pyramid right;
-    for (auto &[votes, old] : found) {
-      if (votes < opt.loop_votes || tries >= 2) break;
-      int j = 0;
-      for (auto &[k, n] : joined)
-        if (std::abs(k - old) <= 8) j += n;
-      if (j >= 40) continue;
-      ++tries, ++tried;
-      if (right.empty()) right = pyramid(waiting.right);
-      Pose C;  // of the camera now, in the old part of the map
-      int same = 0;
+  // Does keyframe `now` (the newest, or live: one just before) show a place of an older keyframe? Then the map is corrected.
+  bool close_loop(int now, int before, const std::vector<Found> &found) {
+    for (const Found &f : found) {
+      ++tried;
+      Pose C = map.kfs[f.old].T * f.rel;  // of the camera at `now`, in the old part of the map
       std::vector<Match> m;
-      if (!recognise(now, old, L, right, C, same) || !confirm(im, old, before, C, m)) {
+      if (!f.ok || !(tilt(C.R, now) < 0.06) || !confirm(map.kfs[now].im, now, f.old, before, C, m)) {
         ++refused;
         continue;
       }
-      correct(now, old, C, m, same);
+      correct(now, f.old, C, m, f.same);
       return true;
     }
     return false;
   }
 
   // Corners that look alike -> the camera's pose in the old part of the map, roughly.
-  bool recognise(int now, int old, const Looks &L, const Pyramid &right, Pose &C, int &same) const {
-    const Looks &O = places.all[old];
-    const Camera &c0 = lens(), &co = map.rig.cam[map.kfs[old].eye];
+  bool recognise(const Keyframe &K, int old_eye, const Looks &L, const Looks &O, const Pyramid &right, Pose &rel, int &same) const {
+    const Camera &c0 = map.rig.cam[K.eye], &co = map.rig.cam[old_eye];
     std::vector<cv::Point3d> X;  // seen from the camera now (its stereo pair is at hand)
     std::vector<cv::Point2d> y;  // in the old image
     for (auto &[i, j] : alike(L, O)) {
       const Vec3 a = c0.ray(L.u[i]), b = co.ray(O.u[j]);
       Vec2 ur;
       double var;
-      const double rho = b.z() < 0.2 ? -1 : stereo(map.kfs[now], right, L.u[i], a, -1, ur, var);
+      const double rho = b.z() < 0.2 ? -1 : stereo(K, right, L.u[i], a, -1, ur, var);
       if (rho < 0.01) continue;
       X.emplace_back(a.x() / rho, a.y() / rho, a.z() / rho), y.emplace_back(b.x() / b.z(), b.y() / b.z());
     }
@@ -714,18 +779,20 @@ private:
     if (same < 10 || same < 0.3 * X.size()) return false;
     const Vec3 w(rv.at<double>(0), rv.at<double>(1), rv.at<double>(2)), t(tv.at<double>(0), tv.at<double>(1), tv.at<double>(2));
     if (!w.allFinite() || !t.allFinite() || t.norm() > 15) return false;
-    C = map.kfs[old].T * Pose(Exp(w), t);  // old camera <- camera now
-    return tilt(C.R) < 0.06;
+    rel = Pose(Exp(w), t);
+    return true;
   }
   // By how much would the camera have to be tilted against what the accelerometer says?
-  double tilt(const Mat3 &R) const {
+  double tilt(const Mat3 &R, int now) const {
     if (!map.inertial) return 0;
     const Vec3 g = map.gravity().normalized();
-    return std::acos(std::min(1.0, (R.transpose() * g).dot(map.kfs.back().T.R.transpose() * g)));
+    return std::acos(std::min(1.0, (R.transpose() * g).dot(map.kfs[now].T.R.transpose() * g)));
   }
   // The old map's patches must fit in the image now, many of them, with one pose.
-  bool confirm(const Pyramid &im, int old, int before, Pose &C, std::vector<Match> &m) {
+  bool confirm(const Pyramid &im, int now, int old, int before, Pose &C, std::vector<Match> &m) {
     const Pose keep = T;
+    const int keep_eye = eye;
+    eye = map.kfs[now].eye;
     std::vector<char> in(map.pts.size(), 0);
     m.clear();
     for (int k = std::max(0, old - 6); k <= std::min(before - 1, old + 6); ++k)
@@ -745,21 +812,24 @@ private:
       n = count(m) >= opt.min_inliers ? solve(m, C, L == 3 ? 4.0 : 1.0) : 0;
       if (n < opt.min_inliers) break;
     }
-    T = keep;
-    return n >= opt.loop_inliers && n >= 0.5 * count(m) && tilt(C.R) < 0.03;
+    T = keep, eye = keep_eye;
+    return n >= opt.loop_inliers && n >= 0.5 * count(m) && tilt(C.R, now) < 0.03;
   }
 
-  void correct(int now, int old, const Pose &C, const std::vector<Match> &m, int same) {
+  // Where the keyframes should be, by all links between them and all loops accepted so far; the newest of these is looked after.
+  std::vector<Pose> graph(const std::vector<Pose> &G) {
     const Vec3 up = map.inertial ? Vec3(-map.gravity().normalized()) : Vec3(-Vec3::UnitY());
-    std::vector<Pose> G;
-    for (const Keyframe &k : map.kfs) G.push_back(k.T);
+    const int last = (int)map.kfs.size() - 1;  // live: keyframes may have come after `now`
+    const int now = closed.back().b, old = closed.back().a;
     std::vector<Edge> e;
+    std::vector<size_t> unseen;  // links across stretches without images
     auto link = [&](int a, int b, double times) {
       const double d = (G[a].p - G[b].p).norm();
       const bool blind = blind_kf[a] || blind_kf[b];
+      if (blind) unseen.push_back(e.size());
       e.push_back({a, b, G[a].inverse() * G[b], times * (0.004 + 0.01 * d + (blind ? 0.1 : 0) + (b == a + 1 ? map.unseen(a, b) : 0)), times * (0.001 + (blind ? 0.003 : 0)), false});
     };
-    for (int k = 1; k <= now; ++k) link(k - 1, k, 1);
+    for (int k = 1; k <= last; ++k) link(k - 1, k, 1);
     std::map<std::pair<int, int>, int> shared;
     for (const Point &p : map.pts)
       if (!p.bad)
@@ -767,13 +837,30 @@ private:
           if (q.first > p.kf + 1) ++shared[{p.kf, q.first}];
     for (auto &[k, n] : shared)
       if (n >= 15) link(k.first, k.second, 2);
-    closed.push_back({old, now, G[old].inverse() * C, 0.02, 0.002, true});
     e.insert(e.end(), closed.begin(), closed.end());
     std::vector<Pose> N = G;
     relax(N, e, up);
+    // The images have confirmed this loop. If the graph has set it aside all the same, then what lies between is wrong: a stretch without images (carried away
+    // in the dark, or no IMU) is no evidence against it. Once more without those, and with the loop pulling first.
+    auto off = [&]() -> Vec3 { return (N[old].inverse() * N[now]).p - closed.back().Z.p; };
+    // (Live only: in a replay the next window adjustment comes in time, and the published numbers stay what they are.)
+    if (was_live && off().norm() > 10 * closed.back().sp && !unseen.empty()) {
+      N = G, ++stubborn;
+      for (const size_t i : unseen) e[i].sp = std::max(e[i].sp, 10.0), e[i].sy = std::max(e[i].sy, 1.0);
+      relax(N, e, up, 25, std::max(1.0, ((G[old].inverse() * G[now]).p - closed.back().Z.p).norm() / closed.back().sp / 3));
+    }
+    return N;
+  }
+
+  void correct(int now, int old, const Pose &C, const std::vector<Match> &m, int same) {
+    const int last = (int)map.kfs.size() - 1;  // live: keyframes may have come after `now`
+    std::vector<Pose> G;
+    for (const Keyframe &k : map.kfs) G.push_back(k.T);
+    closed.push_back({old, now, G[old].inverse() * C, 0.02, 0.002, true});
+    const std::vector<Pose> N = graph(G);
     const Mat3 D = N[now].R * G[now].R.transpose();
     loops.push_back({old, now, same, (int)std::count_if(m.begin(), m.end(), [](const Match &q) { return q.in; }), map.kfs[now].t, (N[now].p - G[now].p).norm(), Eigen::AngleAxisd(D).angle(), map.kfs[now].t - map.kfs[old].t});
-    for (int k = 0; k <= now; ++k) map.kfs[k].v = N[k].R * G[k].R.transpose() * map.kfs[k].v, map.kfs[k].T = N[k];
+    for (int k = 0; k <= last; ++k) map.kfs[k].v = N[k].R * G[k].R.transpose() * map.kfs[k].v, map.kfs[k].T = N[k];
     // the old points seen now belong to this keyframe too: the next bundle adjustment holds the two visits together
     Keyframe &K = map.kfs[now];
     for (const Match &q : m) {
@@ -784,7 +871,7 @@ private:
       p.seen.emplace_back(now, (int)K.obs.size()), K.obs.push_back(o), p.last = frame - 1;
     }
     t_loop = K.t;
-    after_move(N[now] * G[now].inverse());
+    after_move(N[last] * G[last].inverse());
   }
 
   void add_keyframe(const Record &r, const Pyramid &im, const std::vector<Match> &m, FrameResult &out) {
@@ -868,7 +955,10 @@ private:
     if (map.kfs.size() > 1) {
       const int ref = std::max(0, K.id - opt.odom_ref);
       const Pose A = map.kfs[ref].T;
-      map.adjust(opt.window);
+      const int keep_soft = map.soft_max;
+      if (ladder.level > 0) map.soft_max = std::min(map.soft_max, 15);
+      map.adjust(ladder.level > 1 ? std::min(opt.window, 5) : opt.window, ladder.level > 1 ? std::min(opt.iterations, 3) : opt.iterations);
+      map.soft_max = keep_soft;
       if (opt.odom_ref > 0) carry(map.kfs[ref].T * A.inverse(), body().p);
     }
     if (opt.slant)

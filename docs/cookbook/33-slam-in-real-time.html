@@ -54,7 +54,7 @@
 </nav>
 <main>
 <h1 id="33-slam-in-real-time-deadlines-threads-small-computers">33. SLAM in real time: deadlines, threads, small computers</h1>
-<details class="toc"><summary>On this page</summary><ul><li><a href="#1-real-time-is-a-deadline-not-an-average">1. &quot;Real time&quot; is a deadline, not an average</a></li><li><a href="#2-what-happens-when-a-sweep-is-late">2. What happens when a sweep is late</a></li><li><a href="#3-three-levels">3. Three levels</a></li><li><a href="#4-a-late-result-belongs-to-its-own-time">4. A late result belongs to its own time</a></li><li><a href="#5-two-frames-or-the-robot-jerks">5. Two frames, or the robot jerks</a></li><li><a href="#6-giving-way-in-order">6. Giving way in order</a></li><li><a href="#7-live-and-repeatable">7. Live and repeatable</a></li><li><a href="#8-faster-for-free">8. Faster for free</a></li><li><a href="#9-gpu-npu-what-do-they-buy">9. GPU, NPU: what do they buy?</a></li><li><a href="#10-how-fast-are-the-others">10. How fast are the others?</a></li><li><a href="#11-checklist">11. Checklist</a></li><li><a href="#exercises">Exercises</a></li><li><a href="#mirror">Mirror</a></li></ul></details>
+<details class="toc"><summary>On this page</summary><ul><li><a href="#1-real-time-is-a-deadline-not-an-average">1. &quot;Real time&quot; is a deadline, not an average</a></li><li><a href="#2-what-happens-when-a-sweep-is-late">2. What happens when a sweep is late</a></li><li><a href="#3-three-levels">3. Three levels</a></li><li><a href="#4-a-late-result-belongs-to-its-own-time">4. A late result belongs to its own time</a></li><li><a href="#5-two-frames-or-the-robot-jerks">5. Two frames, or the robot jerks</a></li><li><a href="#6-giving-way-in-order">6. Giving way in order</a></li><li><a href="#7-live-and-repeatable">7. Live and repeatable</a></li><li><a href="#8-faster-for-free">8. Faster for free</a></li><li><a href="#9-gpu-npu-what-do-they-buy">9. GPU, NPU: what do they buy?</a></li><li><a href="#10-how-fast-are-the-others">10. How fast are the others?</a></li><li><a href="#11-a-slow-board-without-a-board">11. A slow board without a board</a></li><li><a href="#12-checklist">12. Checklist</a></li><li><a href="#exercises">Exercises</a></li><li><a href="#mirror">Mirror</a></li></ul></details>
 <p><em>Level: advanced. Needs: chapters 11 to 14; 31 for the camera part. Code: <a href="https://github.com/waxz/slam-dev/blob/main/docs/cookbook/code/ch33_realtime.py"><code>code/ch33_realtime.py</code></a> (simulation).</em></p>
 <p>A SLAM that is right but late steers a robot into the wall just like one that is wrong. This chapter turns a good offline program into one that answers in time, on a computer of the size a robot carries. What we built is marked as measured; what we only planned is marked <strong>design</strong>. Nothing here has run on an ARM board yet.</p>
 <h2 id="1-real-time-is-a-deadline-not-an-average">1. &quot;Real time&quot; is a deadline, not an average</h2>
@@ -181,16 +181,74 @@
 <li><strong>Try a silent IMU.</strong> Ours answered three seconds of silence with 22 m/s: one integration step from the last sample to the next. Over a gap, go on straight.</li>
 </ul>
 <h2 id="6-giving-way-in-order">6. Giving way in order</h2>
-<p>When level B is late for a second (average of the last ten sweeps over 70 ms), something has to give. Decide the order <em>before</em> it happens (<strong>design</strong>):</p>
-<ol>
-<li>pictures for the viewer;</li>
-<li>camera images, while the lidar is well;</li>
-<li>a coarser voxel;</li>
-<li>every second sweep;</li>
-<li>never: IMU samples, and never a half-finished map update.</li>
-</ol>
-<p>Each step is logged and shown. A system that silently got worse is one more thing to debug.</p>
-<p>Test it by taking cores away (<code>taskset -c 0,1</code>), not by hoping.</p>
+<p>When level B is late, something has to give. Decide the order <em>before</em> it happens, and <strong>measure what each step costs</strong>; ours was not what we had guessed (<a href="https://github.com/waxz/slam-dev/blob/main/docs/cases/falling_behind.md">the case</a>):</p>
+<div class="table"><table>
+<thead>
+<tr>
+<th>visual SLAM, given up</th>
+<th>time per keyframe</th>
+<th>final error</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td>nothing</td>
+<td>33 ms</td>
+<td>11.6 cm</td>
+</tr>
+<tr>
+<td>half the iterations of the adjustment</td>
+<td>34</td>
+<td>11.5: nothing saved, it stops early anyway</td>
+</tr>
+<tr>
+<td>25 of 40 older keyframes in it</td>
+<td><strong>23</strong></td>
+<td>11.9</td>
+</tr>
+<tr>
+<td>half the points that are followed</td>
+<td>40</td>
+<td><strong>35.9</strong>, and four times as many keyframes</td>
+</tr>
+</tbody>
+</table></div>
+<p>The obvious saving, fewer points, is the worst: tracking gets weak, new keyframes come more often, and the whole thing becomes slower <em>and</em> wrong.</p>
+<p>On a computer made three times slower with two cores (section 11), for quad-hard:</p>
+<div class="table"><table>
+<thead>
+<tr>
+<th>step</th>
+<th>95 % of the poses are younger than</th>
+<th>worst</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td>every image, in order</td>
+<td>23 s, growing</td>
+<td>25 s</td>
+</tr>
+<tr>
+<td>only the newest image waits</td>
+<td>194 ms</td>
+<td>1.2 s</td>
+</tr>
+<tr>
+<td>the loop search runs beside the images, nobody waits for the whole-map adjustment</td>
+<td>145</td>
+<td>0.7 s</td>
+</tr>
+<tr>
+<td>the ladder of the table above</td>
+<td><strong>74</strong></td>
+<td>0.2 s</td>
+</tr>
+</tbody>
+</table></div>
+<p>Final error on six recordings: unchanged on four, +12 % and +18 % on two. <strong>First take level C out of level B's way, then give up quality.</strong></p>
+<p>(How a PC is made slow: section 11.)</p>
+<p><strong>Late results are a test of their own.</strong> Slow the background down on purpose. Ours then lost right loops in two ways that no recording had shown: a loop set aside because a link across darkness claimed to be exact, and a loop overwritten by a whole-map result computed before it.</p>
 <h2 id="7-live-and-repeatable">7. Live and repeatable</h2>
 <p>Threads that merge &quot;when ready&quot; make every run different, and then no small change can be judged (case 20). The cure: the result of level C is merged at a fixed moment <strong>of the recording</strong>, chosen when the work starts. In a replay the program waits for it; live, it is merged at the next such moment if it is not ready, and logged. Our visual SLAM does this, and two runs are equal to the last bit.</p>
 <p>How much it matters shows in others' programs, on the same machine:</p>
@@ -369,10 +427,130 @@
 </tbody>
 </table></div>
 <p>Read with care: different lidars, point counts and settings. Lidar, camera and IMU in one estimator at 10 Hz <em>is</em> possible on an RK3588 without any accelerator. That is the only conclusion this table carries.</p>
-<h2 id="11-checklist">11. Checklist</h2>
+<h2 id="11-a-slow-board-without-a-board">11. A slow board without a board</h2>
+<p>You do not need the board to find the queues. Linux cgroups make a PC slow in the ways that matter (<a href="https://github.com/waxz/slam-dev/tree/main/scripts/arm"><code>scripts/arm</code></a>):</p>
+<pre><code class="language-bash">bash scripts/arm/arm.sh 2 3 2G vslam/cpp/build/vslam REC.bag --json REC.json --speed 1 --out run1     # 2 cores, 3 times slower, 2 GB
+</code></pre>
+<div class="table"><table>
+<thead>
+<tr>
+<th>a real board has</th>
+<th>here</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td>slow cores</td>
+<td>each <strong>thread</strong> in a cgroup of its own, 1/3 of a core (<code>cpu.max</code>)</td>
+</tr>
+<tr>
+<td>few cores</td>
+<td>the group above them: 2/3 of a core in all, pinned to two</td>
+</tr>
+<tr>
+<td>little memory</td>
+<td><code>memory.max</code>, no swap: too much ends the program</td>
+</tr>
+<tr>
+<td>caches, memory bandwidth, vector units, heat</td>
+<td><strong>not made</strong></td>
+</tr>
+</tbody>
+</table></div>
+<p><strong>Check the tool before you trust it.</strong> A loop that only counts must take three times as long:</p>
+<div class="table"><table>
+<thead>
+<tr>
+<th></th>
+<th>1 thread</th>
+<th>4 threads on 4 cores</th>
+<th>4 threads on 2 cores</th>
+<th>verdict</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td>one quota for the whole program</td>
+<td><strong>1 x</strong> while the others rest</td>
+<td>3 x</td>
+<td>6 x</td>
+<td>a single thread is as fast as on the PC: hides the peaks</td>
+</tr>
+<tr>
+<td>freezing the program 2/3 of the time</td>
+<td>3 to 9 x</td>
+<td>4 to 6 x</td>
+<td>6 to 16 x</td>
+<td>by chance: other programs' load counts too</td>
+</tr>
+<tr>
+<td><strong>a quota per thread, and one for all</strong></td>
+<td>3.0–3.5 x</td>
+<td>3.0–3.3 x</td>
+<td>7 x</td>
+<td>used</td>
+</tr>
+</tbody>
+</table></div>
+<p><strong>Against real boards.</strong> FAST-LIVO2 is a program with published times. Its authors: 2.6 times slower on a Kryo 585 than on an i7, 2.1 times on an RK3588 than on a laptop. On our made-up board (4 cores, 3 x) it is <strong>4.3 to 4.5 times</strong> slower than on the PC. Part of that is unpacking the recording on the same cores, part threads that wait for each other. So the board is <em>stricter</em> than a real one: what passes here is on the safe side, what fails here may still work there. It does not replace the real one.</p>
+<p><strong>The benchmark.</strong> Visual SLAM, recordings played at real time, one job at a time; final error: medians of three runs.</p>
+<div class="table"><table>
+<thead>
+<tr>
+<th></th>
+<th>quad-easy</th>
+<th>quad-medium</th>
+<th>quad-hard</th>
+<th>math-hard</th>
+<th>cloister</th>
+<th>stairs</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td>final error, PC → 2 slow cores, cm</td>
+<td>9.0 → 9.1</td>
+<td>10.9 → 11.0</td>
+<td>11.5 → 11.4</td>
+<td>46 → 55</td>
+<td>6.9 → 6.8</td>
+<td>8.0 → 9.0</td>
+</tr>
+<tr>
+<td>age of the pose, 95 %, 2 slow cores, ms</td>
+<td>80</td>
+<td>80</td>
+<td>74</td>
+<td>104</td>
+<td>159</td>
+<td>71</td>
+</tr>
+<tr>
+<td>the same, 1 slow core</td>
+<td>125</td>
+<td>185</td>
+<td>121</td>
+<td>131</td>
+<td>214</td>
+<td>124</td>
+</tr>
+<tr>
+<td>images used, 2 slow cores / 1</td>
+<td>91 / 64 %</td>
+<td>90 / 61 %</td>
+<td>92 / 64 %</td>
+<td>76 / 63 %</td>
+<td>61 / 37 %</td>
+<td>91 / 65 %</td>
+</tr>
+</tbody>
+</table></div>
+<p>Lidar SLAM, 2 slow cores, math-hard: 95 % of the poses within 45 ms of the quickest one, 28 of 2 440 sweeps left out.</p>
+<p><strong>Three rules for such a benchmark.</strong> Play at real time: as fast as possible there is no &quot;late&quot;. One job at a time: with three side by side the same run had 552 ms instead of 121. Say what the reader does: a robot's driver hands over raw images, a recording has to be unpacked.</p>
+<h2 id="12-checklist">12. Checklist</h2>
 <ol>
 <li>Who needs the pose, how smooth, how late at most? Write the three numbers down.</li>
-<li>Time per item on your <strong>largest</strong> place: mean, 95 %, worst.</li>
+<li>Time per item on your <strong>largest</strong> place: mean, 95 %, worst. Then on a slow board, real or made.</li>
 <li>All queues hold one item, except the IMU's.</li>
 <li>Late results go to their own time; the IMU is replayed.</li>
 <li><code>odom → body</code> never jumps: record a loop closure and look at the largest step.</li>
@@ -402,7 +580,7 @@
 </tr>
 <tr>
 <td>state</td>
-<td>measured on a PC only. Level A and the two frames: in <code>vslam</code> (<code>docs/cases/smooth_pose.md</code>), delay simulated. The order of giving way, bounded memory: planned</td>
+<td>measured on a PC only. Level A and the two frames: in <code>vslam</code> (<code>docs/cases/smooth_pose.md</code>), delay simulated. Giving way: in <code>vslam</code> (<code>docs/cases/falling_behind.md</code>), on a PC made slow. Bounded memory: planned</td>
 </tr>
 <tr>
 <td>what it changed</td>

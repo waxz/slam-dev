@@ -15,7 +15,7 @@ int main(int c, char **v) {
   BagTopics topics;
   std::string prefix;
   double seconds = 1e18;
-  bool stream = false;
+  bool stream = false, all = false;  // all: at a pace too, every image, however late
   std::map<std::string, double> set;
   Clock clock;
   std::vector<Fault> faults;
@@ -31,6 +31,7 @@ int main(int c, char **v) {
     else if (a == "--json") json = val();
     else if (a == "--delay") delay = 1e-3 * std::stod(val());
     else if (a == "--fade") fade = std::stod(val());
+    else if (a == "--all") all = true;
     else if (a == "--read-only") read_only = true;
     else if (a == "--threads") topics.threads = std::stoi(val());
     else if (a == "--cam0") topics.cam[0] = val();
@@ -48,7 +49,7 @@ int main(int c, char **v) {
     const Pose start = rig.T0i.inverse();  // the world: the IMU at the first image
     auto pick = [&](const char *n, auto &x) { if (set.count(n)) x = set[n], set.erase(n); };
     pick("max_points", vo.opt.max_points), pick("cell", vo.opt.cell), pick("per_cell", vo.opt.per_cell), pick("window", vo.opt.window), pick("old_keyframes", vo.opt.old_keyframes);
-    pick("sigma", vo.opt.sigma), pick("zncc", vo.opt.zncc), pick("imu", vo.opt.imu), pick("tie", vo.map.tie), pick("global", vo.opt.global), pick("loops", vo.opt.loops), pick("loop_votes", vo.opt.loop_votes), pick("loop_inliers", vo.opt.loop_inliers), pick("loop_gap", vo.opt.loop_gap), pick("corner", vo.opt.corner), pick("slant", vo.opt.slant), pick("blind", vo.opt.blind), pick("start", vo.opt.start), pick("kf_pause", vo.opt.kf_pause), pick("keep", vo.map.keep), pick("keep_b", vo.map.keep_b), pick("keep_g", vo.map.keep_g), pick("g_walk", vo.map.g_walk), pick("n_gyro", vo.map.noise.gyro), pick("n_acc", vo.map.noise.acc), pick("w_gyro", vo.map.noise.gyro_walk), pick("w_acc", vo.map.noise.acc_walk), pick("odom_ref", vo.opt.odom_ref), pick("odom_jump", vo.opt.odom_jump), pick("odom_level", vo.opt.odom_level), pick("max_warp", vo.opt.max_warp), pick("stereo_s", vo.map.stereo_s), pick("soft_p", vo.map.soft_p), pick("soft_r", vo.map.soft_r), pick("soft_max", vo.map.soft_max);
+    pick("sigma", vo.opt.sigma), pick("zncc", vo.opt.zncc), pick("imu", vo.opt.imu), pick("tie", vo.map.tie), pick("global", vo.opt.global), pick("loops", vo.opt.loops), pick("loop_votes", vo.opt.loop_votes), pick("loop_inliers", vo.opt.loop_inliers), pick("loop_gap", vo.opt.loop_gap), pick("corner", vo.opt.corner), pick("slant", vo.opt.slant), pick("blind", vo.opt.blind), pick("start", vo.opt.start), pick("kf_pause", vo.opt.kf_pause), pick("keep", vo.map.keep), pick("keep_b", vo.map.keep_b), pick("keep_g", vo.map.keep_g), pick("g_walk", vo.map.g_walk), pick("n_gyro", vo.map.noise.gyro), pick("n_acc", vo.map.noise.acc), pick("w_gyro", vo.map.noise.gyro_walk), pick("w_acc", vo.map.noise.acc_walk), pick("iterations", vo.opt.iterations), pick("budget", vo.opt.budget), pick("odom_ref", vo.opt.odom_ref), pick("odom_jump", vo.opt.odom_jump), pick("odom_level", vo.opt.odom_level), pick("max_warp", vo.opt.max_warp), pick("stereo_s", vo.map.stereo_s), pick("soft_p", vo.map.soft_p), pick("soft_r", vo.map.soft_r), pick("soft_max", vo.map.soft_max);
     if (!set.empty()) return std::cerr << "no option " << set.begin()->first << "\n", 2;
     out.json(10, "{\"label\": \"vslam stereo + IMU, loops (ours)\", \"cam\": 0, \"gravity\": false}");
     CamReader in(rec, topics);
@@ -72,11 +73,36 @@ int main(int c, char **v) {
     double follow_us = 0, follow_worst = 0;
     size_t follow_n = 0;
     std::vector<std::array<double, 4>> stepped;
+    std::vector<double> age;  // s, of each pose when it is ready (played at a pace only)
+    std::ofstream times;
+    if (!prefix.empty() && clock.speed > 0) times.open(prefix + ".times.txt"), times.precision(17);
     int globals = 0;
     size_t n = 0, lost = 0, blind = 0;
     double sum = 0, worst = 0, t0 = -1;
     std::vector<double> ms;
-    while (in.next(r)) {
+    size_t skipped = 0;
+    in.lazy = vo.opt.live = clock.speed > 0 && !all;
+    Record ahead;
+    bool have = false;
+    // Played at a pace, one image waits at most: the newest that has arrived. Of the others only the IMU samples are kept.
+    auto take = [&](Record &r) {
+      if (have) r = std::move(ahead), have = false;
+      else if (!in.next(r)) return false;
+      while (clock.speed > 0 && !all && in.next(ahead)) {
+        have = true;
+        if (clock.now() < ahead.t) break;
+        ahead.imu.insert(ahead.imu.begin(), r.imu.begin(), r.imu.end());
+        r = std::move(ahead), have = false, ++skipped;
+      }
+      while (in.lazy && !r.unpack()) {  // a damaged pair
+        Record q;
+        if (have) q = std::move(ahead), have = false;
+        else if (!in.next(q)) return false;
+        q.imu.insert(q.imu.begin(), r.imu.begin(), r.imu.end()), r = std::move(q);
+      }
+      return true;
+    };
+    while (take(r)) {
       if (t0 < 0) t0 = r.t;
       if (r.t - t0 > seconds || !clock.wait(r.t)) break;
       r.imu.insert(r.imu.begin(), late.begin(), late.end()), late.clear();
@@ -106,7 +132,12 @@ int main(int c, char **v) {
         if (r.imu.empty()) serve(r.t + rig.t_imu_minus_cam, nullptr);  // a silent IMU
       }
       const auto a = std::chrono::steady_clock::now();
+      const double begun = clock.now() - r.t;
       const FrameResult f = vo.process(r);
+      if (clock.speed > 0) {
+        age.push_back(clock.now() - r.t);
+        if (times.is_open()) times << r.t << ' ' << begun << ' ' << age.back() << ' ' << f.keyframe << ' ' << f.loop << '\n';
+      }
       const double m = std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - a).count();
       ms.push_back(m), sum += m, worst = std::max(worst, m), ++n, lost += !f.ok, blind += f.blind;
       const Vec3 here = vo.odom_body().p;
@@ -160,8 +191,10 @@ int main(int c, char **v) {
       for (auto &q : vo.loops) l << std::fixed << q.t << ' ' << q.old << ' ' << q.now << ' ' << q.seconds_apart << ' ' << q.alike << ' ' << q.inliers << ' ' << q.moved << ' ' << 57.2958 * q.turned << '\n';
     }
     std::sort(ms.begin(), ms.end());
+    std::sort(age.begin(), age.end());
     std::ostringstream j;
-    j << "{\"frames\": " << n << ", \"lost\": " << lost << ", \"blind\": " << blind << ", \"keyframes\": " << vo.map.kfs.size() << ", \"loops\": " << vo.loops.size() << ", \"whole_map\": " << vo.globals << ", \"whole_map_ms\": " << vo.global_ms << ", \"places_tried\": " << vo.tried << ", \"points\": " << vo.map.pts.size() << ", \"ms_mean\": " << sum / std::max<size_t>(n, 1)
+    j << "{\"frames\": " << n << ", \"lost\": " << lost << ", \"blind\": " << blind << ", \"keyframes\": " << vo.map.kfs.size() << ", \"loops\": " << vo.loops.size() << ", \"loops_second_try\": " << vo.stubborn << ", \"whole_map\": " << vo.globals << ", \"whole_map_ms\": " << vo.global_ms << ", \"places_tried\": " << vo.tried << ", \"points\": " << vo.map.pts.size() << ", \"ms_mean\": " << sum / std::max<size_t>(n, 1)
+      << (clock.speed > 0 ? ", \"skipped\": " + std::to_string(skipped) + ", \"keyframes_by_level\": [" + std::to_string(vo.ladder.at[0]) + ", " + std::to_string(vo.ladder.at[1]) + ", " + std::to_string(vo.ladder.at[2]) + "], \"put_off\": " + std::to_string(vo.put_off) : "") << (age.empty() ? "" : ", \"age_ms\": [" + std::to_string(1e3 * age[age.size() / 2]) + ", " + std::to_string(1e3 * age[age.size() * 95 / 100]) + ", " + std::to_string(1e3 * age.back()) + "]")
       << ", \"imu_rate_us\": " << follow_us / std::max<size_t>(follow_n, 1) << ", \"imu_rate_us_max\": " << follow_worst
       << ", \"ms_95\": " << (ms.empty() ? 0 : ms[ms.size() * 95 / 100]) << ", \"ms_max\": " << worst << ", \"stopped\": " << (clock.stopped ? "true" : "false") << "}";
     out.json(14, j.str());

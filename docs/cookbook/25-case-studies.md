@@ -1,4 +1,4 @@
-# 25. Case studies: twenty-six failures and what found them
+# 25. Case studies: twenty-eight failures and what found them
 
 *Level: all. Every case is from this project, with its numbers and its report.*
 
@@ -173,6 +173,19 @@ Read each as a detective story: symptom, what we believed, the test, the truth.
 - **Second trap:** now two *different* modes both had 6.02. That looked like a mix-up of files. It was chance: the paths differ by up to 17 cm.
 - **Lesson:** check that a run *ended* before scoring it, and count what it covers. Equal scores do not mean equal results, nor the reverse: compare the paths. (`docs/benchmark_3d.md`)
 
+### 27. The test that failed once
+- **Symptom:** a new test of the live mode: failed once in three runs, then never in 55. "It is not repeatable by design", the comfortable explanation, was at hand.
+- **Test:** make the suspected cause permanent: slow the loop search down by half a second. It failed every time, 2.5 m off *after* all loops had been accepted.
+- **Truth, one:** a link across a stretch of darkness claimed 10 cm and 0.2°. The graph set the right loop aside. In time, the next window adjustment had always repaired it by chance.
+- **Truth, two:** the whole-map adjustment works on a copy; a loop accepted meanwhile was overwritten when the copy came back.
+- **Third trap:** the check written to find the first error used a value that no longer existed (an Eigen expression kept by `auto`), and printed nonsense that looked like a measurement.
+- **Lesson:** a test that fails once has found something. Do not run it until it passes; change it until it always fails. (`docs/cases/falling_behind.md`)
+
+### 28. The neighbours on the computer
+- **Symptom:** the pose on one slow core was 0.15 s old in one run and 0.55 s in the next.
+- **Truth:** three jobs ran side by side the second time. Accuracy hardly noticed; time did.
+- **Lesson:** time is measured alone, accuracy may be measured in company. Write down which it was. ([Chapter 33](33-slam-in-real-time.md))
+
 ## The pattern
 
 | what found it | cases |
@@ -186,6 +199,7 @@ Read each as a detective story: symptom, what we believed, the test, the truth.
 | repeat with small changes, or exactly | 5, 15, 20 |
 | run two versions in step | 15 |
 | break the input on purpose | 13, 25 |
+| slow a part down on purpose | 27 |
 | swap one part, or make it perfect | 8, 12, 19 |
 | compare sensors with each other | 7, 14 |
 | read the source, not the summary | 2, 4, 6, 10 |

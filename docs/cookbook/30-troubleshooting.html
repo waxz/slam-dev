@@ -947,6 +947,21 @@
 <td>one item, the newest; only the IMU keeps all (<a href="33-slam-in-real-time.html">chapter 33</a>)</td>
 </tr>
 <tr>
+<td>fewer points make it slower</td>
+<td>weak tracking makes more keyframes, and those are the work</td>
+<td>save in the adjustment first (<a href="33-slam-in-real-time.html">chapter 33</a>, section 6)</td>
+</tr>
+<tr>
+<td>a loop is accepted and changes nothing, or is undone seconds later</td>
+<td>a link that claims too much (dark, no IMU); a result computed on an older copy of the map</td>
+<td>print how far each loop moves the pose; slow the background down in a test (case 27)</td>
+</tr>
+<tr>
+<td>a test fails now and then</td>
+<td>a race, or a result that comes late</td>
+<td>make the delay permanent until it always fails</td>
+</tr>
+<tr>
 <td>error grows with speed, not with distance</td>
 <td>a late result used as if it were new</td>
 <td>put it at its own time, replay the IMU</td>

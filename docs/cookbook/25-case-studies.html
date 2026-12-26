@@ -1,6 +1,6 @@
 <!doctype html>
 <html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
-<title>25. Case studies: twenty-six failures and what found them · The SLAM cookbook</title>
+<title>25. Case studies: twenty-eight failures and what found them · The SLAM cookbook</title>
 <!-- made by code/build_html.py from 25-case-studies.md: edit that -->
 <link rel="stylesheet" href="book.css">
 <link rel="stylesheet" href="https://cdn.jsdelivr.net/npm/katex@0.16.11/dist/katex.min.css">
@@ -53,7 +53,7 @@
 <a href="READING.html">Reading list, and how it was read</a>
 </nav>
 <main>
-<h1 id="25-case-studies-twenty-six-failures-and-what-found-them">25. Case studies: twenty-six failures and what found them</h1>
+<h1 id="25-case-studies-twenty-eight-failures-and-what-found-them">25. Case studies: twenty-eight failures and what found them</h1>
 <p><em>Level: all. Every case is from this project, with its numbers and its report.</em></p>
 <p>Read each as a detective story: symptom, what we believed, the test, the truth.</p>
 <h3 id="1-the-robot-that-turned-86-between-two-scans">1. The robot that turned 86° between two scans</h3>
@@ -251,6 +251,21 @@
 <li><strong>Second trap:</strong> now two <em>different</em> modes both had 6.02. That looked like a mix-up of files. It was chance: the paths differ by up to 17 cm.</li>
 <li><strong>Lesson:</strong> check that a run <em>ended</em> before scoring it, and count what it covers. Equal scores do not mean equal results, nor the reverse: compare the paths. (<code>docs/benchmark_3d.md</code>)</li>
 </ul>
+<h3 id="27-the-test-that-failed-once">27. The test that failed once</h3>
+<ul>
+<li><strong>Symptom:</strong> a new test of the live mode: failed once in three runs, then never in 55. &quot;It is not repeatable by design&quot;, the comfortable explanation, was at hand.</li>
+<li><strong>Test:</strong> make the suspected cause permanent: slow the loop search down by half a second. It failed every time, 2.5 m off <em>after</em> all loops had been accepted.</li>
+<li><strong>Truth, one:</strong> a link across a stretch of darkness claimed 10 cm and 0.2°. The graph set the right loop aside. In time, the next window adjustment had always repaired it by chance.</li>
+<li><strong>Truth, two:</strong> the whole-map adjustment works on a copy; a loop accepted meanwhile was overwritten when the copy came back.</li>
+<li><strong>Third trap:</strong> the check written to find the first error used a value that no longer existed (an Eigen expression kept by <code>auto</code>), and printed nonsense that looked like a measurement.</li>
+<li><strong>Lesson:</strong> a test that fails once has found something. Do not run it until it passes; change it until it always fails. (<code>docs/cases/falling_behind.md</code>)</li>
+</ul>
+<h3 id="28-the-neighbours-on-the-computer">28. The neighbours on the computer</h3>
+<ul>
+<li><strong>Symptom:</strong> the pose on one slow core was 0.15 s old in one run and 0.55 s in the next.</li>
+<li><strong>Truth:</strong> three jobs ran side by side the second time. Accuracy hardly noticed; time did.</li>
+<li><strong>Lesson:</strong> time is measured alone, accuracy may be measured in company. Write down which it was. (<a href="33-slam-in-real-time.html">Chapter 33</a>)</li>
+</ul>
 <h2 id="the-pattern">The pattern</h2>
 <div class="table"><table>
 <thead>
@@ -295,6 +310,10 @@
 <tr>
 <td>break the input on purpose</td>
 <td>13, 25</td>
+</tr>
+<tr>
+<td>slow a part down on purpose</td>
+<td>27</td>
 </tr>
 <tr>
 <td>swap one part, or make it perfect</td>

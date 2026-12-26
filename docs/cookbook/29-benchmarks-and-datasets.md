@@ -134,10 +134,29 @@ $$T^{cam}=T_{cam\leftarrow velo}\;T^{velo}\;T_{cam\leftarrow velo}^{-1}$$
 **Tools:** [evo](https://github.com/MichaelGrupp/evo) (metrics and plots; KITTI, TUM, EuRoC, bags), [evalio](https://github.com/contagon/evalio) (lidar-inertial systems on many datasets), [VSLAM-LAB](https://github.com/VSLAM-LAB/VSLAM-LAB) (the same for cameras), the KITTI devkit. Test any tool on a trajectory with a known error first.
 
 ## 8. Where this project stands
-We have used the Freiburg logs (2-D), OpenLORIS, and Newer College 2021: five recordings, one campus, one lidar type, one kind of motion. Two of the five served once as a blind test. We have never entered a hidden-truth benchmark, so our claim is "level with FAST-LIO2 and GLIM *on this set*", not more.
+We have used the Freiburg logs (2-D), OpenLORIS, and Newer College 2021: six recordings, one campus, one lidar type, one kind of motion. We have never entered a hidden-truth benchmark.
+
+**Our own benchmark** ([full tables](https://github.com/waxz/slam-dev/blob/main/docs/benchmark_3d.md)): eight systems, one scoring function, medians of three runs, position error in cm:
+
+| | quad-easy | quad-medium | quad-hard | math-hard | cloister | stairs |
+|---|---|---|---|---|---|---|
+| lidar + IMU: ours, with back end | 6.9 | 5.8 | 5.1 | 5.0 | **5.0** | 6.2 |
+| lidar + IMU: the best other | **6.8** | **5.6** | **4.6** | 5.6 | 6.0 | **4.8** |
+| stereo + IMU: ours | **9.0** | **10.9** | **11.5** | **46** | **6.9** | 8.0 |
+| stereo + IMU: ORB-SLAM3, better variant | 17 | 32 | 29 | 92 | 13 | 8 (2 of 3 crashed) |
+| lidar + camera + IMU: FAST-LIVO2 | 7.1 | 6.0 | 4.7 | 5.6 | 5.7 | 4.8 |
+
+What making it taught us, beyond the numbers:
+- *No lidar system wins everywhere.* Whoever shows one recording can show any winner.
+- *Broken runs score.* A crash left half a line, and the half line was scored (chapter 25, case 26). Demand that a run ends, and say what share of the way it covers.
+- *A setting can be ignored in silence:* one system's own file for this very dataset has section names that its program no longer reads.
+- *Repeat runs:* some programs repeat to the last digit, others differ by centimetres. Three runs, median and range.
+- *Accuracy and time are two benchmarks.* The second is in chapter 33, section 11, with its own rules.
+
+So the claim is "level with the good ones *on this set*", not more.
 
 Suggested order, by what each would teach (downloads need the owner's agreement: the disk is nearly full):
-1. **Newer College cloister:** the same sensor in an unseen place. 16 GB. *Used on 25 December 2026 for the cameras (chapter 31, step 9); for the lidar still unopened.*
+1. **Newer College cloister:** the same sensor in an unseen place. 16 GB. *Used since 25 December 2026, for cameras and lidar.*
 2. **NTU VIRAL,** one flight: another lidar (16 beams), a drone, a truth not made by lidar. 4–9 GB.
 3. **Hilti 2022,** one bag: surveyed points at the millimetre level. From 6 GB.
 4. **GrandTour,** one mission: legs. The robot we also simulate.
@@ -152,6 +171,6 @@ Suggested order, by what each would teach (downloads need the owner's agreement:
 | | |
 |---|---|
 | project code | `lio/tools/ate.py`, `lio/tools/eval_ref.py`, `lio/tools/l3d_eval.py`; `docs/benchmark.md` for 2-D |
-| experiments | Newer College against published numbers: `lidar3d_slam/README.md` |
+| experiments | eight systems on six recordings: `docs/benchmark_3d.md`; against published numbers: `lidar3d_slam/README.md` |
 | what it changed | the rule in chapter 24 about early and late errors; the next recordings are chosen by what they test |
 | missing | the KITTI metric in the project's tools; any hidden-truth result |

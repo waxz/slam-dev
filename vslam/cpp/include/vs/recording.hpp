@@ -58,6 +58,15 @@ struct Record {  // a stereo pair and the IMU samples since the last one
   double t = 0;
   cv::Mat im[2];
   std::vector<Imu> imu;
+  std::vector<char> packed[2];  // as recorded, while nobody has asked for the image
+  bool unpack() {  // false: neither image can be read
+    bool any = false;
+    for (int c = 0; c < 2; ++c) {
+      if (!packed[c].empty()) im[c] = cv::imdecode(packed[c], cv::IMREAD_GRAYSCALE), packed[c].clear();
+      any |= !im[c].empty();
+    }
+    return any;
+  }
 };
 class CamReader {
   std::ifstream f;
@@ -85,8 +94,8 @@ class CamReader {
     Record r;
     bool any = false;
     for (int c = 0; c < 2; ++c)
-      if (!im[c].empty() && t_im[c] == t) r.im[c] = cv::imdecode(im[c], cv::IMREAD_GRAYSCALE), any |= !r.im[c].empty(), im[c].clear();
-    if (!any) return;
+      if (!im[c].empty() && t_im[c] == t) r.packed[c] = std::move(im[c]), im[c].clear(), any = true;
+    if (!any || (!lazy && !r.unpack())) return;
     r.t = t_out = t;
     if (pair) {
       r.imu = std::move(imu), imu.clear();
@@ -99,6 +108,7 @@ class CamReader {
   }
 
 public:
+  bool lazy = false;  // the images stay packed until Record::unpack
   // a .cam, a ROS 1 bag, or the parts of a split one, comma-separated
   explicit CamReader(const std::string &path, const BagTopics &topics = {}) : f(path, std::ios::binary) {
     if (BagSource::is_bag(path)) {
@@ -178,6 +188,10 @@ public:
       if (w == "speed" && q >> x) speed = x;
       started = false, cv.notify_all();
     }
+  }
+  double now() {  // the recording's time at this moment; without a pace: before everything
+    std::lock_guard<std::mutex> g(m);
+    return started && speed > 0 ? t0 + speed * std::chrono::duration<double>(C::now() - w0).count() : -1e300;
   }
   bool wait(double t) {  // until t is due; false: stop
     std::unique_lock<std::mutex> g(m);

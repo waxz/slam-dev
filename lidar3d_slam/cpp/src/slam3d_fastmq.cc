@@ -1,12 +1,14 @@
 // slam3d_fastmq: the 3-D SLAM of slam3d, live on the lio topics (slam-dev lio/include/lio_msgs.hpp), as lio_ref and
 // glim_ref run in the web UI.
 //
-//   slam3d_fastmq --config FILE [--set key=value ...] [--prefix lio] [--out DIR] [--pub OUT] [--odometry-only]
+//   slam3d_fastmq --config FILE [--set key=value ...] [--prefix lio] [--out DIR] [--pub OUT] [--odometry-only] [--newest]
 //
 //   inputs   PREFIX.meta (T_imu_lidar), PREFIX.lidar, PREFIX.imu. The records are merged by stamp and go through the
 //            reader slam3d uses, so the poses are the same as slam3d's on the recording. A sweep is processed when the
 //            next one has arrived (its IMU samples reach to there): one sweep period of latency.
 //   OUT/     traj.tum (the front end, every sweep), dump/traj_imu.txt (after the pose graph), a JSON summary on stdout
+//   --newest one sweep waits at most, the newest: when the program is too slow, older ones are left out (and counted), their
+//            IMU samples are kept. Without it every sweep is worked off, however late, as in a replay that must be exact.
 //   --pub    OUT.odom, OUT.scan, OUT.diag, never blocking (a message nobody took is dropped and counted)
 //
 // Poses are the IMU's, in the world frame of the IMU at the start, stamped at the time in the sweep they belong to
@@ -43,7 +45,8 @@ std::atomic<bool> g_stop{false};
 // The two topics as one stream of records in stamp order, as a recording holds them.
 class TopicSource : public RecordSource {
 public:
-  long n_lidar = 0, n_imu = 0, n_bad = 0;
+  long n_lidar = 0, n_imu = 0, n_bad = 0, n_skipped = 0;
+  bool newest = false;
   ImuRotation imu_rot;
   explicit TopicSource(const std::string &prefix)
       : RecordSource(0), lidar_(lm::topic(prefix, "lidar"), options()), imu_(lm::topic(prefix, "imu"), options()) {}
@@ -70,18 +73,27 @@ protected:
         imus_.push_back(s);
         ++n_imu;
       }
-      if (!lidar_end_ && !have_sweep_)
+      // newest: a later sweep takes the place of the one that waits
+      for (bool more = true; more && !lidar_end_ && (!have_sweep_ || newest);) {
+        more = false;
         lidar_.receive_zero_copy(
             [&](const fastmq::FrameDescriptor &d, const uint8_t *p) {
-              got = true;
+              got = more = true;
               if (d.payload_type == lm::END) {
                 lidar_end_ = true;
                 return;
               }
-              have_sweep_ = parse_lidar((const char *)p, d.byte_length, sweep_);
-              have_sweep_ ? ++n_lidar : ++n_bad;
+              Frame f;
+              if (!parse_lidar((const char *)p, d.byte_length, f)) {
+                ++n_bad;
+                return;
+              }
+              n_skipped += have_sweep_;
+              sweep_ = std::move(f), have_sweep_ = true, ++n_lidar;
             },
             std::chrono::milliseconds(0));
+        more &= newest;
+      }
       // the earlier of the two; an IMU sample waits until a sweep (or the end) says it is the earlier one, and back
       if (!imus_.empty() && (lidar_end_ || have_sweep_) && (!have_sweep_ || imus_.front().t <= sweep_.stamp)) {
         r.kind = 2, r.stamp = imus_.front().t, r.imu = imus_.front();
@@ -158,6 +170,7 @@ struct Output {
 
 int main(int argc, char **argv) {
   std::string prefix = "lio", out = ".", pub, config;
+  bool newest = false;
   Params p;
   try {
     for (int i = 1; i < argc; ++i) {
@@ -177,6 +190,8 @@ int main(int argc, char **argv) {
         out = next();
       else if (a == "--pub")
         pub = next();
+      else if (a == "--newest")
+        newest = true;
       else if (a == "--odometry-only")
         p.num["backend"] = 0;
       else
@@ -186,7 +201,7 @@ int main(int argc, char **argv) {
       throw std::runtime_error("--config is required");
   } catch (const std::exception &e) {
     std::fprintf(stderr, "error: %s\nusage: %s --config FILE [--set key=value ...] [--prefix lio] [--out DIR] [--pub OUT] "
-                         "[--odometry-only]\n", e.what(), argv[0]);
+                         "[--odometry-only] [--newest]\n", e.what(), argv[0]);
     return 2;
   }
   struct sigaction sa{};
@@ -197,6 +212,7 @@ int main(int argc, char **argv) {
     std::fprintf(stderr, "waiting for %s.* ...\n", prefix.c_str());
     fastmq::InlineSubscriber<MetaBlob, lm::kMetaCap> meta_sub(lm::topic(prefix, "meta"), TopicSource::options());
     TopicSource src(prefix);
+    src.newest = newest;
     std::unique_ptr<Output> o;
     if (!pub.empty()) {
       for (const char *t : {"odom", "scan", "diag"})
@@ -220,9 +236,11 @@ int main(int argc, char **argv) {
     const double ref = p.get("desk.ref", 0.0);
     double last_start = 0, last_imu = 0, sum_ms = 0;
     const auto w0 = Clock::now();
+    std::vector<double> ready; // wall clock minus the sweep's end when its pose is ready: only differences mean anything
     for (Frame f; !g_stop && src.next(f);) {
       const Mat4 Tw = pipe.process(f);
       const SweepInfo &s = pipe.info.back();
+      ready.push_back(std::chrono::duration<double>(Clock::now() - w0).count() - f.stamp - f.span);
       sum_ms += s.ms;
       const Mat4 T = T_il * Tw * T_li;
       const double stamp = f.stamp + ref * f.span, dt = traj.empty() ? 0.0 : stamp - stamps.back();
@@ -301,7 +319,11 @@ int main(int argc, char **argv) {
       write_tum(fs::path(out) / "dump" / "traj_imu.txt", stamps, opt);
       loops = pipe.backend->loops.size(), kfs = pipe.backend->kfs.size();
     }
-    std::printf("{\"scans_processed\": %zu, \"imu\": %ld, \"lidar_rejected\": %ld, \"mean_ms\": %.3f, \"wall_s\": %.2f, "
+    // how late a pose is, against the quickest one of the run (which still had to be computed)
+    std::sort(ready.begin(), ready.end());
+    const auto late = [&](double q) { return ready.empty() ? 0.0 : 1e3 * (ready[std::min(ready.size() - 1, (size_t)(q * ready.size()))] - ready[0]); };
+    std::printf("{\"skipped\": %ld, \"late_ms\": [%.1f, %.1f, %.1f], ", src.n_skipped, late(0.5), late(0.95), late(1));
+    std::printf("\"scans_processed\": %zu, \"imu\": %ld, \"lidar_rejected\": %ld, \"mean_ms\": %.3f, \"wall_s\": %.2f, "
                 "\"lost\": %d, \"keyframes\": %zu, \"loops\": %zu, \"final_solve_s\": %.3f, \"odom_dropped\": %ld, "
                 "\"scan_dropped\": %ld, \"diag_dropped\": %ld}\n",
                 traj.size(), src.n_imu, src.n_bad, traj.empty() ? 0.0 : sum_ms / traj.size(),

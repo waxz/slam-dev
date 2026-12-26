@@ -65,11 +65,12 @@ static void test_places() {
 static void test_dark_walk() {
   const Rig r = rig();
   const double dt = 1 / 15.0;
-  double err[2];
-  for (const int with : {0, 1}) {
+  double err[4];
+  for (const int with : {0, 1, 2, 3}) {  // 2: live, the loop search comes back when it is ready, and the computer is too slow; 3: and it comes back seconds later
     StereoOdometry vo(r);
     vo.opt.imu = false;  // without accelerometer the dark costs metres
     vo.opt.loops = with, vo.opt.loop_gap = 5;
+    if (with > 1) vo.opt.live = true, vo.opt.budget = 1e-4, vo.opt.search_pause = with == 3 ? 0.4 : 0;
     for (int k = 0; k < 245; ++k) {  // a round takes 12.6 s
       Record q = shot(r, k < 205 ? k : k + 25, dt);  // in the dark the camera is moved on by 1.7 s
       q.t = k * dt;
@@ -79,8 +80,18 @@ static void test_dark_walk() {
       vo.process(q);
     }
     err[with] = ((path(0).inverse() * path((244 + 25) * dt)).inverse() * vo.T).p.norm();
-    CHECK(with ? !vo.loops.empty() : vo.loops.empty());
-    if (with) {
+    if (with < 2) CHECK(with ? !vo.loops.empty() : vo.loops.empty());
+    if (with > 1) {
+      const size_t before = vo.loops.size(), pending = vo.pending();
+      const double early = err[with];
+      vo.finish_map();  // played faster than any computer could follow, the last searches may still be running
+      err[with] = ((path(0).inverse() * path((244 + 25) * dt)).inverse() * vo.T).p.norm();
+      CHECK(!vo.loops.empty() && (early < 0.1 || (pending > 0 && vo.loops.size() > before)) && (with == 2 || pending > 0));
+      std::printf("before the end: %.3f m off, %zu loops, %zu searches running\n", early, before, pending);
+      CHECK(vo.ladder.level == 2 && vo.ladder.at[0] >= 5 && vo.ladder.at[2] > vo.ladder.at[0]);
+      std::printf("the same live, giving way: %.3f m off with %zu loops; keyframes by level %zu, %zu, %zu\n", err[with], vo.loops.size(), vo.ladder.at[0], vo.ladder.at[1], vo.ladder.at[2]);
+    }
+    if (with == 1) {
       double w = 0;
       for (auto &s : vo.trail)
         if (s.ok) w = std::max(w, ((path(0).inverse() * path(s.t < 204.5 * dt ? s.t : s.t + 25 * dt)).inverse() * vo.corrected(s) * r.T0i.inverse()).p.norm());
@@ -88,7 +99,7 @@ static void test_dark_walk() {
       CHECK(w < 0.15);
     }
   }
-  CHECK(err[0] > 0.2 && err[1] < 0.08);
+  CHECK(err[0] > 0.2 && err[1] < 0.08 && err[2] < 0.2 && err[3] < 0.2);  // 3: without the second look at the graph, and the loops applied again after a merge: 2.5 m
 }
 // Every fault for 1.5 s, one camera dead to the end, and the whole map adjusted with keyframes of both cameras in it.
 static void test_faults() {

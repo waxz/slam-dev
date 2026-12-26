@@ -72,7 +72,7 @@ Position error in cm (ATE, RMSE), **median of three runs** unless marked. Bold: 
 - **Truth:** the dataset's: lidar matched to a surveyed laser scan. Stairs: its stamps are shifted by −0.05 s.
 - **Counted:** at least 95 % of the walk. Less is reported as a share and not ranked.
 - **Not a held-out test for slam3d:** its settings grew on quad-easy, math-hard and stairs. The filter change of 26 December was decided on cloister and quad-medium, by rules written before.
-- **No times here:** the runs shared the machine with others. See [realtime_design.md](realtime_design.md) and [chapter 33](cookbook/33-slam-in-real-time.md).
+- **No times here:** the runs shared the machine with others. In real time on a made-up slow board: [chapter 33, section 11](cookbook/33-slam-in-real-time.md) and [the case](cases/falling_behind.md).
 
 ## What ran
 

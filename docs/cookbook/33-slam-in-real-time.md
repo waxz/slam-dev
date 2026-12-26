@@ -77,17 +77,31 @@ Three things the simple picture does not tell ([the case](https://github.com/wax
 
 ## 6. Giving way in order
 
-When level B is late for a second (average of the last ten sweeps over 70 ms), something has to give. Decide the order *before* it happens (**design**):
+When level B is late, something has to give. Decide the order *before* it happens, and **measure what each step costs**; ours was not what we had guessed ([the case](https://github.com/waxz/slam-dev/blob/main/docs/cases/falling_behind.md)):
 
-1. pictures for the viewer;
-2. camera images, while the lidar is well;
-3. a coarser voxel;
-4. every second sweep;
-5. never: IMU samples, and never a half-finished map update.
+| visual SLAM, given up | time per keyframe | final error |
+|---|---|---|
+| nothing | 33 ms | 11.6 cm |
+| half the iterations of the adjustment | 34 | 11.5: nothing saved, it stops early anyway |
+| 25 of 40 older keyframes in it | **23** | 11.9 |
+| half the points that are followed | 40 | **35.9**, and four times as many keyframes |
 
-Each step is logged and shown. A system that silently got worse is one more thing to debug.
+The obvious saving, fewer points, is the worst: tracking gets weak, new keyframes come more often, and the whole thing becomes slower *and* wrong.
 
-Test it by taking cores away (`taskset -c 0,1`), not by hoping.
+On a computer made three times slower with two cores (section 11), for quad-hard:
+
+| step | 95 % of the poses are younger than | worst |
+|---|---|---|
+| every image, in order | 23 s, growing | 25 s |
+| only the newest image waits | 194 ms | 1.2 s |
+| the loop search runs beside the images, nobody waits for the whole-map adjustment | 145 | 0.7 s |
+| the ladder of the table above | **74** | 0.2 s |
+
+Final error on six recordings: unchanged on four, +12 % and +18 % on two. **First take level C out of level B's way, then give up quality.**
+
+(How a PC is made slow: section 11.)
+
+**Late results are a test of their own.** Slow the background down on purpose. Ours then lost right loops in two ways that no recording had shown: a loop set aside because a link across darkness claimed to be exact, and a loop overwritten by a whole-map result computed before it.
 
 ## 7. Live and repeatable
 
@@ -153,9 +167,47 @@ So the NPU's natural job in SLAM is level C: recognising places. The installer a
 
 Read with care: different lidars, point counts and settings. Lidar, camera and IMU in one estimator at 10 Hz *is* possible on an RK3588 without any accelerator. That is the only conclusion this table carries.
 
-## 11. Checklist
+## 11. A slow board without a board
+
+You do not need the board to find the queues. Linux cgroups make a PC slow in the ways that matter ([`scripts/arm`](https://github.com/waxz/slam-dev/tree/main/scripts/arm)):
+
+```bash
+bash scripts/arm/arm.sh 2 3 2G vslam/cpp/build/vslam REC.bag --json REC.json --speed 1 --out run1     # 2 cores, 3 times slower, 2 GB
+```
+
+| a real board has | here |
+|---|---|
+| slow cores | each **thread** in a cgroup of its own, 1/3 of a core (`cpu.max`) |
+| few cores | the group above them: 2/3 of a core in all, pinned to two |
+| little memory | `memory.max`, no swap: too much ends the program |
+| caches, memory bandwidth, vector units, heat | **not made** |
+
+**Check the tool before you trust it.** A loop that only counts must take three times as long:
+
+| | 1 thread | 4 threads on 4 cores | 4 threads on 2 cores | verdict |
+|---|---|---|---|---|
+| one quota for the whole program | **1 x** while the others rest | 3 x | 6 x | a single thread is as fast as on the PC: hides the peaks |
+| freezing the program 2/3 of the time | 3 to 9 x | 4 to 6 x | 6 to 16 x | by chance: other programs' load counts too |
+| **a quota per thread, and one for all** | 3.0–3.5 x | 3.0–3.3 x | 7 x | used |
+
+**Against real boards.** FAST-LIVO2 is a program with published times. Its authors: 2.6 times slower on a Kryo 585 than on an i7, 2.1 times on an RK3588 than on a laptop. On our made-up board (4 cores, 3 x) it is **4.3 to 4.5 times** slower than on the PC. Part of that is unpacking the recording on the same cores, part threads that wait for each other. So the board is *stricter* than a real one: what passes here is on the safe side, what fails here may still work there. It does not replace the real one.
+
+**The benchmark.** Visual SLAM, recordings played at real time, one job at a time; final error: medians of three runs.
+
+| | quad-easy | quad-medium | quad-hard | math-hard | cloister | stairs |
+|---|---|---|---|---|---|---|
+| final error, PC → 2 slow cores, cm | 9.0 → 9.1 | 10.9 → 11.0 | 11.5 → 11.4 | 46 → 55 | 6.9 → 6.8 | 8.0 → 9.0 |
+| age of the pose, 95 %, 2 slow cores, ms | 80 | 80 | 74 | 104 | 159 | 71 |
+| the same, 1 slow core | 125 | 185 | 121 | 131 | 214 | 124 |
+| images used, 2 slow cores / 1 | 91 / 64 % | 90 / 61 % | 92 / 64 % | 76 / 63 % | 61 / 37 % | 91 / 65 % |
+
+Lidar SLAM, 2 slow cores, math-hard: 95 % of the poses within 45 ms of the quickest one, 28 of 2 440 sweeps left out.
+
+**Three rules for such a benchmark.** Play at real time: as fast as possible there is no "late". One job at a time: with three side by side the same run had 552 ms instead of 121. Say what the reader does: a robot's driver hands over raw images, a recording has to be unpacked.
+
+## 12. Checklist
 1. Who needs the pose, how smooth, how late at most? Write the three numbers down.
-2. Time per item on your **largest** place: mean, 95 %, worst.
+2. Time per item on your **largest** place: mean, 95 %, worst. Then on a slow board, real or made.
 3. All queues hold one item, except the IMU's.
 4. Late results go to their own time; the IMU is replayed.
 5. `odom → body` never jumps: record a loop closure and look at the largest step.
@@ -175,5 +227,5 @@ Read with care: different lidars, point counts and settings. Lidar, camera and I
 |---|---|
 | project code | `lidar3d_slam/cpp/src/slam3d_fastmq.cc`, `vslam/cpp/src/vslam.cc` (live programs); `vslam/cpp/include/vs/odometry.hpp` (`begin_global`, `merge`: work merged at a fixed moment of the data; `carry`: the two frames), `vslam/cpp/include/vs/follow.hpp` |
 | experiments | `docs/realtime_design.md` (budgets, voxel test, CUDA); `docs/cases/gap_math_hard.md` (Voxel-SLAM, FAST-LIVO2); baselines in `waxz/voxelslam-dev`, `waxz/fastlivo2-dev` |
-| state | measured on a PC only. Level A and the two frames: in `vslam` (`docs/cases/smooth_pose.md`), delay simulated. The order of giving way, bounded memory: planned |
+| state | measured on a PC only. Level A and the two frames: in `vslam` (`docs/cases/smooth_pose.md`), delay simulated. Giving way: in `vslam` (`docs/cases/falling_behind.md`), on a PC made slow. Bounded memory: planned |
 | what it changed | the budget is measured outdoors; the camera is no longer the next step for the lidar; per-plane uncertainty is a test, not a plan |

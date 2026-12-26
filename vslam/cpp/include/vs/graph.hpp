@@ -11,8 +11,9 @@ struct Edge {
   bool loop = false;    // may be wrong: counts less when it disagrees (Cauchy)
 };
 struct GraphReport { double before = 0, after = 0; int iterations = 0; };
-// Moves T; node 0 stays. up: the axis of heading in the world.
-inline GraphReport relax(std::vector<Pose> &T, const std::vector<Edge> &edges, const Vec3 &up, int iterations = 10) {
+// Moves T; node 0 stays. up: the axis of heading in the world. wide > 1: the kernel of the loops starts so many times wider and is tightened from step to
+// step: a right loop that begins many sigmas off would be taken for a wrong one otherwise.
+inline GraphReport relax(std::vector<Pose> &T, const std::vector<Edge> &edges, const Vec3 &up, int iterations = 10, double wide = 1) {
   GraphReport rep;
   const int n = 4 * ((int)T.size() - 1);
   if (n <= 0) return rep;
@@ -25,7 +26,7 @@ inline GraphReport relax(std::vector<Pose> &T, const std::vector<Edge> &edges, c
     r << (A.R.transpose() * (B.p - A.p) - e.Z.p) / e.sp, w.angle() * w.axis().dot(up) / e.sy;
     return r;
   };
-  const double c2 = 9;
+  double c2 = 9 * wide * wide;
   auto cost = [&] {
     double s = 0;
     for (const Edge &e : edges) {
@@ -38,6 +39,7 @@ inline GraphReport relax(std::vector<Pose> &T, const std::vector<Edge> &edges, c
   rep.before = now;
   Eigen::SimplicialLDLT<Eigen::SparseMatrix<double>> f;
   for (int it = 0; it < iterations; ++it) {
+    if (it && c2 > 9) c2 = std::max(9.0, c2 / 9), now = cost();
     std::vector<Eigen::Triplet<double>> t;
     Eigen::VectorXd g = Eigen::VectorXd::Zero(n);
     for (const Edge &e : edges) {
@@ -75,7 +77,7 @@ inline GraphReport relax(std::vector<Pose> &T, const std::vector<Edge> &edges, c
     ++rep.iterations;
     const double c = cost();
     if (c <= now) {
-      const bool done = now - c < 1e-6 * now + 1e-12;
+      const bool done = c2 <= 9 && now - c < 1e-6 * now + 1e-12;
       now = c, lam = std::max(1e-8, lam * 0.1);
       if (done) break;
     } else {
