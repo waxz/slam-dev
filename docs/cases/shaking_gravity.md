@@ -68,3 +68,28 @@ One of the two remembered is enough to calm the other: the riddle has only one u
 - quad-hard, ten new values of `max_points` (265, 270, 275, 285, 290, 295, 305, 310, 315, 325; none used so far), today's settings against 2, 2, in pairs. The three old runs do not count.
 - **The harm is chance** if the median final ATE of 2, 2 is at most 3 % above today's. Then 2, 2 becomes the default, *if* also: (a) in the same ten pairs the smooth pose is not worse (tilt 95 %, error over the whole path; medians); (b) unit tests and the fault runs of [smooth_pose.md](smooth_pose.md) stay within their limits.
 - **The harm is real** if it is more than 3 %: the settings stay off, and the case is closed.
+
+### Result: the harm was chance, and the settings stay off all the same
+quad-hard, ten pairs, today → 2, 2; medians:
+
+| | today | 2, 2 | |
+|---|---|---|---|
+| final ATE | 11.9 cm | 11.4 cm | −4 %; worse in 3 of 10 pairs; mean of the pairs −1.3 ± 3.5 %: **no difference** |
+| live ATE | 17.2 cm | 18.8 cm | from 14 to 25 in both |
+| smooth pose, whole path | 0.32 m | **0.27 m** | better in **10 of 10** pairs |
+| smooth pose, tilt 95 % | 1.24° | 1.26° | condition (a) says "not worse": missed by 0.02° |
+
+Condition (b), with 2, 2 (the unit tests pass; faults at second 60, one run each):
+
+| quad-hard / quad-easy | largest step, mm | final ATE of the 90 s, m |
+|---|---|---|
+| none | 13 → 12 / 12 → 6 | 0.072 → 0.072 / 0.232 → 0.231 |
+| dark 3 s | 51 → 18 / 85 → 44 | 0.087 → 0.104 / 0.206 → 0.221 |
+| dark 10 s | 305 → 196 / 43 → 23 | **0.158 → 0.246** / 0.187 → 0.199 |
+| frozen 3 s | 31 → 18 / 9 → 34 | 0.073 → 0.104 / 0.202 → 0.221 |
+| no images 3 s | 32 → 18 / 7 → 31 | 0.072 → 0.104 / 0.200 → 0.221 |
+| no IMU 3 s | 14 → 18 / 15 → 15 | 0.068 → 0.074 / 0.225 → 0.235 |
+
+- The 0.02° alone would be nothing. But **after damage the final path is a little worse in all ten cases**, by 1 to 9 cm. One run each, and not one of the numbers the rule asked for; still, ten of ten is not what chance looks like. (Not independent: three of them end at the same 0.104 and three at the same 0.221.)
+- The rule asked for everything, and not everything holds. **Off. Case closed.** Who needs the odometry more than the map can switch it on: 16 % less drift on quad-hard, ten of ten.
+- *For next time:* "not worse" needs a tolerance, written down beforehand.
