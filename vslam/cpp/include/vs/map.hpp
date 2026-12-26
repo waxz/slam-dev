@@ -53,6 +53,8 @@ struct Map {
   double g_var[2] = {0, 0};
   ImuNoise noise;
   double keep = 8;             // variances are passed on so many times larger: the window has used its data more than once
+  double keep_b = 8, keep_g = 8;  // the same for the biases and for gravity's direction
+  double g_walk = 0;           // rad per sqrt(s): the map's tilt drifts
   Mat15 last_P = Mat15::Identity();  // covariance of the newest keyframe's inertial state
   Vec3 gravity() const { return -9.81 * Rg.col(2); }
   // How far the way between two keyframes may be off because no image was seen for long: the IMU's error grows with the square of the time.
@@ -182,7 +184,9 @@ struct Map {
     Mat3 Rg_prior = Rg;
     if (navs) {
       nav_prior << kfs[nav0].v, kfs[nav0].bg, kfs[nav0].ba;
-      nav_info = (keep * kfs[nav0].nav_var).cwiseMax(1e-12).cwiseInverse();
+      Vec9 k;
+      k << Vec3::Constant(keep), Vec3::Constant(keep_b), Vec3::Constant(keep_b);
+      nav_info = k.cwiseProduct(kfs[nav0].nav_var).cwiseMax(1e-12).cwiseInverse();
     }
     std::vector<Vec3> down;
     if (everything && this->inertial)
@@ -382,7 +386,7 @@ struct Map {
       if (navs) {
         const Vec3 e = Log(Rg_prior.transpose() * Rg);
         for (int c = 0; c < 2; ++c) {
-          const double w = 1 / std::max(1e-10, keep * g_var[c]);
+          const double w = 1 / std::max(1e-10, keep_g * g_var[c] + g_walk * g_walk * (kfs[K - 1].t - kfs[K - 2].t));
           cost += w * e[c] * e[c], H(at_g + c, at_g + c) += w, g(at_g + c) += w * e[c];
         }
       }

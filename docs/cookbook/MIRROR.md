@@ -48,7 +48,7 @@ Check: `python docs/cookbook/code/check_mirror.py` finds dead links, missing Mir
 
 6. Chapter 28: lost and missing sweeps are fixed, bad matches refused (chapter 30). Next: a dead IMU, a restarted clock, and finding the place again after 3 s or more.
 
-7. Chapter 33: the program on an ARM board: does the factor 3 hold? And why does the visual SLAM's estimate of gravity shake by degrees?
+7. Chapter 33: the program on an ARM board: does the factor 3 hold? (Why the visual SLAM's gravity shakes: *answered*, it trades places with the accelerometer bias; `docs/cases/shaking_gravity.md`.)
 8. Chapter 21: a splat map that refreshes beside the running SLAM.
 
 ## What experiments have already changed in the book

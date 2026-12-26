@@ -158,6 +158,7 @@ Read each as a detective story: symptom, what we believed, the test, the truth.
 - **What we believed:** "gravity is fixed in the odometry's frame" is physics, so enforcing it is safe.
 - **Test:** plot the estimate of gravity itself: up to 4.8° from one keyframe to the next. The map's orientation: 0.2°.
 - **Truth:** the quantity is constant, its *estimate* from a short window is not. A hard constraint handed its noise to roll and pitch. Leaning towards it over 10 s keeps the truth and drops the noise; the tilt against the ground truth became smaller on all six recordings.
+- **Why it shook:** in a window of a few seconds a tilted gravity and a wrong accelerometer bias are nearly the same; their changes correlated by 0.83 to 0.97, and the "bias" reached 1.4 m/s². Each window forgot what the last had learned. A longer memory cured both, and the map became *no* better: the two errors had cancelled all along. A quantity can be badly wrong and harmless, until somebody uses it alone. (`docs/cases/shaking_gravity.md`)
 - **Lesson:** before enforcing a true statement, look at how well you know its terms. ([Chapter 12](12-imu.md))
 
 ### 25. Twenty-two metres per second

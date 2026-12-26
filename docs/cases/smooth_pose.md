@@ -62,4 +62,4 @@ A place found again after a time without images (an image that moves it by over 
 - The delay is simulated and constant. No live driver yet: the reader gives images and samples together.
 - `slam3d`: its odometry never jumped by loops; the correction is now given out (`--map-odom FILE`, `SlamPipeline::map_odom()`; cloister: 229 changes, at most 4 cm each). **No pose at IMU rate:** it has no velocity and gravity state. That comes with step R4.
 - The web UI does not show the two frames.
-- The shaking estimate of gravity in `vslam` is a finding of its own: up to 4.8° between keyframes. Does a steadier one improve the map?
+- The shaking estimate of gravity in `vslam` is a finding of its own: up to 4.8° between keyframes. Does a steadier one improve the map? *Answered: no; the smooth pose, perhaps* ([shaking_gravity.md](shaking_gravity.md)).
