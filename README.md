@@ -96,6 +96,7 @@ lidar3d_slam/cpp/build/slam3d stairs.bag --config lidar3d_slam/config/lidar_imu.
 - `poses.txt`: the front end's pose of each sweep, one row-major 4x4 matrix per line; `poses_opt.txt`: after the pose graph.
 - A split bag: `a.bag,b.bag`. A bag with several IMUs: `--imu TOPIC`. A ROS 2 bag:
   `.venv/bin/python lio/tools/lid.py stream BAG | slam3d - ...`, or convert it once with `lid.py convert BAG out.lid`.
+- `--map-odom FILE`: the back end's correction, whenever it changes. `poses.txt` is the odometry: loops never move it.
 - `--set key=value` after `--config` changes one setting.
 - With a ground truth, `lio/tools/l3d_eval.py REC GT --slam3d lidar3d_slam/cpp/build/slam3d --config lidar3d_slam/config/lidar_imu.conf
   --stamp-shift 0.05 --out DIR` runs and scores it (a bag also needs `--extrinsics JSON`). Newer College stairs: 0.060 m front end, 0.062 m with
@@ -110,6 +111,7 @@ lidar3d_slam/cpp/build/slam3d stairs.bag --config lidar3d_slam/config/lidar_imu.
 ```bash
 cmake -S vslam/cpp -B vslam/cpp/build && cmake --build vslam/cpp/build -j
 vslam/cpp/build/vslam REC.bag --json REC.json --out run1      # run1.live.txt: poses as they were known; run1.final.txt: after all corrections
+                                                              # run1.odom.txt: smooth, per IMU sample, for a controller; run1.map_odom.txt: its frame in the map
 ```
 
 ## Benchmark: 3-D, visual and lidar-visual SLAM

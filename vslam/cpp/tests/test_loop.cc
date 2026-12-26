@@ -105,6 +105,8 @@ static void test_faults() {
     double during = 0, after = 0, whole = 0;
     std::vector<Imu> late;
     bool ones = false;
+    double odom_step = 0, tilted = 0;  // the odometry's frame: no jump by a loop, down stays down
+    Vec3 o0 = Vec3::Zero();
     for (int k = 0; k < (int)film.size(); ++k) {
       Record q = film[k];
       q.im[0] = q.im[0].clone(), q.im[1] = q.im[1].clone();
@@ -114,6 +116,10 @@ static void test_faults() {
         continue;
       }
       vo.process(q);
+      const Pose o = vo.odom_body();
+      CHECK(((vo.map_odom * o).inverse() * vo.body()).p.norm() < 1e-9);
+      if (k > 25) odom_step = std::max(odom_step, (o.p - o0).norm()), tilted = std::max(tilted, std::acos(std::min(1.0, vo.odom_gravity().normalized().dot((path(0).R.transpose() * G).normalized()))));
+      o0 = o.p;
       const double e = ((path(0).inverse() * path(q.t) * r.T0i).inverse() * vo.body()).p.norm();
       (q.t >= f.from && q.t < f.from + f.len + 0.5 ? during : after) = std::max(q.t >= f.from && q.t < f.from + f.len + 0.5 ? during : after, e);
       ones |= vo.eye == 1;
@@ -122,6 +128,10 @@ static void test_faults() {
     for (auto &s : vo.trail) whole = std::max(whole, ((path(0).inverse() * path(s.t) * r.T0i).inverse() * vo.corrected(s)).p.norm());
     std::printf("%-14s at most %.3f m off meanwhile, %.3f otherwise, corrected path %.3f; %zu loops\n", c.fault, during, after, whole, vo.loops.size());
     CHECK(during < c.during && after < c.after && whole < c.during);
+    if (f.kind == "none") {
+      std::printf("               odometry: at most %.3f m from image to image, its down %.2f deg off\n", odom_step, 57.3 * tilted);
+      CHECK(odom_step < 0.12 && tilted < 0.03);  // the walk: up to 0.07 m per image
+    }
     CHECK(ones == (f.kind == "right"));
   }
 }

@@ -128,7 +128,7 @@
  B  every sweep or image         match lidar, then image patches        corrects A's state                 ──► local map
  C  when there is time           loops, whole map, levelling, splats    map -&gt; odom: may jump              ──► planner, viewer
 </code></pre>
-<p>A never waits for B, B never waits for C. Each has its own thread, and one-item queues between them. The systems of chapter 28 that behave well have this shape (LOAM, LIO-SAM, DLIO, Cartographer), whatever their estimator. Our visual SLAM has B and C; A, and the two frames of section 5, are <strong>design</strong>.</p>
+<p>A never waits for B, B never waits for C. Each has its own thread, and one-item queues between them. The systems of chapter 28 that behave well have this shape (LOAM, LIO-SAM, DLIO, Cartographer), whatever their estimator. Our visual SLAM has all three, tested on recordings with results held back by 50 ms (<code>vslam/cpp/include/vs/follow.hpp</code>); the lidar SLAM has B and C.</p>
 <h2 id="4-a-late-result-belongs-to-its-own-time">4. A late result belongs to its own time</h2>
 <p>A lidar pose is ready 80 ms after the sweep. Meanwhile the robot has moved. In the demo a cart drives at about 1 m/s, with a noisy accelerometer:</p>
 <div class="table"><table>
@@ -173,7 +173,13 @@
 </table></div>
 <p><span class="math">$$T_{map\leftarrow body}=T_{map\leftarrow odom}\;T_{odom\leftarrow body}$$</span></p>
 <p>The right factor drifts and is smooth; the left one is corrected and may jump. The controller lives in <code>odom</code>. The planner moves the <em>goal</em> into <code>odom</code>, as slowly as it likes. ROS prescribes these frames (REP 105), and a commercial module does it as well: Manifold's manual for the Odin1 Lite gives exactly this reason for its <code>map → local_map → odom</code>.</p>
-<p>Our visual SLAM still moves the pose itself, by up to 1.7 m at once (chapter 31). Right for a score, wrong for a robot.</p>
+<p><strong>On real recordings</strong> our visual SLAM moved its live pose by up to 1.6 m at a loop. With the two frames the odometry moves by 15 mm at most at loops, 30 mm at any image, and these steps are faded out. It also became <em>better</em> nearby (error in 10 m pieces on quad-easy: 1.8 cm instead of 3.9) and worse far away, as odometry should be. A pose per IMU sample costs 1 µs.</p>
+<p>Three things the simple picture does not tell (<a href="https://github.com/waxz/slam-dev/blob/main/docs/cases/smooth_pose.md">the case</a>):</p>
+<ul>
+<li><strong>A loop does not end with the loop.</strong> The next local bundle adjustment pulls the newest keyframes the rest of the way: steps of up to 57 cm, half a second later. Hang the frame on the keyframe <em>before</em> the newest: whatever moves that one is a correction of the map.</li>
+<li><strong>Down, yes, but slowly.</strong> A robot needs true roll and pitch, so the frame must not tilt with the map. But a window's estimate of gravity shakes, ours by up to 4.8° between keyframes. Turn with the map, lean towards gravity over ten seconds.</li>
+<li><strong>Try a silent IMU.</strong> Ours answered three seconds of silence with 22 m/s: one integration step from the last sample to the next. Over a gap, go on straight.</li>
+</ul>
 <h2 id="6-giving-way-in-order">6. Giving way in order</h2>
 <p>When level B is late for a second (average of the last ten sweeps over 70 ms), something has to give. Decide the order <em>before</em> it happens (<strong>design</strong>):</p>
 <ol>
@@ -388,7 +394,7 @@
 <tbody>
 <tr>
 <td>project code</td>
-<td><code>lidar3d_slam/cpp/src/slam3d_fastmq.cc</code>, <code>vslam/cpp/src/vslam.cc</code> (live programs); <code>vslam/cpp/include/vs/odometry.hpp</code> (<code>begin_global</code>, <code>merge</code>: work merged at a fixed moment of the data)</td>
+<td><code>lidar3d_slam/cpp/src/slam3d_fastmq.cc</code>, <code>vslam/cpp/src/vslam.cc</code> (live programs); <code>vslam/cpp/include/vs/odometry.hpp</code> (<code>begin_global</code>, <code>merge</code>: work merged at a fixed moment of the data; <code>carry</code>: the two frames), <code>vslam/cpp/include/vs/follow.hpp</code></td>
 </tr>
 <tr>
 <td>experiments</td>
@@ -396,7 +402,7 @@
 </tr>
 <tr>
 <td>state</td>
-<td>measured on a PC only. Level A, the split of the frames, the order of giving way: planned (steps R0 to R5 of the design)</td>
+<td>measured on a PC only. Level A and the two frames: in <code>vslam</code> (<code>docs/cases/smooth_pose.md</code>), delay simulated. The order of giving way, bounded memory: planned</td>
 </tr>
 <tr>
 <td>what it changed</td>

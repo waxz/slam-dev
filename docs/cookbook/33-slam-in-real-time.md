@@ -40,7 +40,7 @@ Skipping needs a method that survives it: predict over the gap with the IMU, and
  C  when there is time           loops, whole map, levelling, splats    map -> odom: may jump              ──► planner, viewer
 ```
 
-A never waits for B, B never waits for C. Each has its own thread, and one-item queues between them. The systems of chapter 28 that behave well have this shape (LOAM, LIO-SAM, DLIO, Cartographer), whatever their estimator. Our visual SLAM has B and C; A, and the two frames of section 5, are **design**.
+A never waits for B, B never waits for C. Each has its own thread, and one-item queues between them. The systems of chapter 28 that behave well have this shape (LOAM, LIO-SAM, DLIO, Cartographer), whatever their estimator. Our visual SLAM has all three, tested on recordings with results held back by 50 ms (`vslam/cpp/include/vs/follow.hpp`); the lidar SLAM has B and C.
 
 ## 4. A late result belongs to its own time
 
@@ -68,7 +68,12 @@ $$T_{map\leftarrow body}=T_{map\leftarrow odom}\;T_{odom\leftarrow body}$$
 
 The right factor drifts and is smooth; the left one is corrected and may jump. The controller lives in `odom`. The planner moves the *goal* into `odom`, as slowly as it likes. ROS prescribes these frames (REP 105), and a commercial module does it as well: Manifold's manual for the Odin1 Lite gives exactly this reason for its `map → local_map → odom`.
 
-Our visual SLAM still moves the pose itself, by up to 1.7 m at once (chapter 31). Right for a score, wrong for a robot.
+**On real recordings** our visual SLAM moved its live pose by up to 1.6 m at a loop. With the two frames the odometry moves by 15 mm at most at loops, 30 mm at any image, and these steps are faded out. It also became *better* nearby (error in 10 m pieces on quad-easy: 1.8 cm instead of 3.9) and worse far away, as odometry should be. A pose per IMU sample costs 1 µs.
+
+Three things the simple picture does not tell ([the case](https://github.com/waxz/slam-dev/blob/main/docs/cases/smooth_pose.md)):
+- **A loop does not end with the loop.** The next local bundle adjustment pulls the newest keyframes the rest of the way: steps of up to 57 cm, half a second later. Hang the frame on the keyframe *before* the newest: whatever moves that one is a correction of the map.
+- **Down, yes, but slowly.** A robot needs true roll and pitch, so the frame must not tilt with the map. But a window's estimate of gravity shakes, ours by up to 4.8° between keyframes. Turn with the map, lean towards gravity over ten seconds.
+- **Try a silent IMU.** Ours answered three seconds of silence with 22 m/s: one integration step from the last sample to the next. Over a gap, go on straight.
 
 ## 6. Giving way in order
 
@@ -168,7 +173,7 @@ Read with care: different lidars, point counts and settings. Lidar, camera and I
 ## Mirror
 | | |
 |---|---|
-| project code | `lidar3d_slam/cpp/src/slam3d_fastmq.cc`, `vslam/cpp/src/vslam.cc` (live programs); `vslam/cpp/include/vs/odometry.hpp` (`begin_global`, `merge`: work merged at a fixed moment of the data) |
+| project code | `lidar3d_slam/cpp/src/slam3d_fastmq.cc`, `vslam/cpp/src/vslam.cc` (live programs); `vslam/cpp/include/vs/odometry.hpp` (`begin_global`, `merge`: work merged at a fixed moment of the data; `carry`: the two frames), `vslam/cpp/include/vs/follow.hpp` |
 | experiments | `docs/realtime_design.md` (budgets, voxel test, CUDA); `docs/cases/gap_math_hard.md` (Voxel-SLAM, FAST-LIVO2); baselines in `waxz/voxelslam-dev`, `waxz/fastlivo2-dev` |
-| state | measured on a PC only. Level A, the split of the frames, the order of giving way: planned (steps R0 to R5 of the design) |
+| state | measured on a PC only. Level A and the two frames: in `vslam` (`docs/cases/smooth_pose.md`), delay simulated. The order of giving way, bounded memory: planned |
 | what it changed | the budget is measured outdoors; the camera is no longer the next step for the lidar; per-plane uncertainty is a test, not a plan |

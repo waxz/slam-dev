@@ -27,6 +27,9 @@ struct Options {
   int loop_votes = 12;         // corners that look alike, to try a place
   int loop_inliers = 40;       // old patches that must fit in the new image, to believe it
   double kf_pause = 0.4;       // s between keyframes when points are few
+  int odom_ref = 1;            // the odometry's frame hangs on the keyframe so many before the newest: what moves that one is a correction of the map
+  double odom_level = 10;      // s: so slowly the odometry's frame follows the estimate of gravity
+  double odom_jump = 0.1;      // m: an image that moves the place by more is a correction, not a motion (in health: 0.03 at most)
   double max_warp = 20;        // a patch is not used where it looks so many times larger or smaller (area)
 };
 struct FrameResult {
@@ -46,9 +49,19 @@ public:
   Pose T;               // of that camera in the world, at the last frame
   const Camera &lens() const { return map.rig.cam[eye]; }
   Pose body() const { return T * map.from_imu(eye); }  // of the IMU
+  Pose map_odom;        // all corrections of the map so far: map <- odometry. T, nav and body() are in the map
   Vec3 vel = Vec3::Zero();
   Nav nav;              // with an IMU: the inertial state, and its covariance
   Mat15 P = Mat15::Identity();
+  // The same in the odometry's frame, which no correction of the map moves: for a controller.
+  Pose odom_body() const { return map_odom.inverse() * body(); }
+  Nav odom_nav() const {
+    const Pose F = map_odom.inverse();
+    Nav n = nav;
+    n.T = F * nav.T, n.v = F.R * nav.v;
+    return n;
+  }
+  Vec3 odom_gravity() const { return map_odom.R.transpose() * map.gravity(); }  // near down0
   int frame = 0;
   struct Loop { int old, now, alike, inliers; double t, moved, turned, seconds_apart; };
   std::vector<Loop> loops;
@@ -153,6 +166,8 @@ public:
     if (map.inertial) {
       if (out.inliers >= 4) {
         nav = x, P = P1;
+        // found again after a time without images: the way was not walked just now, the place was wrong
+        if (opt.odom_ref > 0 && (nav.T.p - seen0.T.p).norm() > opt.odom_jump) carry(nav.T * seen0.T.inverse(), seen0.T.p);
       } else {
         nav = seen0, T = nav.T * map.from_imu(eye).inverse(), out.inliers = 0;
         for (Match &q : m) q.in = false;
@@ -465,6 +480,7 @@ private:
     for (Keyframe &k : map.kfs) k.v = X.row(1).transpose() + (std::max(k.t, a) - t) * X.row(2).transpose(), k.nav_var = var / map.keep;
     nav = Nav();
     nav.T = T * map.from_imu(eye), nav.v = X.row(1).transpose();
+    down0 = map_odom.R.transpose() * map.gravity(), t_level = t;
     past.clear();
     return true;
   }
@@ -614,7 +630,23 @@ private:
     after_move(D);
     ++globals, global_ms = std::max(global_ms, w.ms);
   }
+  // The map near the camera has been moved by D (the camera has not yet, or is about to be, by its own amount): that is no motion of the body.
+  // Down stays down in the odometry's frame, in the long run: the estimate of gravity shakes by degrees from one keyframe to the next, the map does not.
+  // So the frame turns with the map and leans towards gravity slowly, about the place where the body is.
+  void carry(const Pose &D, const Vec3 &at) {  // at: the body's place in the map before the move
+    const Vec3 x = map_odom.inverse() * at, y = D * at;
+    Mat3 R = D.R * map_odom.R;
+    if (map.inertial && !map.kfs.empty()) {
+      const double t = map.kfs.back().t, a = 1 - std::exp(-(t - t_level) / opt.odom_level);
+      R = Exp(a * Log(Eigen::Quaterniond::FromTwoVectors(R * down0, map.gravity()).toRotationMatrix())) * R, t_level = t;
+    }
+    map_odom = Pose(orthonormal(R), Vec3::Zero());
+    map_odom.p = y - map_odom.R * x;
+  }
+  Vec3 down0 = Vec3::UnitY();  // gravity in the odometry's frame
+  double t_level = 0;
   void after_move(const Pose &D) {  // the newest keyframe has been moved by D, and the camera with it
+    carry(D, body().p);
     nav.T = D * nav.T, nav.v = D.R * nav.v, vel = D.R * vel;
     T = map.inertial ? nav.T * map.from_imu(eye).inverse() : D * T;
     kf_T = map.kfs.back().T;
@@ -833,7 +865,12 @@ private:
           out.tracks.push_back({(float)u.x(), (float)u.y(), 0});
         }
       }
-    if (map.kfs.size() > 1) map.adjust(opt.window);
+    if (map.kfs.size() > 1) {
+      const int ref = std::max(0, K.id - opt.odom_ref);
+      const Pose A = map.kfs[ref].T;
+      map.adjust(opt.window);
+      if (opt.odom_ref > 0) carry(map.kfs[ref].T * A.inverse(), body().p);
+    }
     if (opt.slant)
       for (int k = std::max(0, K.id - 1); k <= K.id; ++k) map.slants(k);
     T = map.kfs.back().T;

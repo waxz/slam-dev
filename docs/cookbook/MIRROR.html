@@ -173,7 +173,7 @@
 <td>33 real time</td>
 <td><code>lidar3d_slam/cpp/src/slam3d_fastmq.cc</code>, <code>vslam/cpp/include/vs/odometry.hpp</code></td>
 <td><code>docs/realtime_design.md</code>, <code>docs/cookbook/code/ch33_realtime.py</code></td>
-<td>measured on a PC; the three levels are planned, no ARM board yet</td>
+<td>measured on a PC; the three levels run in the visual SLAM (<code>docs/cases/smooth_pose.md</code>), no ARM board yet</td>
 </tr>
 <tr>
 <td>16, 31 visual SLAM in practice</td>
@@ -252,7 +252,7 @@
 <p>Chapter 28: lost and missing sweeps are fixed, bad matches refused (chapter 30). Next: a dead IMU, a restarted clock, and finding the place again after 3 s or more.</p>
 </li>
 <li>
-<p>Chapter 33: <code>map → odom</code> apart from <code>odom → body</code>, and the program on an ARM board: does the factor 3 hold?</p>
+<p>Chapter 33: the program on an ARM board: does the factor 3 hold? And why does the visual SLAM's estimate of gravity shake by degrees?</p>
 </li>
 <li>
 <p>Chapter 21: a splat map that refreshes beside the running SLAM.</p>
@@ -260,6 +260,8 @@
 </ol>
 <h2 id="what-experiments-have-already-changed-in-the-book">What experiments have already changed in the book</h2>
 <ul>
+<li>Gravity is constant, its estimate is not: enforced at once, it turned the pose by 4.7° (25, 33).</li>
+<li>A loop's correction arrives in two parts; the second, with the next window adjustment, was up to 57 cm (33).</li>
 <li>Splats need not be offline: under a second on 8 GB, with a SLAM's own poses (21).</li>
 <li>A time per sweep from a staircase says nothing about a quad: 6 ms against 26 (33, case 22).</li>
 <li>A GPU does the matching's arithmetic in under 1 ms instead of 20; the whole sweep became less than twice as fast, and the result no better (33).</li>

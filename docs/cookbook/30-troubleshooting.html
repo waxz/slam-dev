@@ -927,6 +927,11 @@
 <td>a memory limit per run (<code>systemd-run --user --scope -p MemoryMax=16G</code>)</td>
 </tr>
 <tr>
+<td>a score changes when nothing did</td>
+<td>the run had crashed and its last line is broken; or two evaluations share one temporary file</td>
+<td>score only runs that ended, print what they cover; a file name per process (case 26)</td>
+</tr>
+<tr>
 <td>results gone after a restart</td>
 <td>they were in <code>/tmp</code></td>
 <td>a folder of their own</td>
@@ -950,6 +955,31 @@
 <td>the robot jerks when the map closes</td>
 <td>the loop correction is mixed into the pose</td>
 <td><code>map → odom</code> apart from <code>odom → body</code></td>
+</tr>
+<tr>
+<td>it still jerks, about half a second after a loop</td>
+<td>the next window adjustment brings the rest of the correction</td>
+<td>hang the odometry's frame on the keyframe before the newest (case 23)</td>
+</tr>
+<tr>
+<td>places are smooth, roll and pitch twitch at keyframes</td>
+<td>the estimate of gravity shakes and is followed at once</td>
+<td>lean towards it over seconds (case 24); plot the estimate</td>
+</tr>
+<tr>
+<td>speed explodes for a moment, then all is well</td>
+<td>one integration step over a gap in the IMU</td>
+<td>go on straight over gaps; test with the IMU cut off for 3 s (case 25)</td>
+</tr>
+<tr>
+<td>the smooth pose lags for a second</td>
+<td>its fading starts anew with every result</td>
+<td>give the remainder its own speed (critically damped)</td>
+</tr>
+<tr>
+<td>the pose slides fast after a time in the dark</td>
+<td>a wrong place is faded out like a small step</td>
+<td>over 10 cm by one image: into <code>map → odom</code>, and say &quot;lost&quot; meanwhile</td>
 </tr>
 <tr>
 <td>fast indoors, too slow outdoors</td>

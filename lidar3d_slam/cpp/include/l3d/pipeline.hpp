@@ -324,6 +324,9 @@ public:
     return T;
   }
 
+  // What the back end has corrected so far: map <- odometry. `poses`, and what
+  // process() returns, are the odometry's and never jump with a loop.
+  Mat4 map_odom() const { return backend ? backend->correction : Mat4(Mat4::Identity()); }
   // The back end's final solve; every sweep's pose is re-expressed through its
   // preceding keyframe's correction.
   void finalize() {

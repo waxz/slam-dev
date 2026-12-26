@@ -310,11 +310,17 @@ An estimator can be right and its program wrong. All of these happened to us:
 | the program ends, but does not exit | a thread waits for standard input; `fflush(NULL)` waits for it too | leave with `_Exit` after flushing your own output; test with the input kept open |
 | six runs at once take ten times as long | every process starts a thread per core | limit the threads (`OMP_NUM_THREADS`) |
 | the computer freezes | several runs, each with a map in memory | a memory limit per run (`systemd-run --user --scope -p MemoryMax=16G`) |
+| a score changes when nothing did | the run had crashed and its last line is broken; or two evaluations share one temporary file | score only runs that ended, print what they cover; a file name per process (case 26) |
 | results gone after a restart | they were in `/tmp` | a folder of their own |
 | fast as a benchmark, late on the robot | mean time is fine, the slowest image is not | plot time per image; spread keyframe work over the next images |
 | the pose is right, but seconds old | a queue that keeps every sweep | one item, the newest; only the IMU keeps all ([chapter 33](33-slam-in-real-time.md)) |
 | error grows with speed, not with distance | a late result used as if it were new | put it at its own time, replay the IMU |
 | the robot jerks when the map closes | the loop correction is mixed into the pose | `map → odom` apart from `odom → body` |
+| it still jerks, about half a second after a loop | the next window adjustment brings the rest of the correction | hang the odometry's frame on the keyframe before the newest (case 23) |
+| places are smooth, roll and pitch twitch at keyframes | the estimate of gravity shakes and is followed at once | lean towards it over seconds (case 24); plot the estimate |
+| speed explodes for a moment, then all is well | one integration step over a gap in the IMU | go on straight over gaps; test with the IMU cut off for 3 s (case 25) |
+| the smooth pose lags for a second | its fading starts anew with every result | give the remainder its own speed (critically damped) |
+| the pose slides fast after a time in the dark | a wrong place is faded out like a small step | over 10 cm by one image: into `map → odom`, and say "lost" meanwhile |
 | fast indoors, too slow outdoors | more points survive the voxel filter | measure on the largest place |
 | the GPU version is hardly faster | copying, and the part left on the CPU | time the parts before porting |
 | settings have no effect | the program looks for other names (Voxel-SLAM's own `ouster.yaml` has old section names, and is ignored without a word) | print every value the program *uses* |

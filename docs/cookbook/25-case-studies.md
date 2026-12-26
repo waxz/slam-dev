@@ -1,4 +1,4 @@
-# 25. Case studies: twenty-two failures and what found them
+# 25. Case studies: twenty-six failures and what found them
 
 *Level: all. Every case is from this project, with its numbers and its report.*
 
@@ -146,18 +146,45 @@ Read each as a detective story: symptom, what we believed, the test, the truth.
 - **Found by:** a GPU experiment that happened to use another recording.
 - **Lesson:** a budget is made on the most expensive place the robot will see. Write the recording next to every time. ([Chapter 33](33-slam-in-real-time.md), section 1)
 
+### 23. The loop that came twice
+- **Symptom:** none by the rule we had written: at loop closures the smooth odometry moved by 15 mm at most, where the map jumped by 1.56 m. Passed.
+- **The hint:** the same table, for *all* moments: single steps of up to 57 cm.
+- **Test:** list each large step with the time since the last correction. Nearly all: 0.4 s, the next keyframe.
+- **Truth:** the loop moves the map; the next window adjustment pulls the newest keyframes the rest of the way. We had taken out only the part that carried the name "loop".
+- **Lesson:** measure the effect everywhere, not only where you expect the cause. And define a correction by *what it moves* (the older keyframes), not by which function did it. ([Chapter 33](33-slam-in-real-time.md), section 5)
+
+### 24. The down that shook
+- **Symptom:** after the cure of case 23, places were smooth, but one result could turn the pose by up to 4.7°. No rule of ours asked for turns; the number stood in a column nobody had wanted.
+- **What we believed:** "gravity is fixed in the odometry's frame" is physics, so enforcing it is safe.
+- **Test:** plot the estimate of gravity itself: up to 4.8° from one keyframe to the next. The map's orientation: 0.2°.
+- **Truth:** the quantity is constant, its *estimate* from a short window is not. A hard constraint handed its noise to roll and pitch. Leaning towards it over 10 s keeps the truth and drops the noise; the tilt against the ground truth became smaller on all six recordings.
+- **Lesson:** before enforcing a true statement, look at how well you know its terms. ([Chapter 12](12-imu.md))
+
+### 25. Twenty-two metres per second
+- **Symptom:** a walking person at 22 m/s, for a moment, after the IMU had been silent for 3 s.
+- **Truth:** a loop over samples, "integrate from the last to this one". With a gap, that is one step of 3 s with one acceleration. Six healthy recordings and a unit test had passed.
+- **Found by:** the fault runs, not by any score.
+- **Lesson:** every integration over samples needs an answer to "and if the next one comes late?". Ours: go on straight, at the last speed. (`vslam/cpp/include/vs/follow.hpp`)
+
+### 26. The crash that was scored
+- **Symptom:** another team's program had 6.41 cm on one recording, and it stood in our tables. Scored again: 6.02.
+- **Truth:** it had crashed while writing. The last line was half a line, and our reader made a pose of it.
+- **Second trap:** now two *different* modes both had 6.02. That looked like a mix-up of files. It was chance: the paths differ by up to 17 cm.
+- **Lesson:** check that a run *ended* before scoring it, and count what it covers. Equal scores do not mean equal results, nor the reverse: compare the paths. (`docs/benchmark_3d.md`)
+
 ## The pattern
 
 | what found it | cases |
 |---|---|
 | physical plausibility, or a health number out of range | 1, 9, 11, 21 |
 | luck: a second recording | 22 |
+| a number outside the rule, in the same table | 23, 24 |
 | compare the estimator's belief with each new measurement | 16 |
 | a control run: undo the change that gets the praise | 17 |
-| localise in time and component | 3, 8, 12, 18 |
+| localise in time and component | 3, 8, 12, 18, 23 |
 | repeat with small changes, or exactly | 5, 15, 20 |
 | run two versions in step | 15 |
-| break the input on purpose | 13 |
+| break the input on purpose | 13, 25 |
 | swap one part, or make it perfect | 8, 12, 19 |
 | compare sensors with each other | 7, 14 |
 | read the source, not the summary | 2, 4, 6, 10 |

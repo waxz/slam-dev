@@ -26,7 +26,7 @@ using namespace l3d;
 
 int main(int argc, char **argv) {
   std::string seq, gt, out, out_opt, map_out, kitti, loops_out, odom_poses,
-      info_out, stamps_out, level, level_rig;
+      info_out, stamps_out, frames_out, level, level_rig;
   int stride = 1;
   Params p;
   int nmax = 0;
@@ -59,6 +59,8 @@ int main(int argc, char **argv) {
       read_only = true;
     else if (a == "--stamps")
       stamps_out = next();
+    else if (a == "--map-odom")
+      frames_out = next();
     else if (a == "--info")
       info_out = next();
     else if (a == "--odom-poses")
@@ -100,7 +102,7 @@ int main(int argc, char **argv) {
       seq = a;
   }
   if (seq.empty() && kitti.empty()) {
-    std::cerr << "usage: slam3d REC.bag[,REC2.bag]|REC.lid|seq.l3s|- [--imu TOPIC] [--lidar TOPIC] [--bag-threads 8] [--level IMU_TOPIC|REC.cam --level-rig REC.json] [--read-only] [--gt gt.txt] [--out poses.txt] [--config FILE] [--set "
+    std::cerr << "usage: slam3d REC.bag[,REC2.bag]|REC.lid|seq.l3s|- [--imu TOPIC] [--lidar TOPIC] [--bag-threads 8] [--level IMU_TOPIC|REC.cam --level-rig REC.json] [--read-only] [--gt gt.txt] [--out poses.txt] [--map-odom FILE] [--config FILE] [--set "
                  "key=value]... [--list]\n";
     return 2;
   }
@@ -109,6 +111,10 @@ int main(int argc, char **argv) {
     const auto op = odom_poses.empty() ? std::vector<Mat4>()
                                        : load_poses(odom_poses);
     size_t n_frames = 0;
+    std::ofstream frames;
+    if (!frames_out.empty())
+      frames.open(frames_out), frames.precision(17);
+    Mat4 last_frame = Mat4::Identity();
     std::vector<double> stamps;
     std::vector<ImuSample> level_imu;
     auto feed = [&](const Frame &f) {
@@ -116,6 +122,16 @@ int main(int argc, char **argv) {
         pipe.track_external(f, op.at(f.index));
       else
         pipe.process(f);
+      if (frames.is_open()) { // stamp and row-major T(map <- odometry): at the start, and whenever the back end has corrected
+        const Mat4 F = pipe.map_odom();
+        if (n_frames == 0 || F != last_frame) {
+          frames << f.stamp;
+          for (int i = 0; i < 16; ++i)
+            frames << ' ' << F(i / 4, i % 4);
+          frames << '\n';
+          last_frame = F;
+        }
+      }
       ++n_frames;
       stamps.push_back(f.stamp);
     };

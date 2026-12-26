@@ -86,7 +86,7 @@ The cause was found on stairs, so stairs is no proof; there is no second stairwe
 ```
 
 1. **A never waits for B, B never waits for C.** Each level has its own thread and core; queues between them hold one item. A late B is a missed correction, not a late pose.
-2. **Two frames, always.** `odom -> body` drifts and is smooth; `map -> odom` carries every correction of C. A controller uses the first, a planner the product. Today our loops move the pose itself (up to 1.7 m at once, chapter 31): right for a score, wrong for a robot.
+2. **Two frames, always.** `odom -> body` drifts and is smooth; `map -> odom` carries every correction of C. A controller uses the first, a planner the product. *Built for `vslam`* ([case](cases/smooth_pose.md)): where the live pose jumps by up to 1.6 m at a loop, the odometry moves by 15 mm at most, and fades it.
 3. **C is repeatable.** Its results are merged at a moment of the *data*, as the visual SLAM already does. Live, a result that is not ready then is merged at the next such moment and logged; replayed, it is waited for.
 4. **B is one filter:** lidar first, then patches on lidar points (L3), as in FAST-LIVO2. The camera is used when the lidar is weak in some direction (our degeneracy measure exists), and in every n-th image to stay warm.
 5. **Order of giving way when B is late** (over 70 ms, average of 10): viewer output; images while the lidar is well; coarser voxels; every second sweep. Never: IMU, map consistency. Each step is logged and shown.
@@ -103,7 +103,7 @@ Cores on an RK3588: A76 #1 level B lidar, #2 level B camera, #3 level C, #4 free
 | | step | pass | needs |
 |---|---|---|---|
 | R0 | both programs on the board: time per part, memory, heat after 30 minutes | `slam3d` 95 % under 80 ms outdoors, `vslam` at 10 Hz 95 % under 80 | **an RK3588 board** |
-| R1 | `map -> odom` apart from `odom -> body`; level A from the IMU | no step in `odom` over 2 cm at any loop; A at 200 Hz, under 1 ms | |
+| R1 | `map -> odom` apart from `odom -> body`; level A from the IMU. **Done for `vslam`** ([case](cases/smooth_pose.md)); `slam3d` gives out `map -> odom`, its level A waits for R4 | no step in `odom` over 2 cm at any loop: **15 mm**; A at 200 Hz, under 1 ms: **0.03 ms** | |
 | R2 | the ladder of rule 5, tested by taking cores away (`taskset`) and with `faults.py` | never more than one item waiting; accuracy within 20 % on 2 cores | |
 | R3 | bounded memory | under 1.5 GB on one hour of repeated recordings, same accuracy | |
 | R3b | planes with uncertainty in `slam3d` (own code, from the paper) | stairs and quad-hard at FAST-LIVO2's level, nothing worse, **confirmed on a recording not used before** | |

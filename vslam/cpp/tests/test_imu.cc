@@ -1,6 +1,7 @@
 // The inertial state alone: against a path with a known answer, derivatives, and whether its uncertainty is honest (NEES).
 #include <cstdio>
 #include <random>
+#include "vs/follow.hpp"
 #include "vs/imu.hpp"
 using namespace vs;
 static int failures = 0;
@@ -26,7 +27,52 @@ static std::deque<Imu> samples(double a, double b, const Vec3 &bg, const Vec3 &b
 }
 static Nav truth(double t, const Vec3 &bg, const Vec3 &ba) { return {path(t), speed(t), bg, ba}; }
 
+// The pose at IMU rate from states that come late: right, without steps, through a silent IMU, with corrections of 5 cm in between.
+static void test_follower() {
+  std::mt19937 g(4);
+  std::normal_distribution<double> N;
+  const Vec3 bg(0.01, -0.02, 0.005), ba(0.1, -0.05, 0.2);
+  const auto s = samples(0, 12, bg, ba, 1e-3, 1e-2, g);
+  Follower f;
+  std::deque<std::pair<double, double>> due;  // ready at, of the time
+  double next = 0.1, worst = 0, silent = 0, step = 0, brk = 0, late = 0, shift = 0;
+  int n = 0, given = 0;
+  Follower::Out last;
+  bool have = false;
+  auto run = [&](double t, const Imu *q) {
+    for (; next <= t; next += 1 / 30.0) due.emplace_back(next + 0.05, next);
+    for (; !due.empty() && due.front().first <= t; due.pop_front()) {
+      if (!q) f.at(due.front().first);
+      Nav x = truth(due.front().second, bg, ba);
+      shift = due.front().second > 6 && due.front().second < 8 ? 0.05 : 0;  // the estimator errs for 2 s
+      x.T.p += Vec3(shift, 0, 0) + 1e-3 * Vec3(N(g), N(g), N(g));
+      CHECK(f.result(due.front().second, x, G));
+      if (n++) step = std::max(step, f.step);
+    }
+    const Follower::Out o = q ? f.imu(*q) : f.at(t);
+    if (!o.ok) return;
+    ++given;
+    const double e = (o.T.p - path(o.t).p).norm();
+    if (t > 3.0 && t < 4.4) silent = std::max(silent, e);
+    else if (t < 5.9 || t > 9) worst = std::max(worst, e);
+    if (have && o.t - last.t < 0.02) brk = std::max(brk, (o.T.p - last.T.p - 0.5 * (o.t - last.t) * (o.v + last.v)).norm());
+    late = std::max(late, o.age), last = o, have = true;
+  };
+  for (const Imu &q : s) {
+    if (q.t >= 3 && q.t < 4) {  // silent for a second
+      if (int(q.t * 200 + 0.5) % 7 == 0) run(q.t, nullptr);
+    } else {
+      run(q.t, &q);
+    }
+  }
+  std::printf("pose at IMU rate, states 50 ms late: at most %.1f mm off, %.0f mm around a silent second; largest step taken in %.0f mm, seen as a break %.2f mm\n", 1e3 * worst, 1e3 * silent, 1e3 * step, 1e3 * brk);
+  CHECK(given > 2100 && worst < 0.01 && silent < 0.06 && step > 0.045 && step < 0.12 && brk < 1e-3 && late < 0.1);
+  CHECK(!f.result(5, truth(5, bg, ba), G) && f.late == 1);  // older than what is known
+  CHECK(!f.at(14).ok);                                      // two seconds without a result: lost
+}
+
 int main() {
+  test_follower();
   std::mt19937 g(1);
   std::normal_distribution<double> N;
   const Vec3 bg(0.01, -0.02, 0.005), ba(0.1, -0.05, 0.2);

@@ -56,4 +56,6 @@ vslam/cpp/build/vslam REC.cam --out /some/folder/run1        # run1.live.txt (po
 python vslam/tools/score.py REC.cam /some/folder/run1        # needs numpy
 ```
 
+**For a robot:** `run1.odom.txt` holds a pose and velocity per IMU sample (stamp, place, quaternion x y z w, velocity, age of the last image result) in a frame that no loop moves, and `run1.map_odom.txt` that frame's place in the map, whenever it changes. Results count as 50 ms late (`--delay MS`); steps fade out (`--fade S`). In a program of your own: `Follower` in `cpp/include/vs/follow.hpp`, fed with `odom_nav()` and `odom_gravity()`. [How well it works](../docs/cases/smooth_pose.md).
+
 `--fault right:60:10`: camera 0 of our rig is dead for 10 s from second 60 (kinds: `cpp/include/vs/faults.hpp`). `--speed 1`: as recorded; `--set name=value`: a setting (`Options` in `cpp/include/vs/odometry.hpp`). The same recording gives the same poses, bit for bit. In the web UI: Visual tab, "stereo + IMU + loops". `--set imu=0`: without the inertial state; `--set loops=0`: odometry only.
